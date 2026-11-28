@@ -1,5 +1,7 @@
 """The named run configs (ADR-0004): which layers each one turns on, and what must stay equal."""
 
+import dataclasses
+import hashlib
 import json
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -156,6 +158,44 @@ def test_the_preload_list_is_the_skills_injected_before_it(
     config = run_config.load_config(run_config.profile_config(benchmark, "full"))
     got = agent.injected_skills(task_type, config, dialects)  # type: ignore[arg-type]
     assert got == expected == agent.skill_names(task_type, dialects)  # type: ignore[arg-type]
+
+
+def test_only_a_known_dialect_skill_is_swapped() -> None:
+    """A user's Skill named like a dialect one (`acme-sql`) is kept as it is."""
+    known = agent.DIALECT_SKILLS.values()
+    names = ("sql-workflow", "acme-sql", "duckdb-sql")
+    assert agent.with_dialects(names, ["postgres-sql"], known) == (
+        "sql-workflow",
+        "acme-sql",
+        "postgres-sql",
+    )
+
+
+def test_the_config_event_text_is_masked_and_hashed_as_recorded() -> None:
+    """The event log masks the endpoint's host; the text is masked first, so `sha256` is the
+    hash of the text the event file holds (a `base_url` on that host included)."""
+    config = run_config.load_config(run_config.profile_config("livesqlbench", "full"))
+    event = agent.config_event(config, ["api.deepseek.com"])
+    assert "api.deepseek.com" not in event["config"] and "[REDACTED]" in event["config"]
+    assert event["sha256"] == hashlib.sha256(event["config"].encode()).hexdigest()
+    plain = agent.config_event(config)
+    assert plain["sha256"] == config.effective.sha256  # type: ignore[union-attr]
+
+
+def test_an_in_process_run_gives_our_server_every_file_it_was_read_from() -> None:
+    effective = run_config.profile_config("data-eng-bench", "no-skill")
+    config = run_config.load_config(effective)
+    base, layer = run_config.profile_files("data-eng-bench", "no-skill")
+    assert config.server_args() == ["--config", str(base), "--config", str(layer)]
+    written = dataclasses.replace(config, server_config="/tmp/x/no-skill.toml")
+    assert written.server_args() == ["--config", "/tmp/x/no-skill.toml"]
+    assert dataclasses.replace(config, effective=None).server_args() == ["--config", "no-skill"]
+
+
+def test_ablates_configs_are_the_layer_files() -> None:
+    from evals import ablate
+
+    assert set(ablate.CONFIGS) == set(run_config.LAYER_NAMES)
 
 
 def test_a_layer_off_injects_no_preloaded_skill() -> None:

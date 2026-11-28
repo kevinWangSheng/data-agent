@@ -1325,17 +1325,23 @@ def test_the_cli_runs_dabs_config_file_under_the_layer_file(
     the run's `config` event (second, after `version`) lists; `version` keeps the ablation."""
     monkeypatch.setattr(dab, "query", scripted(["x"], []))
     monkeypatch.setenv("DATA_AGENT_API_KEY", "sk-test-secret")
+    # What the run gets from its environment and command line is what the event records.
+    monkeypatch.setenv("DATA_AGENT_MODEL", "deepseek-v4-pro")
+    monkeypatch.delenv("DATA_AGENT_BASE_URL", raising=False)
     out = tmp_path / "out"
     args = [
         *("dab", "--dab-root", str(dab_root), "--dataset", "toyset", "--query", "1"),
-        *("--runs", "1", "--out", str(out), "--config", CONFIG),
+        *("--runs", "1", "--out", str(out), "--config", CONFIG, "--effort", "low"),
     ]
     assert evals_main(args) == 0
     events = read_events(dab.run_dir(out, "toyset", "1", 0) / "events.jsonl")
     assert [e["type"] for e in events[:2]] == ["version", "config"]
     assert events[0]["config"] == CONFIG
-    assert events[1]["files"] == [str(path) for path in run_config.profile_files("dab", CONFIG)]
-    assert events[1]["sha256"] == run_config.profile_config("dab", CONFIG).sha256
+    recorded = events[1]
+    assert recorded["files"] == [str(path) for path in run_config.profile_files("dab", CONFIG)]
+    assert recorded["sha256"] == hashlib.sha256(recorded["config"].encode()).hexdigest()
+    assert 'main = "deepseek-v4-pro"' in recorded["config"]
+    assert 'effort = "low"' in recorded["config"]
 
 
 def test_the_cli_takes_only_an_ablations_name(

@@ -21,7 +21,7 @@ import tempfile
 import threading
 import time
 import uuid
-from collections.abc import AsyncGenerator, Container, Iterator, Mapping, Sequence
+from collections.abc import AsyncGenerator, Container, Iterable, Iterator, Mapping, Sequence
 from contextlib import ExitStack, aclosing, contextmanager, nullcontext
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
@@ -65,7 +65,7 @@ from data_agent.context_tools import (
 )
 from data_agent.db_facts import HiddenSchemas, load_catalog
 from data_agent.dbt_execute import DbtExecuteError, DbtRun, Target, check_outside
-from data_agent.events import EventLog, known_secrets, url_names, url_secrets
+from data_agent.events import EventLog, known_secrets, mask, url_names, url_secrets
 from data_agent.external_mcp import ExternalServers
 from data_agent.gateway import (
     BLOCKED_PREFIX,
@@ -1485,12 +1485,17 @@ def content_hashes(path: Path) -> dict[str, str]:
     return {str(file): hashlib.sha256(file.read_bytes()).hexdigest() for file in files}
 
 
-def config_event(config: RunConfig) -> dict[str, Any]:
+def config_event(
+    config: RunConfig, secrets: Sequence[str] = (), names: Sequence[str] = ()
+) -> dict[str, Any]:
     """The `config` event (spec "生效配置的记录", decisions.md Q6): the effective config's text
     (`${VAR}` references as written, never their values), its sha256, the files merged in merge
     order, and the hash of every file under the run's Skill directories (the one it loads, and
     `[skills].dirs`), its `[instructions].files` and its `[plugins].dirs`. Not where each key
-    came from (`config show` says that). A run config built in code records the code defaults."""
+    came from (`config show` says that). A run config built in code records the code defaults.
+    The text is masked as the event log masks it (`secrets`, `names`: the run's, which name the
+    model endpoint's host too, so a `base_url` on that host reads `[REDACTED]`), and `sha256` is
+    the hash of the text as recorded."""
     effective: EffectiveConfig = config.effective or default_config()
     paths: list[Path] = [config.skills_dir]
     for key in ("skills.dirs", "instructions.files", "plugins.dirs"):
@@ -1498,9 +1503,10 @@ def config_event(config: RunConfig) -> dict[str, Any]:
     hashes: dict[str, str] = {}
     for path in dict.fromkeys(path.resolve() for path in paths):
         hashes.update(content_hashes(path))
+    text = mask(effective.text, secrets, names)
     return {
-        "config": effective.text,
-        "sha256": effective.sha256,
+        "config": text,
+        "sha256": hashlib.sha256(text.encode()).hexdigest(),
         "files": [str(path) for path in effective.files],
         "file_hashes": hashes,
     }
@@ -1554,27 +1560,28 @@ def injected_skills(task_type: str, config: RunConfig, dialects: Sequence[str]) 
         return ()
     if config.preload is None:
         return skill_names(task_type, dialects)
-    return with_dialects(config.preload, [DIALECT_SKILLS[d] for d in dialects])
+    return with_dialects(
+        config.preload, [DIALECT_SKILLS[d] for d in dialects], DIALECT_SKILLS.values()
+    )
 
 
-def with_dialects(names: Sequence[str], dialect_skills: Sequence[str]) -> tuple[str, ...]:
-    """`names` with its dialect Skills (`*-sql` but `sql-workflow`) swapped for `dialect_skills`,
-    in place of the first of them: a preload list says where the run's dialect Skills go, not
-    which database the run is on."""
+def with_dialects(
+    names: Sequence[str], dialect_skills: Sequence[str], known: Iterable[str]
+) -> tuple[str, ...]:
+    """`names` with its dialect Skills (those in `known`, a dialect table's Skills) swapped for
+    `dialect_skills`, in place of the first of them: a preload list says where the run's dialect
+    Skills go, not which database the run is on. Any other name stays (a user's `acme-sql`)."""
+    dialect = set(known)
     out: list[str] = []
     swapped = False
     for name in names:
-        if is_dialect_skill(name):
+        if name in dialect:
             if not swapped:
                 out += [skill for skill in dialect_skills if skill not in out]
                 swapped = True
         elif name not in out:
             out.append(name)
     return tuple(out)
-
-
-def is_dialect_skill(name: str) -> bool:
-    return name.endswith("-sql") and name != "sql-workflow"
 
 
 def database_list(task: Task) -> str:
@@ -2504,7 +2511,7 @@ async def run(
             **({} if external_mcp is None else {"external_mcp_servers": external_mcp.summary()}),
         )
         # Second, after `version` (decisions.md Q8).
-        log.emit("config", **config_event(config))
+        log.emit("config", **config_event(config, secrets, names))
         conversation = (
             {} if turn is None else {"conversation": turn.conversation, "turn": turn.number}
         )

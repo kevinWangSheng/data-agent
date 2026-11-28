@@ -76,9 +76,10 @@ from data_agent.agent import (
     tool_ledger,
     with_dialects,
 )
+from data_agent.config import load_effective_config
 from data_agent.events import REDACTED, EventLog, known_secrets
 from data_agent.events import mask as mask_event_text
-from data_agent.run_config import LAYER_NAMES, REPO_ROOT, RunConfig, load_config, profile_config
+from data_agent.run_config import LAYER_NAMES, REPO_ROOT, RunConfig, load_config, profile_files
 from data_agent.sandbox import SKILLS_MOUNT, SandboxRun, docker_lifecycle
 from data_agent.tracing import LangfuseSettings, RunExport, RunFacts, langfuse_keys
 from evals import spend
@@ -309,7 +310,7 @@ def skill_names(dab_query: DabQuery, config: RunConfig) -> list[str]:
     names = (
         [SQL_WORKFLOW, *dialects]
         if config.preload is None
-        else list(with_dialects(config.preload, dialects))
+        else list(with_dialects(config.preload, dialects, DIALECT_SKILLS.values()))
     )
     return [name for name in names if (config.skills_dir / name / "SKILL.md").is_file()]
 
@@ -498,7 +499,7 @@ async def run_once(
             },
         )
         # Second, as `data-agent run`'s (decisions.md Q8): dab.toml and the layer file.
-        log.emit("config", **config_event(config))
+        log.emit("config", **config_event(config, secrets))
         cli_trace = None
         if export is not None:
             # Every DAB run's event file is `events.jsonl`: the run's id names the query and run,
@@ -870,7 +871,13 @@ def run_cli(args: argparse.Namespace) -> int:
     if not (args.dab_root / "common_scaffold").is_dir():
         return _error(f"not a DataAgentBench clone: {args.dab_root}")
     try:
-        config = load_config(profile_config("dab", args.config))
+        # The run's environment folds in as for `data-agent run` (`DATA_AGENT_MODEL`,
+        # `DATA_AGENT_BASE_URL`), and `--effort`, so the `config` event records what ran; the
+        # explicit files keep the user's own config out (spec Q1).
+        effort = {} if args.effort is None else {"limits.effort": args.effort}
+        files = list(profile_files("dab", args.config))
+        effective = load_effective_config(files, os.environ, effort)
+        config = load_config(effective)
         queries = [
             load_query(args.dab_root, args.dataset, q, not args.no_hints) for q in args.query
         ]

@@ -40,6 +40,7 @@ empty list, which the verifier scores 0.
 """
 
 import asyncio
+import hashlib
 import json
 import re
 import tempfile
@@ -64,7 +65,8 @@ from harbor.models.agent.context import AgentContext, ModelUsage
 from pydantic import Field
 
 from data_agent.agent import Price, Tokens, git_commit, priced_usd, usage_tokens
-from data_agent.config import load_effective_config
+from data_agent.config import BASE_URL_ENV, MODEL_ENV, EffectiveConfig, load_effective_config
+from data_agent.events import known_secrets, mask
 from data_agent.run_config import PROFILES_DIR
 from evals.harbor_agent import LSB_PREDICTION, MANIFEST, status_error, task_name
 from evals.livesqlbench import TASK_PREFIX
@@ -85,10 +87,16 @@ class ProfileModels:
     main: str
     base_urls: Mapping[str, str]
     prices: Mapping[str, Price]
+    # The file's effective config, which the trial's `config` event records.
+    effective: EffectiveConfig
 
     @classmethod
-    def load(cls, path: Path = PROFILE) -> "ProfileModels":
-        config = load_effective_config([path], {}, {})
+    def load(
+        cls, path: Path = PROFILE, environ: Mapping[str, str] | None = None
+    ) -> "ProfileModels":
+        """`environ`: the trial's model (`DATA_AGENT_MODEL`, Harbor's `-m`) and endpoint
+        (`DATA_AGENT_BASE_URL`), folded in as for `data-agent run`; nothing else is read."""
+        config = load_effective_config([path], dict(environ or {}), {})
         models: dict[str, dict[str, Any]] = config.value("models") or {}
         prices = {
             name: Price(
@@ -102,7 +110,12 @@ class ProfileModels:
         base_urls = {
             name: entry["base_url"] for name, entry in models.items() if "base_url" in entry
         }
-        return cls(main=str(config.value("roles.main")), base_urls=base_urls, prices=prices)
+        return cls(
+            main=str(config.value("roles.main")),
+            base_urls=base_urls,
+            prices=prices,
+            effective=config,
+        )
 
     def price(self, model: str) -> Price:
         if model not in self.prices:
@@ -186,7 +199,11 @@ class SingleShot(BaseAgent):
 
     @cached_property
     def _models(self) -> ProfileModels:
-        return ProfileModels.load()
+        environ = {MODEL_ENV: self._parsed_model_name or "", BASE_URL_ENV: self._base_url_env()}
+        return ProfileModels.load(PROFILE, {k: v for k, v in environ.items() if v})
+
+    def _base_url_env(self) -> str:
+        return self._get_env(BASE_URL_ENV) or ""
 
     def _model(self) -> str:
         """Harbor's `-m` (the job config's model), else the config's `[roles].main`."""
@@ -201,7 +218,7 @@ class SingleShot(BaseAgent):
     def _client(self) -> anthropic.AsyncAnthropic:
         # Authenticated as the CLI is (a bearer token), as data_agent.classify's calls are.
         return anthropic.AsyncAnthropic(
-            base_url=self._get_env("DATA_AGENT_BASE_URL") or self._models.base_urls[self._model()],
+            base_url=self._base_url_env() or self._models.base_urls[self._model()],
             auth_token=self._api_key(),
             max_retries=MODEL_RETRIES,
             timeout=MODEL_TIMEOUT_S,
@@ -285,6 +302,23 @@ class SingleShot(BaseAgent):
         prediction.write_text(json.dumps({"instance_id": instance_id, "predicted_sql": sqls}))
         await environment.upload_file(prediction, PREDICTION)
 
+    def _config_event(self) -> dict[str, Any]:
+        effective = self._models.effective
+        secrets = known_secrets(
+            {
+                "DATA_AGENT_API_KEY": self._get_env("DATA_AGENT_API_KEY") or "",
+                BASE_URL_ENV: self._base_url_env(),
+            }
+        )
+        text = mask(effective.text, secrets)
+        return {
+            "config": text,
+            "sha256": hashlib.sha256(text.encode()).hexdigest(),
+            "files": [str(path) for path in effective.files],
+            # The single call reads no Skill, instructions or plugin file.
+            "file_hashes": {},
+        }
+
     def _write_events(
         self,
         started: datetime,
@@ -307,6 +341,9 @@ class SingleShot(BaseAgent):
                 # The SDK that makes the call (CODING_STANDARDS.md: the version event's fields).
                 "sdk_version": anthropic.__version__,
             },
+            # Second, as every run's (ticket 146): the config the call was made under, masked
+            # as `data-agent run` masks its events (the key, the endpoint's host).
+            {"type": "config", "ts": stamp(started), **self._config_event()},
             {
                 "type": "result",
                 "ts": stamp(datetime.now(UTC)),

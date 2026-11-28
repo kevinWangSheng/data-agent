@@ -6,6 +6,7 @@ tests/fake_model.py), and the `lsb-single-shot` command with Harbor replaced at 
 seam."""
 
 import asyncio
+import hashlib
 import importlib.metadata
 import json
 from collections.abc import Callable
@@ -186,8 +187,13 @@ def test_the_trial_events_are_ones_the_spend_guard_counts(tmp_path: Path):
 
     (events,) = (trial_dir / "agent" / "events").glob("run-*.jsonl")
     lines = [json.loads(line) for line in events.read_text().splitlines()]
-    assert [e["type"] for e in lines] == ["version", "result"]
-    version, result = lines
+    assert [e["type"] for e in lines] == ["version", "config", "result"]
+    version, config, result = lines
+    # Ticket 146: the config the call was made under, its endpoint the trial's (masked).
+    assert config["files"] == [str(lsb_single_shot_agent.PROFILE)]
+    assert config["sha256"] == hashlib.sha256(config["config"].encode()).hexdigest()
+    assert config["file_hashes"] == {}
+    assert "${DATA_AGENT_BASE_URL}" in config["config"]
     assert version["model"] == "deepseek-flash"
     assert version["config"] == "single-shot"
     # CODING_STANDARDS.md: the version event carries the SDK version too (here, the call's SDK).
