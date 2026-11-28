@@ -397,3 +397,53 @@ def test_the_docker_sandbox_mounts_each_skill_directory_at_its_path(
     plain = sandbox.DockerSandbox(tmp_path, agent.SKILLS_DIR, "r-2")
     assert "at the paths the Skills name them by" not in sandbox.tool_description(plain)
     assert sandbox.skill_mounts({}) == ()
+
+
+# --- Review fixes (da-review round 1) -------------------------------------------------------
+
+
+def test_a_fallback_the_cli_expands_to_is_masked(tmp_path: Path) -> None:
+    write_claude_json(tmp_path, {"n": {"command": "x", "env": {"T": "${TOKEN:-fallback-cred}"}}})
+    found = claude_code_config({"HOME": str(tmp_path)}, {})
+    assert "fallback-cred" in found.secrets
+    set_found = claude_code_config({"HOME": str(tmp_path), "TOKEN": "real-cred"}, {})
+    assert "real-cred" in set_found.secrets
+    assert "fallback-cred" not in set_found.secrets
+
+
+def test_a_table_allowing_no_tool_leaves_the_claude_code_server_out(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Not read as a server of the config's own (which would need a command)."""
+    import argparse
+
+    write_claude_json(tmp_path / "home", {"notes": {"type": "http", "url": "https://n.example"}})
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    path = tmp_path / "c.toml"
+    path.write_text("[mcp]\nclaude_code_config = true\n\n[mcp.servers.notes]\nallowedTools = []\n")
+    effective = load_effective_config([path], {}, {})
+    external = cli.config_mcp(argparse.ArgumentParser(), effective, None)
+    assert external is not None
+    assert external.servers == ()
+    assert external.claude_code == ()
+
+
+def test_disabling_the_workflow_with_its_plugin_name_drops_its_preload(tmp_path: Path) -> None:
+    config = config_of(tmp_path, '[skills]\ndisabled = ["data-agent:sql-workflow"]\n')
+    assert agent.injected_skills("query", config, ("duckdb",)) == ()
+    path = tmp_path / "c.toml"
+    path.write_text('[skills]\npreload = ["dbt-write"]\ndisabled = ["data-agent:dbt-write"]\n')
+    with pytest.raises(ConfigFileError, match=r"dbt-write is also in skills\.disabled"):
+        load_effective_config([path], {}, {})
+
+
+def test_two_plugins_of_one_name_are_refused(tmp_path: Path) -> None:
+    import shutil
+
+    twin = tmp_path / "twin"
+    shutil.copytree(PLUGIN, twin)
+    dirs = json.dumps([str(PLUGIN), str(twin)])
+    config = config_of(tmp_path, f"[plugins]\ndirs = {dirs}\n")
+    with pytest.raises(agent.ConfigError, match="both plugins named 'acme-tools'"):
+        agent.run_plugins(config, None)

@@ -130,8 +130,9 @@ class ClaudeCodeServer:
             if isinstance(values, dict):
                 found += [v for v in values.values() if isinstance(v, str) and "${" not in v]
         for match in REFERENCE.finditer(json.dumps(self.config)):
-            name = match.group(1).split(":-", 1)[0]
-            found.append(env.get(name, ""))
+            # `${NAME:-default}`: the CLI expands it to the default when NAME is unset or empty.
+            name, _, default = match.group(1).partition(":-")
+            found.append(env.get(name) or default)
         return [value for value in found if value]
 
 
@@ -278,9 +279,12 @@ class ClaudeCodeConfig:
     servers: tuple[ClaudeCodeServer, ...]
     secrets: tuple[str, ...] = ()
     warnings: tuple[str, ...] = ()
+    # Every server of the file, those a narrowing table leaves unmounted too: the config's tables
+    # of these names narrow them and are no servers of their own.
+    known: frozenset[str] = frozenset()
 
     def names(self) -> set[str]:
-        return {server.name for server in self.servers}
+        return set(self.known) | {server.name for server in self.servers}
 
 
 def claude_code_path(env: Mapping[str, str]) -> Path:
@@ -345,7 +349,9 @@ def claude_code_config(env: Mapping[str, str], tables: Mapping[str, Any]) -> Cla
         server = ClaudeCodeServer(name, cast(dict[str, Any], spec), allowed)
         servers.append(server)
         secrets += server.secrets(env)
-    return ClaudeCodeConfig(path, tuple(servers), tuple(sorted(set(secrets))), tuple(warnings))
+    return ClaudeCodeConfig(
+        path, tuple(servers), tuple(sorted(set(secrets))), tuple(warnings), frozenset(raw)
+    )
 
 
 def with_claude_code(external: ExternalServers | None, cc: ClaudeCodeConfig) -> ExternalServers:

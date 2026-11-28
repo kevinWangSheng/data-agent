@@ -55,7 +55,7 @@ from claude_agent_sdk.types import HookEvent, McpStdioServerConfig, SdkPluginCon
 
 from data_agent import sandbox as sandboxes
 from data_agent import tracing, verifier_v2
-from data_agent.config import EffectiveConfig, default_config
+from data_agent.config import BUILTIN_PLUGIN, EffectiveConfig, default_config
 from data_agent.context_tools import (
     Dictionary,
     DictionaryBuild,
@@ -128,7 +128,7 @@ DBT_SKILLS = ("dbt-workflow", "dbt-write", "dbt-debugging", "duckdb-sql")
 WORKFLOW_SKILLS = {"query": "sql-workflow", "dbt": "dbt-workflow"}
 SKILL_TOOL = "Skill"
 # The built-in Skill directory is the local plugin of this name (`skills/.claude-plugin/`).
-PLUGIN_NAME = "data-agent"
+PLUGIN_NAME = BUILTIN_PLUGIN
 PLUGIN_MANIFEST_DIR = ".claude-plugin"
 PLUGIN_MANIFEST = f"{PLUGIN_MANIFEST_DIR}/plugin.json"
 # The lists above name DuckDB's dialect Skill; a run on another database swaps in its own.
@@ -1575,7 +1575,9 @@ def injected_skills(task_type: str, config: RunConfig, dialects: Sequence[str]) 
         return ()
     if config.preload is None and skill_tool(config):
         workflow = WORKFLOW_SKILLS[task_type]
-        return () if workflow in setting_list(config, "skills.disabled") else (workflow,)
+        disabled = setting_list(config, "skills.disabled")
+        off = workflow in disabled or f"{PLUGIN_NAME}:{workflow}" in disabled
+        return () if off else (workflow,)
     if config.preload is None:
         return skill_names(task_type, dialects)
     return with_dialects(
@@ -1711,7 +1713,15 @@ def run_plugins(config: RunConfig, root: Path | None) -> RunPlugins | None:
     mounts = [(str(config.skills_dir.resolve()), str(config.skills_dir))]
     taken = {PLUGIN_NAME}
     plugin_dirs = [Path(item) for item in setting_list(config, "plugins.dirs")]
-    named = {plugin_name(directory): directory for directory in plugin_dirs}
+    named: dict[str, Path] = {}
+    for directory in plugin_dirs:
+        name = plugin_name(directory)
+        if name in named or name == PLUGIN_NAME:
+            raise ConfigError(
+                f"plugins.dirs: {named.get(name, config.skills_dir)} and {directory} are both "
+                f"plugins named {name!r}"
+            )
+        named[name] = directory
     enabled = setting_list(config, "plugins.enabled")
     missing = [name for name in enabled if name not in named]
     if missing:
@@ -1722,8 +1732,6 @@ def run_plugins(config: RunConfig, root: Path | None) -> RunPlugins | None:
     for name, directory in named.items():
         if enabled and name not in enabled:
             continue
-        if name in taken:
-            raise ConfigError(f"plugins.dirs: two plugins are named {name!r}")
         taken.add(name)
         paths.append(directory)
         skills += [f"{name}:{skill}" for skill in plugin_skills(directory)]
