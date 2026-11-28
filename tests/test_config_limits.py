@@ -1,8 +1,8 @@
 """Ticket 144: the keys of `[limits]`, `[sandbox]`, `[sources.<name>]` and `[server]` the
 acceptance tests (tests/acceptance/test_config_wiring.py) do not pin, each from a config file to
 its effect: the DuckDB limits in the connection, the row cap and schema choice in the MCP tools,
-the longest sandbox_exec, the value dictionary's cache, the loopback-only web address and the
-ranges a number must be in."""
+the longest sandbox_exec, the value dictionary's cache, the web address (loopback unless the admin
+token is set, cloud-deploy ticket 153) and the ranges a number must be in."""
 
 import argparse
 from pathlib import Path
@@ -376,7 +376,7 @@ def test_a_loopback_host_is_served(host: str) -> None:
 
 
 @pytest.mark.parametrize("host", ["0.0.0.0", "192.0.2.10", "example.com", "::"])
-def test_any_other_host_is_refused_until_the_web_ui_takes_a_token(
+def test_any_other_host_is_refused_without_the_admin_token(
     host: str, capsys: pytest.CaptureFixture[str]
 ) -> None:
     with pytest.raises(SystemExit) as stopped:

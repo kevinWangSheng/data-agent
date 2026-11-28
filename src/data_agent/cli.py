@@ -37,6 +37,7 @@ from data_agent.config import (
     Key,
     check_context,
     in_section_order,
+    is_cloud,
     load_effective_config,
     parts_of,
     toml_key,
@@ -86,9 +87,12 @@ CONFIG_HELP = (
     "~/.data-agent/config.toml and <workspace>/.data-agent/config.toml are merged, or the one "
     "file DATA_AGENT_CONFIG names is read"
 )
-# `data-agent web` listens on `[server].host`, this by default; until cloud-deploy ticket 153 asks
-# for a token, any other address than this machine's loopback is refused (`web_host`).
+# `data-agent web` listens on `[server].host`, this by default; any other address than this
+# machine's loopback needs the admin token (`web_host`, cloud-deploy ticket 153).
 WEB_HOST = "127.0.0.1"
+# The web server's one token (ADR-0012; decisions.md "建 settings 工单时主会话定的细节" 1): the
+# bearer every `/api` request carries in cloud mode or off the loopback address. No run gets it.
+ADMIN_TOKEN_ENV = "DATA_AGENT_ADMIN_TOKEN"
 WEB_PORT = 8765
 # What a run takes when neither the command line nor the config says (ticket 144): today's
 # defaults, so an evaluation run (whose config files leave these out) is as it was.
@@ -478,6 +482,27 @@ def check_policy(parser: argparse.ArgumentParser, config: EffectiveConfig) -> No
             )
 
 
+def check_mode(
+    parser: argparse.ArgumentParser, config: EffectiveConfig, sandbox: str | None = None
+) -> None:
+    """Exit 2 when cloud mode (`[server].mode`, or `DATA_AGENT_MODE`) has the local sandbox
+    backend, which runs the agent's commands on the server itself (cloud-deploy spec Q7): the
+    config's `sandbox.backend`, or `mcp-server`'s own `--sandbox` (`sandbox`), which sets no
+    config key."""
+    if not is_cloud(config):
+        return
+    if config.value("sandbox.backend") == "local":
+        where = f"{config.source('sandbox.backend')}: sandbox.backend"
+    elif sandbox == "local":
+        where = "--sandbox"
+    else:
+        return
+    parser.error(
+        f'{where} = "local" is refused in cloud mode (server.mode from '
+        f"{config.source('server.mode')}): cloud runs the sandbox backend in docker only"
+    )
+
+
 def server_overrides(args: argparse.Namespace) -> dict[str, Any]:
     """`mcp-server`'s `--network` and `--dbt-target` given, as the config keys `run`'s set."""
     overrides: dict[str, Any] = {}
@@ -518,6 +543,7 @@ def run_config(
             )
     effective = effective_config(parser, given, workspace, overrides)
     check_policy(parser, effective)
+    check_mode(parser, effective)
     try:
         return load_config(effective), effective
     except ValueError as exc:
@@ -823,6 +849,7 @@ def main(argv: list[str] | None = None) -> None:
         overrides = {} if args.network is None else {"sandbox.network": args.network}
         config = effective_config(web, args.config, Path.cwd(), overrides)
         check_policy(web, config)
+        check_mode(web, config)
         serve_web(web, args.runs_dir, args.port, config)
         return
     # The deadline counts from the earliest point the process can see (ticket 54).
@@ -835,6 +862,7 @@ def main(argv: list[str] | None = None) -> None:
     config, settings = run_config(command, args.config, args.workspace, overrides)
     check_database(command, args)
     if args.command == "mcp-server":
+        check_mode(serve, settings, args.sandbox)
         if args.workspace is not None and not args.workspace.is_dir():
             serve.error(f"workspace directory not found: {args.workspace}")
         sandbox = server_sandbox(serve, args, config, settings)
@@ -1116,8 +1144,14 @@ def serve_web(
     variables no run gets. The config's sources, servers and platforms are checked here first,
     so a bad one stops the server from starting. `[server]` gives the runs directory, port and
     address unless `--runs-dir`/`--port` do (ticket 144); `[sandbox].network` (on unless the
-    config turns it off, ADR-0010) is the server's network switch: off, no run has the network
-    (`create_app`)."""
+    config turns it off, ADR-0010; off in cloud mode unless a file turns it on) is the server's
+    network switch: off, no run has the network (`create_app`). In cloud mode, or on an address
+    other than the loopback one (which needs `DATA_AGENT_ADMIN_TOKEN` set, `web_host`), every
+    `/api` request needs the token as a bearer (`create_app`'s `admin_token`); no run gets the
+    token's variable."""
+    token = os.environ.get(ADMIN_TOKEN_ENV, "").strip()
+    host = web_host(parser, str(setting(config, "server.host", WEB_HOST)), bool(token))
+    guarded = is_cloud(config) or not is_loopback(host)
     if runs_dir is None:
         runs_dir = config.value("server.runs_dir")
     if runs_dir is None:
@@ -1126,7 +1160,6 @@ def serve_web(
     if not runs_dir.is_dir():
         parser.error(f"runs directory not found: {runs_dir}")
     port = int(setting(config, "server.port", WEB_PORT)) if port is None else port
-    host = web_host(parser, str(setting(config, "server.host", WEB_HOST)))
     network = bool(setting(config, "sandbox.network", True))
     config_mcp(parser, config, None)
     # Imported here so `data-agent run` does not load the web stack.
@@ -1153,24 +1186,24 @@ def serve_web(
     def start_run(args: Sequence[str], cwd: Path) -> "subprocess.Popen[bytes]":
         # Its own session, so cancelling can stop the run with the tools it started. A stdin pipe
         # of its own: a conversation's turn is steered through it (data_agent.web.conversations),
-        # and no run reads the server's. With `[im.*]`, no IM token.
-        if im_configs is None:
-            return subprocess.Popen(
-                [sys.executable, "-m", "data_agent", "run", *args],
-                cwd=cwd,
-                start_new_session=True,
-                stdin=subprocess.PIPE,
-            )
+        # and no run reads the server's. No admin token and, with `[im.*]`, no IM token.
         return subprocess.Popen(
             [sys.executable, "-m", "data_agent", "run", *args],
             cwd=cwd,
             start_new_session=True,
             stdin=subprocess.PIPE,
-            env=im_config.run_env(os.environ, im_configs.values()),
+            env=run_env(os.environ, im_configs),
         )
 
     try:
-        app = create_app(runs_dir.resolve(), sources, start_run, config=config, network=network)
+        app = create_app(
+            runs_dir.resolve(),
+            sources,
+            start_run,
+            config=config,
+            network=network,
+            admin_token=token if guarded else None,
+        )
     except ValueError as exc:
         parser.error(str(exc))
     if im_configs is not None:
@@ -1188,17 +1221,31 @@ def serve_web(
     uvicorn.run(app, host=host, port=port, timeout_graceful_shutdown=3)
 
 
-def web_host(parser: argparse.ArgumentParser, host: str) -> str:
-    """`[server].host`, refused unless it is this machine's loopback address: the web UI has no
-    login until cloud-deploy ticket 153 adds a token, so it is never served beyond this
-    machine."""
-    try:
-        loopback = host == "localhost" or ipaddress.ip_address(host).is_loopback
-    except ValueError:
-        loopback = False
-    if not loopback:
+def web_host(parser: argparse.ArgumentParser, host: str, token: bool = False) -> str:
+    """`[server].host`; in any mode, an address other than this machine's loopback one is
+    refused unless `DATA_AGENT_ADMIN_TOKEN` is set (`token`), as ktx's `ktx mcp` asks a bearer
+    token off the loopback address. The message names the variable, never its value."""
+    if not token and not is_loopback(host):
         parser.error(
-            f"[server].host {host}: only a loopback address (127.0.0.1, ::1, localhost) is "
-            "served until the web UI takes a token (cloud-deploy ticket 153)"
+            f"[server].host {host}: listening on an address other than the loopback one "
+            f"(127.0.0.1, ::1, localhost) needs {ADMIN_TOKEN_ENV} set; every /api request then "
+            "carries it as a bearer token"
         )
     return host
+
+
+def is_loopback(host: str) -> bool:
+    try:
+        return host == "localhost" or ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def run_env(environ: Mapping[str, str], im_configs: Mapping[str, Any] | None) -> dict[str, str]:
+    """The environment a web run starts with: the server's without `DATA_AGENT_ADMIN_TOKEN` and,
+    with `[im.*]`, without the IM tokens' variables (`im.config.run_env`)."""
+    from data_agent.im import config as im_config
+
+    env = im_config.run_env(environ, im_configs.values() if im_configs else ())
+    env.pop(ADMIN_TOKEN_ENV, None)
+    return env

@@ -1,6 +1,6 @@
 # 153 — `[server].mode`：令牌、监听地址、启动检查、联网、锁定、`/healthz`
 
-Status: in-review
+Status: done
 Blocked by: product-config 144, product-config 146, 151
 Spec: ../spec.md（Implementation Decisions（Q7））；决定：`.scratch/product-config/decisions.md` Q8；`docs/adr/0012-settings-ui-and-platform-identity.md`；`.scratch/product-config/decisions.md`"建 settings 工单时主会话定的细节"第 1 条
 Claimed by: claude (implement session, 2026-11-28)
@@ -220,3 +220,5 @@ Branch: worktree-153-server-mode
      `curl -H "Authorization: Bearer $DATA_AGENT_ADMIN_TOKEN" -H 'Content-Type: application/json' -d '{"task":"How many orders?","task_type":"query","data_source":"<name>","network":false}' http://<host>:8899/api/runs`
      等它跑完。需要 Docker 和模型的 env，放服务器上跑。
 - 2026-11-28（主会话）：交回"需要主会话确认的理解"1–5 由主会话定（`decisions.md`"主会话定"第 11 条）：都照做；`/openapi.json`、`/docs`、`/redoc` 开不开留给 159。
+- 2026-11-28（主会话）：合并前真实运行（服务器 `f0226c6`，约 $0.014）：(1) cloud + `0.0.0.0` 不设令牌：退出 2，stderr 点名 `DATA_AGENT_ADMIN_TOKEN`。(2) 设了令牌：`/api/runs` 不带令牌 401 + `WWW-Authenticate: Bearer`，错令牌 401，带令牌 200；`/healthz` 200 `{"ready":true}`；`/api/options` 摘要 `name: cloud`、`network: false`。(3) `network: true` 409（detail 如上）；`network: false` 成功、答案 37，`version.config = cloud`，`config` 事件 `mode = "cloud"`、`policy.dbt_target = "scratch"`、`sandbox.network = false`、`backend = "docker"`；运行子进程 argv 带 `--sandbox docker`，另一题起的沙箱容器 `NetworkMode=none`；运行子进程、claude CLI、容器环境里 `DATA_AGENT_ADMIN_TOKEN` 计数都是 0（对照：服务器进程 1）；令牌值在日志和运行目录里 0 处。
+- 2026-11-28（主会话）：CI 绿、Codex 无意见（`f0226c6`）；真实运行见上一条。PR #160 squash 合并（`c18cc09aeca774e4fda76ac0870d1fbf3651c610`）。Status done。
