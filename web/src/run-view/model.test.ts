@@ -578,20 +578,23 @@ describe('the effective config (ticket 149)', () => {
       version({ config: 'shop' }),
       configEvent({ config: TOML, sha256: SHA, files, file_hashes: { '/w/skills/x/SKILL.md': 'b'.repeat(64) } }),
     ])
-    expect(view.config).toEqual({ text: TOML, sha256: SHA, files })
+    expect(view.effectiveConfig).toEqual({ text: TOML, sha256: SHA, files })
     expect(view.summary.config).toBe('shop')
   })
 
   test('no config event (an old run, a replay sample): not recorded', () => {
-    expect(buildRunView([version({})]).config).toBeNull()
-    expect(buildRunView([]).config).toBeNull()
+    expect(buildRunView([version({})]).effectiveConfig).toBeNull()
+    expect(buildRunView([]).effectiveConfig).toBeNull()
   })
 
   test('missing or wrong-typed fields read as not recorded, one by one, without throwing', () => {
     const none = { text: null, sha256: null, files: null }
-    expect(buildRunView([configEvent({})]).config).toEqual(none)
-    expect(buildRunView([configEvent({ config: 3, sha256: null, files: 'a.toml' })]).config).toEqual(none)
-    expect(buildRunView([configEvent({ files: ['a.toml', 7] })]).config?.files).toEqual(['a.toml'])
+    expect(buildRunView([configEvent({})]).effectiveConfig).toEqual(none)
+    expect(buildRunView([configEvent({ config: 3, sha256: null, files: 'a.toml' })]).effectiveConfig).toEqual(none)
+    // A list with anything but paths in it is not a list of the files merged: not recorded, never
+    // "the code defaults".
+    expect(buildRunView([configEvent({ files: [7] })]).effectiveConfig?.files).toBeNull()
+    expect(buildRunView([configEvent({ files: ['a.toml', 7] })]).effectiveConfig?.files).toBeNull()
   })
 
   test('a recorded run from before the config event shows none', () => {
@@ -601,6 +604,6 @@ describe('the effective config (ticket 149)', () => {
       .filter(Boolean)
       .map((line) => JSON.parse(line) as RunEvent)
     expect(events.some((e) => e.type === 'config')).toBe(false)
-    expect(buildRunView(events).config).toBeNull()
+    expect(buildRunView(events).effectiveConfig).toBeNull()
   })
 })

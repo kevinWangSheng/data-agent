@@ -174,7 +174,7 @@ export type EffectiveConfig = {
 export type RunView = {
   summary: RunSummary
   /** The `config` event; null: not recorded (a run from before ticket 146). */
-  config: EffectiveConfig | null
+  effectiveConfig: EffectiveConfig | null
   /** Every tool call, main agent and verifiers, in `tool_start` order. */
   steps: Step[]
   dispatches: VerifierDispatch[]
@@ -366,7 +366,7 @@ export function buildRunView(events: readonly RunEvent[], notes?: RunNotes): Run
   const narration: Narration[] = []
   const timeOf = clockOf(events)
   let version: RunEvent | undefined
-  let config: RunEvent | undefined
+  let configEvent: RunEvent | undefined
   let task: RunEvent | undefined
   let status: RunEvent | undefined
   let result: RunEvent | undefined
@@ -380,7 +380,9 @@ export function buildRunView(events: readonly RunEvent[], notes?: RunNotes): Run
         version = e
         break
       case 'config':
-        config ??= e
+        // A run writes one, second after `version` (decisions.md Q8); should a file hold more,
+        // the first is the config the run started with.
+        configEvent ??= e
         break
       case 'task':
         task = e
@@ -526,7 +528,7 @@ export function buildRunView(events: readonly RunEvent[], notes?: RunNotes): Run
 
   return {
     summary: summarize(events, notes, kind, { version, task, status, result }),
-    config: config ? effectiveConfig(config) : null,
+    effectiveConfig: configEvent ? effectiveConfig(configEvent) : null,
     steps,
     dispatches: dispatches.map(({ seq: _seq, agentId: _agentId, ...d }) => d),
     phases: phasesOf(steps, dispatches, dispatchByAgentCall, answer, kind),
@@ -542,7 +544,7 @@ function effectiveConfig(e: RunEvent): EffectiveConfig {
   return {
     text: asString(e.config),
     sha256: asString(e.sha256),
-    files: Array.isArray(e.files) ? e.files.filter((f): f is string => typeof f === 'string') : null,
+    files: Array.isArray(e.files) && e.files.every((f) => typeof f === 'string') ? (e.files as string[]) : null,
   }
 }
 

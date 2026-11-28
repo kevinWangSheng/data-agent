@@ -242,7 +242,7 @@ export function Side({
         <dl className="kv">
           <dt>config</dt>
           <dd>{summary.config ?? 'not recorded'}</dd>
-          <EffectiveConfigRows config={view.config} />
+          <EffectiveConfigRows config={view.effectiveConfig} />
           <dt>model</dt>
           <dd>{summary.model ?? 'not recorded'}</dd>
           <dt>data source</dt>
@@ -254,7 +254,7 @@ export function Side({
             discover {view.contextToolUses.discover} · hydrate {view.contextToolUses.hydrate} · dictionary_search {view.contextToolUses.dictionary_search}
           </dd>
         </dl>
-        <EffectiveConfigText config={view.config} />
+        <EffectiveConfigText config={view.effectiveConfig} />
       </Block>
     </div>
   )
