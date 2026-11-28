@@ -1,6 +1,6 @@
 # 145 — 模型：`[models.*]`、`[roles]`、价格可省、上下文窗口、effort 取值、小模型/分类/验证器模型
 
-Status: in-review
+Status: done
 Blocked by: 143
 Spec: ../spec.md（"分节（Q2）"的 `[models.<名字>]`、`[roles]`）
 Claimed by: claude (opus-5-5) 2026-11-28
@@ -264,3 +264,4 @@ Branch: worktree-145-model-settings
      - xfailed dropped from 48 to 42. 148's merge brought that, not this ticket's changes.
      - `uv run pytest tests/acceptance/test_config_models.py tests/acceptance/test_config_prompts.py tests/acceptance/test_config_wiring.py tests/acceptance/test_config_event.py tests/acceptance/test_config_snapshot.py -q -rxX` gives `55 passed`, with no xfail or XPASS. Output is in `/tmp/145-m148-acceptance.txt`.
   4. **Reviews**: not run this round, as the main session asked; the conflict change was an import block only.
+- 2026-11-28（主会话）：合并 148 后核查：CI 绿、Codex 当前 head 无意见（`91f8409`）。PR #154 squash 合并（`fc60f3c1ff4ddf51597e4d93770f65ea0bfa1aba`）。Status done。遗留转 165。
