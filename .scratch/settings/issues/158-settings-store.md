@@ -112,3 +112,4 @@ Branch: —
 - 2026-11-27（主会话）：**派工前要定**：141 的 `test_config_cli.py` 已钉 `config show --workspace DIR` = 找项目级配置的目录（143 同义），和本工单"`--workspace` 选 Slack 工作区作用域"冲突；验收测试合入后不改，本工单要换一个旗标名。派 158 前由人定。
 - 2026-11-28（主会话）：`config show` 选看工作区作用域的参数定为 `--im-workspace`（`--workspace DIR` 保留 143 的意思）；`--channel`、`--user` 不变（`decisions.md`"主会话定"第 2 条）。正文里写 `--workspace` 作用域的地方都按这个读。
 - 2026-11-28（主会话）：按 157 合并前契约复核补（键的范围、设置作用到运行、个人层访问类键、存储不靠 lifespan）。
+- 2026-11-28（主会话）：157 第 2 轮的契约后果：数据服务器的 `--config` 文件里也不能有 `chat.sources` 关掉的数据源。多数据源时 `cli.server_config` 今天写入全部 `[sources.*]`，要从交给运行的生效配置里去掉关掉的，只过滤 `sources_task` 不够（`test_settings_*.py` 的 `data_sources_of` 也读这个文件）。
