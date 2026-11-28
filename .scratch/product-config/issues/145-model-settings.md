@@ -1,6 +1,6 @@
 # 145 — 模型：`[models.*]`、`[roles]`、价格可省、上下文窗口、effort 取值、小模型/分类/验证器模型
 
-Status: in-review
+Status: in-progress
 Blocked by: 143
 Spec: ../spec.md（"分节（Q2）"的 `[models.<名字>]`、`[roles]`）
 Claimed by: claude (opus-5-5) 2026-11-28
@@ -160,3 +160,4 @@ Branch: worktree-145-model-settings
      - (d) 同一任务，配置里不写 `[roles].verifier`（评测现在给定义传显式 ID，以前传 `inherit`）。`--events-dir runs/145-d`，确认验证器跑主模型、能正常完成。
      - (e) 可选：env 里留着 `DATA_AGENT_MODEL`，配置写不同的 `[roles].main`，跑一次查数。确认 stderr 和事件文件里有覆盖警告。
 - 2026-11-28（主会话）：退回第 1 轮真实运行（服务器 `9a6e71a`，SDK 自带 CLI 2.1.330）：(c) `main = deepseek-flash`、`verifier = deepseek-v4-pro` 的 dbt 任务：主转录 `{deepseek-flash: 9}`，验证器子 agent 转录 `{deepseek-v4-pro: 6}`（agentType verifier），CLI 接受定义里的非 Claude 模型 ID，完成，$0.386；(d) 不写 `[roles].verifier`：验证器 `{deepseek-flash: 5}`，完成，$0.017；(e) env 留着 `DATA_AGENT_MODEL`、文件 `main = deepseek-v4-pro`：stderr 有 `warning: DATA_AGENT_MODEL=deepseek-flash overrides [roles].main = 'deepseek-v4-pro' in …`，`warning` 事件字段 variable/model/overridden/file 齐，$0.0035。合计约 $0.41。
+- 2026-11-28（主会话）：144 已合入（PR #153，`5927c69`），本分支和 main 在 `docs/setup.md`、`agent.py`、`cli.py`、`config.py`、`web/launcher.py` 冲突。**接着做：合并 origin/main、解冲突**（`build_options` 的 `max_budget_usd=` 改成 `backstop_usd(budget, spend.price)`，预算值来自 144 的 `[limits]`；144 的 `Launcher.config_args`、值字典缓存、`[limits].effort` 接线都保留）。不算退回轮次。
