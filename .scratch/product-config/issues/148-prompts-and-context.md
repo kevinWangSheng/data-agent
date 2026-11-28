@@ -42,6 +42,7 @@ Branch: —
 - **`docs` 挂进 Docker 沙箱**：只读挂载时注意 `check_databases_outside`/`check_no_credentials`（`agent.py:2100-2121`）和工作区守卫（`workspace_guard`）对新文件的处理。
 - **并行工单**：147 改 `system_prompt` 的 Skill 段、145 改模型设置、144 改上限，都在 `agent.py`；后合入的一方 rebase。
 - **`docs` 放哪**（人 2026-11-27 定，`decisions.md`"调研后定"第 3 条，取证 `docs/research/2026-11-27-context-docs-and-snapshot-guards.md`）：`docs` 留在工作区外，不复制进工作区（CLI 的 `--workspace` 是使用者自己的目录）。agent 只读：系统提示词写出每个数据源的 `docs` 路径；`workspace_guard` 放行读、拒绝写；Docker 沙箱只读挂载；小文件可直接进提示词。CLI 和网页运行一样做。141 退回后会按这个改 `test_config_prompts.py` 的那条测试。
+- **jaffle 共用 `data-eng-bench.toml`**（146 交回）：jaffle 的 dbt 题用 `evals/profiles/data-eng-bench.toml`，查数题用 `livesqlbench.toml`。`DB_TYPE` 那句写进 `data-eng-bench.toml` 会连带进 jaffle 的 Postgres 题；照 141 的快照守门，jaffle 的提示词要逐字不变，必要时给 jaffle 单独的配置文件。
 
 ## Acceptance
 
@@ -83,3 +84,4 @@ Branch: —
 - 2026-11-27（主会话）：按 `decisions.md` Q8 改票：所有评测配置文件（含 LiveSQLBench、jaffle）保留现在的答题规则；去掉对应的停止条件。
 - 2026-11-27（主会话）：按调研后的决定改 Authority 和 Context：`docs` 留在工作区外只读，Authority 加 `workspace_guard.py`、`sandbox.py`，去掉 `prepare_workspace` 复制。
 - 2026-11-27（主会话）：按 141 退回第 1 轮后的契约复核补 Context：Goal 和 Context 里"复制或只读挂进工作区"的旧写法改成"调研后定"第 3 条（留在工作区外、只读）。
+- 2026-11-28（主会话）：按 146 交回补 Context：jaffle 共用 data-eng-bench.toml 对 `DB_TYPE` 那句的影响。

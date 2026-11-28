@@ -48,6 +48,7 @@ Branch: —
 
 - **先验证插件根目录就是 `skills/`**（141 契约复核第 2 条）：`test_config_skills.py` 要求本地插件路径解析到 `skills/` 本身（Skill 在 `skills/<名字>/SKILL.md`，清单在 `skills/.claude-plugin/`）。142 只实测过 `<插件>/skills/<名字>/SKILL.md` 的布局。动手前先用打包的 CLI 确认这种布局能列出 Skill（清单里的 `skills` 路径字段）；不行就停下交回，不改测试。
 - **Skill 工具要进 `tools`**：142 实测 CLI 以 `--tools` 为准，只设 `skills` 时没有 Skill 工具；141 第 2 轮退回后验收测试会钉 `"Skill" in options.tools`。
+- **`[skills].dirs` 在 `tool = false` 时的含义**（146 交回）：146 让 `tool = false` 时 `[skills].dirs` 里唯一的目录替换内置 `skills/`（只 `layers/full-old-skill.toml` 这样用，指向 `skills-frozen/fa6028eef62b`）。产品用户设 `tool = false` 加一个目录会丢掉内置 Skill。本工单定这个键的含义（可改名），评测的 `full-old-skill` 照旧冻结旧 Skill，141 的快照守门照旧通过。
 
 ## Acceptance
 
@@ -100,3 +101,4 @@ Branch: —
 - 2026-11-27（主会话）：按 141 退回第 1 轮后的契约复核补 Context：先验证插件根目录是 `skills/` 的布局；Skill 工具要进 `tools`。
 - 2026-11-27（主会话）：验收标准加"网页单次运行和 IM 运行的 `tools` 里也有 `Skill`"（141 第 2 轮审查）。
 - 2026-11-27（主会话）：按 141 第 2 轮契约复核补验收标准：`file_hashes` 含插件目录。
+- 2026-11-28（主会话）：按 146 交回补 Context：`[skills].dirs` 在 `tool = false` 时的含义由本工单定。
