@@ -61,6 +61,7 @@ key. `chat.require_mention = false` on a channel: a top-level message there with
 starts a turn too; unset, today's rule (test_im_triggers.py).
 """
 
+import asyncio
 import tomllib
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -299,18 +300,19 @@ async def test_overrides_hold_for_the_thread_until_changed(
         assert other.get("limits.effort") != "high"
 
 
-def config_event_of(
+async def config_event_of(
     root: Path, args: list[str], capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> dict[str, Any]:
     """The `config` event of `data-agent run` started in-process with a turn's own arguments, its
     events under `root` (the turn's `--events-dir` holds the fake run's), Docker stubbed and the
     session stopped at the SDK's client; the event comes second, after `version`
-    (test_config_event.py)."""
+    (test_config_event.py). In a worker thread: the run calls `asyncio.run`, and this test's
+    loop is running."""
     stop_sessions(monkeypatch, root / "home")
     no_docker(monkeypatch)
     args = list(args)
     args[args.index("--events-dir") + 1] = str(root / "events")
-    run = run_cli(capsys, ["run", *args])
+    run = await asyncio.to_thread(run_cli, capsys, ["run", *args])
     files = sorted((root / "events").glob("*.jsonl"))
     assert len(files) == 1, f"no event file (exit {run.code!r}): {run.stderr[-2000:]}"
     events = read_events(root / "events")
@@ -340,7 +342,7 @@ async def test_a_thread_s_overrides_are_in_its_runs_config_events(
         p.web.finish()
         turns = [started.args for started in p.web.started]
     for index, args in enumerate(turns):
-        event = config_event_of(tmp_path / f"replay{index}", args, capsys, monkeypatch)
+        event = await config_event_of(tmp_path / f"replay{index}", args, capsys, monkeypatch)
         recorded = tomllib.loads(event["config"])
         main = recorded.get("roles", {}).get("main")
         effort = recorded.get("limits", {}).get("effort")

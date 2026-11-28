@@ -472,6 +472,15 @@ SLACK_METHODS = (
 )
 
 
+def with_client_token(client: Any, kwargs: dict[str, Any]) -> dict[str, Any]:
+    """A call's arguments with the client's own token when the call names none, as slack_sdk
+    sends `self.token` then (`AsyncWebClient(token=...).openid_connect_userInfo()`)."""
+    token = getattr(client, "token", None)
+    if token and not kwargs.get("token"):
+        return {**kwargs, "token": token}
+    return kwargs
+
+
 def patch_async_web_client(monkeypatch: pytest.MonkeyPatch, slack: FakeSlack) -> None:
     """Every `AsyncWebClient` (and `WebClient`) call of `SLACK_METHODS` answered by `slack`
     (contract 5: the web side calls Slack through slack_sdk's clients, nothing else)."""
@@ -482,10 +491,10 @@ def patch_async_web_client(monkeypatch: pytest.MonkeyPatch, slack: FakeSlack) ->
         fake = getattr(slack, method)
 
         async def async_call(self: Any, *args: Any, _fake: Any = fake, **kwargs: Any) -> Any:
-            return await _fake(**kwargs)
+            return await _fake(**with_client_token(self, kwargs))
 
         def sync_call(self: Any, *args: Any, _fake: Any = fake, **kwargs: Any) -> Any:
-            return asyncio.run(_fake(**kwargs))
+            return asyncio.run(_fake(**with_client_token(self, kwargs)))
 
         monkeypatch.setattr(AsyncWebClient, method, async_call)
         monkeypatch.setattr(WebClient, method, sync_call)
