@@ -1,6 +1,6 @@
 # 147 — Skill、MCP、插件：插件打包、按需加载与 `preload`、使用者 Skill 目录、`[mcp]` 与 `claude_code_config`、`[plugins]`、Skill 工具事件、插件清单不计入 Skill 版本哈希
 
-Status: in-review
+Status: ready-for-agent
 Blocked by: 142、143、146
 Spec: ../spec.md（"Skill、MCP、插件（方向 1、3，Q3）"）
 Claimed by: claude (ticket agent, 2026-11-28)
@@ -213,3 +213,7 @@ Branch: worktree-147-skills-mcp-plugins
   - `git diff main...HEAD -- tests/acceptance tests/fixtures` 只有删掉的 6 行 `TICKET_147` 标记和 1 个空行。
 - **过程说明**：`make check` 一次只跑一份，但前后跑了 5 次，原因是 main 动了两次、审查又带出修改。有两次跑到一半我改了工作区；其中一次结果作废，另一次中途停掉，最后两次是在干净的已提交状态上跑的。
 - 2026-11-28（主会话）：`check_mounted` 从 148 拆出、Docker 运行多一项开跑前检查，接受。Codex P2（插件自带的 MCP 服务器）由主会话定（`decisions.md`"主会话定"第 10 条）：声明了 MCP 服务器的插件拒绝（退出 2，点名插件和文件），支持插件的 MCP 服务器进后续清单；等 PR 上 Codex 对当前 head 的意见一起作为退回第 2 轮。
+- 2026-11-28（主会话）：退回第 1 轮核查：CI 绿（`e3407f0`）；Codex 在当前 head 1 条新 P2（另一条是第 1 轮已修的旧意见）。**退回（第 2 轮，最后一轮）：在原分支 `worktree-147-skills-mcp-plugins` 上接着修**：
+  1. **方言替换后注入了被禁用的 Skill**（`src/data_agent/config.py:808` 附近）：Postgres 运行 `preload = ["duckdb-sql"]`、`disabled = ["postgres-sql"]` 时，配置检查只比字面名字、放行，`injected_skills()` 经 `with_dialects()` 把 `duckdb-sql` 换成 `postgres-sql`，把明确禁用的 Skill 全文注入系统提示词；带插件前缀的禁用名和多数据库运行同理。改成在知道运行的方言后，用替换后的预载列表对照禁用列表：命中时拒绝（退出 2，点名 Skill 和键），不悄悄跳过。配修复前会失败的单元测试（含带前缀、多数据库）。
+  2. **声明了 MCP 服务器的插件拒绝**（`decisions.md`"主会话定"第 10 条）：插件目录里有 `.mcp.json` 或清单里有 `mcpServers` 时退出 2，点名插件和文件；`docs/setup.md` 改写这一节（去掉"可能被启动、拿到整个环境"的未确认描述，写明现在拒绝、支持在后续清单）。配单元测试。
+  - 先 merge origin/main（157 已合入，只有 `tests/acceptance/` 和工单文件）。
