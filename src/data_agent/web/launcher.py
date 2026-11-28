@@ -177,8 +177,11 @@ class Launcher:
         `version.config` is the server's. Its `sandbox.network` is `network`, what `network_for`
         decided for this run (ticket 144: the run reads its network from the config). The one
         place every web run's config is made: the run form's, a conversation's and the IM
-        bot's."""
-        raw = self.config.raw
+        bot's. A file's value the environment overrides (`roles.main` under `DATA_AGENT_MODEL`)
+        is written as the file has it: the run inherits the server's environment, so it applies
+        the override again and warns of it (ticket 145)."""
+        raw = {**self.config.raw}
+        raw |= {key: value for key, (value, _) in self.config.overridden.items()}
         leaves = {
             key: value for key, value in raw.items() if not key.startswith(("sources.", "im."))
         }

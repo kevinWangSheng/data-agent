@@ -57,6 +57,7 @@ Branch: —
 - **会话签名**：用 `hmac` 和 `DATA_AGENT_SESSION_KEY` 签；比较用 `hmac.compare_digest`；Cookie、日志、错误信息、事件文件里都没有令牌或 Slack access token 原文。
 - **取证**：`docs/research/2026-11-27-chatbot-agent-config.md`（同类产品的身份与管理员权限，第 1、5 条结论）、`docs/research/2026-11-23-im-gateway-designs.md`（Hermes、OpenClaw、LangBot 的权限）；具体做法以 `decisions.md` S1、S5、S6、S9 为准。
 - 只用 uv。
+- **157 复核补**：本工单的键还包括 `[policy].behavior_admins_only`、`[im.slack].team_id`；`[server].public_url` 归本工单。测试用的 `https_client(app)` 不进 `with`，应用的 lifespan 不跑：OIDC state、存储不能靠 lifespan 初始化。`Access` 不另存角色表，由本工单的单元测试钉住（157 那条只查新库的表结构）。
 
 ## Acceptance
 
@@ -104,3 +105,4 @@ Branch: —
 - 2026-11-27（主会话建票）：settings 的身份与权限。等 cloud-deploy 153 和 157 合入。改动在后端，照常跑 `da-review` 和 `eng:code-review`。取代 cloud-deploy 156 的令牌换 Cookie（ADR-0012）。
 - 2026-11-27（主会话）：按"建 settings 工单时主会话定的细节"第 1、5、7、12、13 条改票：Blocked by 加 158；`DATA_AGENT_ADMIN_TOKEN` 同时是 bearer；签名密钥 `DATA_AGENT_SESSION_KEY`、OIDC 变量、`[server].public_url`；local 不发 Cookie；网页运行按登录的人解析设置；用 `im` extra 的 slack_sdk。去掉"签名密钥等没定"的停止条件。
 - 2026-11-28（主会话）：按 151 契约复核补：151 的 cloud 测试不能被 public_url 必填打破。
+- 2026-11-28（主会话）：按 157 合并前契约复核补（键、lifespan、角色表）。

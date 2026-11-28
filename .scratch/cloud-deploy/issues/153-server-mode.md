@@ -71,6 +71,7 @@ Branch: —
   - 比较用常数时间（`hmac.compare_digest`）。
   - 令牌的值不进日志、错误信息、事件文件、运行子进程的参数和环境。
   - 鉴权要写成一个函数，settings 159 加 Cookie 会话时在同一处扩展。
+- **157 复核补**：157 的 cloud+Slack 测试在回环地址上起 cloud 服务器、不设 `DATA_AGENT_ADMIN_TOKEN`（`test_settings_login.py:333-354` 钉住）；本工单的 cloud 启动检查在回环地址上不能要求管理令牌（151 契约第 2 条"监听非本机地址时"一致）。
 
 ## Acceptance
 
@@ -120,3 +121,4 @@ Branch: —
 - 2026-11-27（主会话）：按 ADR-0012 调整：网页鉴权里的浏览器登录与会话 Cookie 改由 settings 159 提供，登录页和联网默认值由 settings 160 做（156 作废）；本工单的 bearer `DATA_AGENT_WEB_TOKEN`、启动检查、联网与锁定、`/healthz` 不变。改了 Goal 末句、Authority 的 `web/src/` 归属、Context 里三处 156 的引用、Acceptance 去掉 `TICKET_156`。
 - 2026-11-27（主会话）：按 ADR-0012 调整：按"建 settings 工单时主会话定的细节"第 1 条，bearer 令牌改用 `DATA_AGENT_ADMIN_TOKEN`（权限 = 组织管理员），不再有 `DATA_AGENT_WEB_TOKEN`；运行子进程的环境去掉 `DATA_AGENT_ADMIN_TOKEN`。Context 里过时的 Q7"不登录"和 Q8 人定第 3 条改指 ADR-0012。
 - 2026-11-28（主会话）：按 151 契约复核补：local 表单联网、401 时不起运行。
+- 2026-11-28（主会话）：按 157 合并前契约复核补（回环地址上的 cloud 不要求管理令牌）。

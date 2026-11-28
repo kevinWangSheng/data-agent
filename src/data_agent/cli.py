@@ -17,13 +17,13 @@ import tempfile
 import time
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import Any, cast
+from typing import Any
 
 from data_agent.agent import (
     EFFORTS,
     ConfigError,
     ConversationTurn,
-    Effort,
+    ModelSettings,
     Outcome,
     Task,
     dictionary_cache_dir,
@@ -660,11 +660,13 @@ def main(argv: list[str] | None = None) -> None:
         help="give the agent WebSearch and WebFetch, and the docker sandbox the network "
         "(never on an evaluation run; default: [sandbox].network, else off)",
     )
-    # Run-level too (ticket 104): unset, the CLI's own default holds (`agent.EFFORTS`).
+    # Run-level too (ticket 104): unset, the CLI's own default holds. A value of the main model's
+    # `efforts` (`model_settings`), any value for a model without them.
     run_cmd.add_argument(
         "--effort",
-        choices=EFFORTS,
-        help="the model's reasoning effort (default: [limits].effort, else the Claude Code CLI's)",
+        help="the model's reasoning effort, one of its [models.<name>].efforts (the default "
+        f"models take {', '.join(EFFORTS)}; default: [limits].effort, else the Claude Code "
+        "CLI's)",
     )
     # Run-level too (ticket 112): the export happens only with the three Langfuse variables set;
     # this picks what it carries. The evaluation entries pass it by the task's split.
@@ -841,6 +843,7 @@ def main(argv: list[str] | None = None) -> None:
         ).run("stdio")
         return
 
+    models = model_settings(run_cmd, settings, args.effort)
     if args.agent_timeout_sec is not None and not args.agent_timeout_sec > 0:
         run_cmd.error(f"--agent-timeout-sec must be positive, got {args.agent_timeout_sec}")
     if not args.workspace.is_dir():
@@ -872,7 +875,7 @@ def main(argv: list[str] | None = None) -> None:
     try:
         external = config_mcp(run_cmd, settings, scratch)
         config = server_config(config, settings, scratch, task)
-        outcome = run_task(run_cmd, args, task, config, settings, started, turn, external)
+        outcome = run_task(run_cmd, args, task, config, settings, started, turn, external, models)
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
     print(outcome.answer)
@@ -884,12 +887,34 @@ def main(argv: list[str] | None = None) -> None:
     sys.exit(EXIT_OK if outcome.finished else EXIT_UNFINISHED)
 
 
+def model_settings(
+    parser: argparse.ArgumentParser, config: EffectiveConfig, effort: str | None
+) -> ModelSettings:
+    """The run's models, the effective config's. Exit 2 when the main model's `efforts` do not
+    take `--effort` or `[limits].effort`, before any session starts. A missing key is the run's
+    to refuse (`agent.run`), after the arguments are checked."""
+    try:
+        models = ModelSettings.from_config(config, os.environ, require_key=False)
+    except ConfigError as exc:
+        parser.error(str(exc))
+    if effort is not None and (error := models.effort_error(effort)):
+        parser.error(f"--effort: {error}")
+    configured = config.value("limits.effort")
+    if configured is not None and (error := models.effort_error(str(configured))):
+        parser.error(f"{config.source('limits.effort')}: limits.effort: {error}")
+    return models
+
+
 def show_config(config: EffectiveConfig) -> None:
     """`data-agent config show`: `<key> = <value as TOML>  # <source>` per key, every `${VAR}`
-    reference as written."""
+    reference as written; a file's value the environment overrides follows the source."""
     for key in in_section_order(config.raw):
         dotted = ".".join(toml_key(part) for part in parts_of(key))
-        print(f"{dotted} = {toml_value(config.raw[key])}  # {config.source(key)}")
+        note = ""
+        if key in config.overridden:
+            written, file = config.overridden[key]
+            note = f" (overrides {toml_value(written)} from {file})"
+        print(f"{dotted} = {toml_value(config.raw[key])}  # {config.source(key)}{note}")
 
 
 def run_task(
@@ -901,6 +926,7 @@ def run_task(
     started: float,
     turn: ConversationTurn | None,
     external: ExternalServers | None,
+    models: ModelSettings,
 ) -> Outcome:
     """The run, its options from `settings` (`run_settings`)."""
     options = run_settings(settings)
@@ -930,6 +956,7 @@ def run_task(
                 trace_tier=options.trace_tier,
                 external_mcp=external,
                 charts=args.charts,
+                models=models,
                 deadline_margin=deadline_margin(limits),
                 source_limits=limits,
                 dictionary_cache=cache,
@@ -948,7 +975,7 @@ class RunSettings:
     backend: Backend = DEFAULT_BACKEND
     network: bool = False
     dbt_target: Target = DEFAULT_DBT_TARGET
-    effort: Effort | None = None
+    effort: str | None = None
     agent_timeout_sec: float | None = None
     trace_tier: TraceTier = DEFAULT_TRACE_TIER
     trace_base_url: str | None = None
@@ -966,8 +993,8 @@ def run_settings(settings: EffectiveConfig) -> RunSettings:
         backend=value("sandbox.backend", DEFAULT_BACKEND),
         network=bool(value("sandbox.network", False)),
         dbt_target=value("policy.dbt_target", DEFAULT_DBT_TARGET),
-        # A model's `efforts` checks the value (ticket 145); `--effort` takes `EFFORTS` only.
-        effort=cast(Effort | None, settings.value("limits.effort")),
+        # The main model's `efforts` checked the value (`model_settings`, ticket 145).
+        effort=None if (effort := settings.value("limits.effort")) is None else str(effort),
         agent_timeout_sec=settings.value("limits.agent_timeout_sec"),
         trace_tier=value("trace.tier", DEFAULT_TRACE_TIER),
         trace_base_url=settings.value("trace.base_url"),

@@ -1,6 +1,6 @@
 # 147 — Skill、MCP、插件：插件打包、按需加载与 `preload`、使用者 Skill 目录、`[mcp]` 与 `claude_code_config`、`[plugins]`、Skill 工具事件、插件清单不计入 Skill 版本哈希
 
-Status: in-review
+Status: ready-for-agent
 Blocked by: 142、143、146
 Spec: ../spec.md（"Skill、MCP、插件（方向 1、3，Q3）"）
 Claimed by: claude (ticket agent, 2026-11-28)
@@ -172,3 +172,6 @@ Branch: worktree-147-skills-mcp-plugins
 - **Merging:** the branch is based on `fee8e83`, and local `main` has moved to `3d65364`. 145 (PR #154) and 148 also edit `agent.py`; whichever merges later rebases.
 - 2026-11-28（主会话）：交回要人看的几处由主会话定（`decisions.md`"主会话定"第 7 条）：`cli.py` 三处接线和 `docs/setup.md` 的 `[skills]`/`[mcp]`/`[plugins]` 节超出 Authority，接受（验收标准要求）；`strict_mcp_config` 只在挂了 Claude Code 服务器时关，接受（保住"不悄悄起用户的服务器"）；`[skills].dirs` 在 `tool = false` 时替换内置 Skill 照 146 保留，作已知限制；`preload` 只认内置 Skill 进后续清单。轮子是否带上 `skills/.claude-plugin/` 由合并前真实运行核对。
 - 2026-11-28（主会话）：合并前真实运行（服务器 `e3f9811`，约 $0.033）：查数（docker）`version.skills = ["sql-workflow"]`、`plugins` 是 `skills/`、`skill_tool_skills` 列 6 个 `data-agent:*`；没有 `skill` 事件（模型没加载 `duckdb-sql`，见 `decisions.md`"主会话定"第 8 条的 Skill 文本后续），答案 Avery Lane 285.25，duckdb 核对正确。dbt（docker、scratch）：`skill` 事件 `dbt-workflow`（已预载，重复加载）、`dbt-write`、`duckdb-sql`，`sandbox_exec` 跑 `python3 "/root/data-agent/skills/dbt-workflow/scan_project.py" "/workspace"` 退出 0、`validate_project.py` PASS，验证器 1–7 全过。用户 Skill 目录：`plugins` 多了临时副本、`skill_tool_skills` 有 `my-skills:row-count-check`，`skill` 事件调用了它，答案照 Skill 的格式；运行后临时目录已删。轮子带上 `data_agent/skills/.claude-plugin/plugin.json`（`"skills": "./"`）和 6 个 Skill、2 个脚本。
+- 2026-11-28（主会话）：PR #157 CI 绿；Codex GitHub app 1 条 P2，主会话对照代码核实属实。**退回（第 1 轮）：原因如下，在原分支 `worktree-147-skills-mcp-plugins` 上接着修**。
+  1. **同名服务器的权限被合并**（`src/data_agent/external_mcp.py:151-172`）：`[mcp].file` 里的服务器和 Claude Code 的服务器同名时，`sdk_servers()` 按名字覆盖、只留 Claude Code 的连接，`allowed_tools()` 却把两边的允许列表都留下。例：文件里允许 `notes.delete`，`[mcp.servers.notes]` 把 Claude Code 的 `notes` 收窄到 `search`，结果连的是 Claude Code 的 `notes`、`delete` 和 `search` 都放行，收窄失效、可能放出写操作。改成跨来源的同名服务器拒绝（退出 2，点名名字和两处来源），和本工单已有的"同名插件拒绝"一致；配修复前会失败的单元测试。
+  2. **合并 origin/main、解冲突**：148（PR #156，`4e0f512`）已合入，本分支在 `docs/setup.md`、`agent.py`、`cli.py`、`sandbox.py` 冲突。148 的 `[prompts]`、`## Data sources`/`## Instructions`、docs 只读守卫和 `/docs/<名字>` 挂载，与本工单的 Skill 挂载都保留；`test_config_prompts.py`、`test_config_skills.py`、快照与隔离守门都要全过、无 XPASS。

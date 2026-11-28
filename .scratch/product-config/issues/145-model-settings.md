@@ -1,6 +1,6 @@
 # 145 — 模型：`[models.*]`、`[roles]`、价格可省、上下文窗口、effort 取值、小模型/分类/验证器模型
 
-Status: in-review
+Status: done
 Blocked by: 143
 Spec: ../spec.md（"分节（Q2）"的 `[models.<名字>]`、`[roles]`）
 Claimed by: claude (opus-5-5) 2026-11-28
@@ -246,3 +246,22 @@ Branch: worktree-145-model-settings
        - 合并前两边单独都不会出这条。主模型和价格都对，只是多了一条警告。我没有压掉它。
      - **DAB 进程内运行**：`evals/dab.py:433` 用 `ModelSettings.from_env(env)`，不读 `dab.toml` 的 `[models]` / `[roles]`。今天两边的值相同（代码默认和 `dab.toml` 的 DeepSeek 价格、端点一样），所以结果不变。以后有人改 `dab.toml` 里的模型，DAB 不会跟着变，也不会出覆盖警告。这不在冲突里，建议记成已知限制或交给后续工单。
 - 2026-11-28（主会话）：合并 146 后 `da-review` 的 2 条 P2 和两条已知限制，本工单已用完 2 轮退回，照 AGENTS.md 第 7 步转给新工单 165（第 1 条主会话对照 `agent.py:603`、`:783-788` 核实属实：有一项单价为 0 时没有 SDK 备用上限，验证器转录读不到时又关掉价格表上限，两道上限都没了）。
+- 2026-11-28（主会话）：148 已合入（PR #156，`4e0f512`），本分支在 `agent.py` 冲突。**接着做：合并 origin/main、解冲突**（148 的 `[prompts]`、`## Data sources`/`## Instructions`、docs 只读守卫和挂载都保留）。不算退回轮次。
+- 2026-11-28 (ticket agent, opus-5-5; resolved conflicts after merging 148; does not count as a return round):
+  1. **Merge**: `91f8409` merges origin/main (148, `4e0f512`, and the ticket commits after it) into this branch.
+  2. **How the conflict was resolved**: only `src/data_agent/agent.py`, and only the `data_agent.config` import block.
+     - This ticket's side (`BASE_URL_ENV`, `DEFAULT_MODELS`, `MODEL_ENV`, `PRICE_KEYS`, `ConfigFileError`, `load_effective_config`) already contained all of 148's names (`EffectiveConfig`, `Key`, `default_config`), so I kept this ticket's block.
+     - `ruff check` and `basedpyright` both pass on that file.
+     - Everything else merged automatically: 148's `[prompts]`, `## Data sources`/`## Instructions`, and the docs read-only guard and mounts in `agent.py`, plus `cli.py`, `config.py`, `docs/setup.md` and `web/launcher.py`.
+     - I read 148's changes to `agent.py` (`git diff 7067682 origin/main -- src/data_agent/agent.py`). They are prompt and source-context functions plus a new `docker` parameter on `system_prompt`, and none of it touches this ticket's areas (prices and spend cap, `ModelSettings`, `build_options` `model=`/`env=`/`max_budget_usd`).
+     - No acceptance tests were changed.
+  3. **Evidence**:
+     - `make check`, run once, output saved in `/tmp/145-m148-check.txt`:
+       - ruff and format pass; basedpyright `0 errors`.
+       - pytest `3823 passed, 3 skipped, 81 deselected, 42 xfailed`, no xpassed.
+       - web `454 passed`.
+       - `exit=0`.
+     - xfailed dropped from 48 to 42. 148's merge brought that, not this ticket's changes.
+     - `uv run pytest tests/acceptance/test_config_models.py tests/acceptance/test_config_prompts.py tests/acceptance/test_config_wiring.py tests/acceptance/test_config_event.py tests/acceptance/test_config_snapshot.py -q -rxX` gives `55 passed`, with no xfail or XPASS. Output is in `/tmp/145-m148-acceptance.txt`.
+  4. **Reviews**: not run this round, as the main session asked; the conflict change was an import block only.
+- 2026-11-28（主会话）：合并 148 后核查：CI 绿、Codex 当前 head 无意见（`91f8409`）。PR #154 squash 合并（`fc60f3c1ff4ddf51597e4d93770f65ea0bfa1aba`）。Status done。遗留转 165。
