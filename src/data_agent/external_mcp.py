@@ -25,7 +25,7 @@ import json
 import os
 import re
 import sys
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Literal, NoReturn, cast
@@ -129,11 +129,27 @@ class ClaudeCodeServer:
             values = self.config.get(key)
             if isinstance(values, dict):
                 found += [v for v in values.values() if isinstance(v, str) and "${" not in v]
-        for match in REFERENCE.finditer(json.dumps(self.config)):
-            # `${NAME:-default}`: the CLI expands it to the default when NAME is unset or empty.
-            name, _, default = match.group(1).partition(":-")
-            found.append(env.get(name) or default)
+        # The strings as the CLI reads them, not the JSON text (whose escapes no event holds).
+        for text in config_strings(self.config):
+            for match in REFERENCE.finditer(text):
+                # `${NAME:-default}`: the CLI expands it to the default when NAME is unset or
+                # empty.
+                name, _, default = match.group(1).partition(":-")
+                found.append(env.get(name) or default)
         return [value for value in found if value]
+
+
+def config_strings(value: Any) -> Iterator[str]:
+    """Every string a server config's JSON value holds, keys included, depth first."""
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, Mapping):
+        for key, item in cast(Mapping[Any, Any], value).items():
+            yield from config_strings(key)
+            yield from config_strings(item)
+    elif isinstance(value, list | tuple):
+        for item in cast(Sequence[Any], value):
+            yield from config_strings(item)
 
 
 @dataclass(frozen=True)

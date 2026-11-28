@@ -1878,6 +1878,12 @@ def plugin_skills(root: Path) -> list[str]:
     """The Skills of the plugin at `root` by directory name, as the CLI names them (measured on
     CLI 2.1.330, ticket 147: the directory, not the frontmatter `name`): `skills/<name>/SKILL.md`
     and each directory its manifest's `skills` names."""
+    return list(dict.fromkeys(directory.name for directory in plugin_skill_dirs(root)))
+
+
+def plugin_skill_dirs(root: Path) -> list[Path]:
+    """The Skill directories of the plugin at `root` (`plugin_skills`), by the paths the CLI
+    finds them at (a link not followed)."""
     scanned = [root / "skills"]
     manifest = plugin_manifest(root)
     extra = manifest.get("skills")
@@ -1885,13 +1891,23 @@ def plugin_skills(root: Path) -> list[str]:
     if isinstance(extra, list):
         listed = cast(list[Any], extra)
     scanned += [root / item for item in listed if isinstance(item, str)]
-    names: list[str] = []
+    found: list[Path] = []
     for directory in scanned:
         if (directory / "SKILL.md").is_file():
-            names.append(directory.name)
+            found.append(directory)
         elif directory.is_dir():
-            names += sorted(p.parent.name for p in directory.glob("*/SKILL.md"))
-    return list(dict.fromkeys(names))
+            found += sorted(p.parent for p in directory.glob("*/SKILL.md"))
+    return found
+
+
+def linked_skill_dirs(root: Path) -> list[Path]:
+    """The real directories of the plugin's Skills that lie outside it (a Skill directory that
+    links out, or a manifest `skills` entry outside the plugin): mounting the plugin alone does
+    not reach them, so the docker sandbox mounts each at its own real path, where the links
+    point (ticket 147)."""
+    real_root = root.resolve()
+    real = (directory.resolve() for directory in plugin_skill_dirs(root))
+    return list(dict.fromkeys(path for path in real if not path.is_relative_to(real_root)))
 
 
 def plugin_manifest(root: Path) -> dict[str, Any]:
@@ -2014,6 +2030,7 @@ def run_plugins(config: RunConfig, root: Path | None) -> RunPlugins | None:
         if tool:
             skills += [f"{name}:{skill}" for skill in plugin_skills(directory)]
             mounts.append((str(directory.resolve()), str(directory)))
+            mounts += [(str(path), str(path)) for path in linked_skill_dirs(directory)]
     if not tool:
         return RunPlugins(False, tuple(paths), (), ()) if paths else None
     skill_dirs = [Path(item) for item in setting_list(config, "skills.dirs")]
@@ -2462,7 +2479,13 @@ def build_options(
         workspace_guard(
             task.workspace,
             readable=(task_file,) if task_file else (),
-            read_dirs=[context.docs for context in contexts if context.docs is not None],
+            # The docs (ticket 148), and with the Skill tool the Skill directories, both where
+            # the Skills name them and where they really are: a Skill reads its own files by
+            # `${CLAUDE_SKILL_DIR}` (ticket 147).
+            read_dirs=[
+                *(context.docs for context in contexts if context.docs is not None),
+                *(Path(path) for mount in (plugins.mounts if plugins else ()) for path in mount),
+            ],
         ),
         guarded,
     )
@@ -3033,6 +3056,8 @@ def check_skill_mounts(task: Task, config: RunConfig) -> None:
     for item in setting_list(config, "plugins.dirs"):
         if not enabled or plugin_name(Path(item)) in enabled:
             check_mounted(task, Path(item), f"plugins.dirs {item}", "the plugin directory")
+            for linked in linked_skill_dirs(Path(item)):
+                check_mounted(task, linked, f"plugins.dirs {item}: {linked}", "the Skill directory")
     for item in setting_list(config, "skills.dirs"):
         for skill in sorted(path.parent for path in Path(item).glob("*/SKILL.md")):
             check_mounted(task, skill, f"skills.dirs {skill}", "the Skill directory")

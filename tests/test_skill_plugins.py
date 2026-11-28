@@ -651,3 +651,79 @@ async def test_a_run_with_a_plugin_declaring_mcp_servers_is_refused_before_its_e
     with pytest.raises(agent.ConfigError, match=str(declared)):
         await agent.run(task, config, tmp_path / "events", env, sandbox="local")
     assert not (tmp_path / "events").exists()
+
+
+# --- da-review on return 2 --------------------------------------------------------------------
+
+
+def test_a_fallback_holding_quotes_or_backslashes_is_masked_as_the_cli_expands_it(
+    tmp_path: Path,
+) -> None:
+    """Read from the JSON text, the fallback would be its escaped form (`\\"`), which no event
+    holds: the value the CLI hands the server is the unescaped one."""
+    fallback = 'fall"back\\cred-é'
+    write_claude_json(tmp_path, {"n": {"command": "x", "env": {"T": f"${{TOKEN:-{fallback}}}"}}})
+    assert fallback in claude_code_config({"HOME": str(tmp_path)}, {}).secrets
+
+
+def linked_plugin(tmp_path: Path) -> tuple[Path, Path]:
+    """A copy of the user plugin whose Skill directory is a link to one outside the plugin
+    (the linked-Skill layout of the ticket-142 probe); and the directory it links to."""
+    plugin = tmp_path / "acme"
+    shutil.copytree(PLUGIN, plugin)
+    outside = tmp_path / "shared" / "acme-report"
+    shutil.move(plugin / "skills" / "acme-report", outside.parent.mkdir() or outside)
+    (plugin / "skills" / "acme-report").symlink_to(outside, target_is_directory=True)
+    return plugin, outside
+
+
+def test_a_linked_skill_of_a_plugin_is_mounted_where_its_link_points(tmp_path: Path) -> None:
+    """Mounting the plugin alone leaves the link pointing at nothing in the sandbox, so the
+    Skill's scripts would not be found."""
+    plugin, outside = linked_plugin(tmp_path)
+    config = config_of(tmp_path, f"[plugins]\ndirs = [{json.dumps(str(plugin))}]\n")
+    plugins = agent.run_plugins(config, None)
+    assert plugins is not None
+    assert "acme-tools:acme-report" in plugins.skills
+    real = str(outside.resolve())
+    assert (real, real) in plugins.mounts
+
+
+def test_a_linked_skill_holding_credentials_is_refused(tmp_path: Path) -> None:
+    plugin, outside = linked_plugin(tmp_path)
+    (outside / ".env").write_text("x")
+    db = tmp_path / "x.duckdb"
+    duckdb.connect(str(db)).close()
+    task = Task(text="q", type="query", workspace=tmp_path / "ws", duckdb=db)
+    config = config_of(tmp_path, f"[plugins]\ndirs = [{json.dumps(str(plugin))}]\n")
+    with pytest.raises(agent.ConfigError, match="acme-report"):
+        agent.check_skill_mounts(task, config)
+
+
+async def test_the_file_tools_may_read_but_not_write_a_loaded_skills_files(
+    tmp_path: Path,
+) -> None:
+    """A Skill names its supporting files by `${CLAUDE_SKILL_DIR}`; Read of them is allowed,
+    Write is not, and the credential-file rule still holds."""
+    config = config_of(tmp_path, f"[plugins]\ndirs = [{json.dumps(str(PLUGIN))}]\n")
+    (tmp_path / "ws").mkdir()
+    task = Task(text="q", type="query", workspace=tmp_path / "ws", duckdb=tmp_path / "x.duckdb")
+    settings = agent.ModelSettings.from_env({"DATA_AGENT_API_KEY": "k"})
+    options = agent.build_options(task, config, settings, [], lambda *_, **__: None)
+    guard = options.hooks["PreToolUse"][0].hooks[0]  # type: ignore[index]
+
+    async def denied(tool: str, path: Path) -> bool:
+        hook_input: Any = {
+            "hook_event_name": "PreToolUse",
+            "tool_name": tool,
+            "tool_input": {"file_path": str(path), "content": "x"},
+        }
+        out: Any = await guard(hook_input, "t1", {"signal": None})
+        return bool(out) and out["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+    skill_file = PLUGIN / "skills" / "acme-report" / "SKILL.md"
+    builtin = agent.SKILLS_DIR / "sql-workflow" / "SKILL.md"
+    assert not await denied("Read", skill_file)
+    assert not await denied("Read", builtin)
+    assert await denied("Write", skill_file)
+    assert await denied("Read", PLUGIN / ".env")
