@@ -49,13 +49,6 @@ from product_config_support import (
 )
 from seam_support import REPO_ROOT
 
-TICKET_146 = pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="ticket 146: the evaluation entries do not read config files yet",
-)
-pytestmark = TICKET_146
-
 KEY_ENV = "DATA_AGENT_TEST_KEY"
 TEST_KEY = "test-" + "Gw59" + "-key"
 SKILLS = REPO_ROOT / "skills"

@@ -1,6 +1,6 @@
 # 145 — 模型：`[models.*]`、`[roles]`、价格可省、上下文窗口、effort 取值、小模型/分类/验证器模型
 
-Status: in-review
+Status: in-progress
 Blocked by: 143
 Spec: ../spec.md（"分节（Q2）"的 `[models.<名字>]`、`[roles]`）
 Claimed by: claude (opus-5-5) 2026-11-28
@@ -71,10 +71,10 @@ Branch: worktree-145-model-settings
 
 ## Ledger
 
-- Attempts: 3（前两次被内存不足中断）
-- Review rounds: 2（da-review 1 轮，eng:code-review 1 轮外加 1 次后续修复）
+- Attempts: 5 (two runs interrupted by low memory; return round 1 fixed once; return round 2 fixed once)
+- Review rounds: 6 (first round: da-review 1 round, eng:code-review 1 round plus 1 follow-up fix; return round 1: da-review 1 round, eng:code-review 1 round; return round 2: da-review 1 round, eng:code-review 1 round)
 - Model spend: $0
-- Outcome: 验收测试转绿、`make check` 通过；两次真实运行待主会话代跑
+- Outcome: the return round 2 item is fixed; da-review's 1 P2 is fixed; eng:code-review's 2 findings and 2 cleanups are fixed; `make check` passes
 - Human review minutes: —
 
 ## Comments
@@ -117,3 +117,103 @@ Branch: worktree-145-model-settings
      - **`[limits].effort`**（144 交回后新加的验收项）：`cli.model_settings` 按主模型的 `efforts` 校验，新测试 `test_a_limits_effort_outside_the_models_efforts_names_the_file_and_the_value`。`policy.disabled_models` 没重复做。
      - **`[limits].effort` 的值进到 SDK options**（141 留下的缺口）：144 还没合入（`origin/main` 上 `5285275` 是 144 in-review），这个单元测试交给后合入的一方。
      - **和 144 的冲突**：两边都改 `agent.py` 的 `build_options` 里 `max_budget_usd=` 那段，本工单已删掉 `sdk_budget_usd`，后合入的一方 rebase。
+- 2026-11-28（主会话）：合并前核查：CI 绿；Codex GitHub app 无意见。服务器真实运行（`0d36bd4`，env 加载后 `unset DATA_AGENT_MODEL`）：(a) `main = deepseek-v4-pro` → `version.model` 和转录里全是 `deepseek-v4-pro`，`cost_basis: price_table`（$0.037），答案 37；(b) 无价格模型（用 `DeepSeek-Flash`，端点不认 `ds-alias`）→ stderr 首行和 `warning` 事件都有"has no price"，`cost_basis: unknown`、`cost_usd: null`，正常完成没被 SDK 兜底停下；(c) dbt 任务、`main = deepseek-v4-pro`、`verifier = deepseek-flash` → 两个验证器子 agent 的转录 assistant 消息全是 `deepseek-v4-pro`，代码设了 `CLAUDE_CODE_SUBAGENT_MODEL=deepseek-flash`，CLI 2.1.330 不让它盖过定义里的 `inherit`。花费约 $0.64（(c) 的 `[limits].max_budget_usd = 0.20` 没生效，因为 `[limits]` 接线在 144，未合入）。第 6 条三条新规则人已确认（`decisions.md`"145 实测后定"1–3）。**退回（第 1 轮）：原因如下，在原分支 `worktree-145-model-settings` 上接着修**。
+  1. **阻塞：`[roles].verifier` 不生效**：验证器定义写 `model="inherit"`（`src/data_agent/verifiers.py:103`），CLI 不让 `CLAUDE_CODE_SUBAGENT_MODEL` 盖过它，验证器总跑主模型。改成把验证器角色的模型 ID 直接写进 `AgentDefinition.model`（SDK 收完整模型 ID，`claude_agent_sdk/types.py:116`）；没设 `[roles].verifier` 时等于主模型。改正 `agent.py:1464` 附近说"变量盖过 `inherit`"的注释；`CLAUDE_CODE_SUBAGENT_MODEL` 留不留按是否还有用处定、写明理由。单元测试钉住 `options.agents` 里每个验证器的 `model` 等于 verifier 角色的模型。`verifiers.py` 若不在 Authority，照"把功能接上必需"处理并在回复里写明。
+  2. **`DATA_AGENT_MODEL` 盖过文件的 `[roles].main` 时打警告**（`decisions.md`"145 实测后定"第 4 条）：stderr 一行 `warning:`（点名变量和被盖掉的值与文件）加一个 `warning` 事件；`config show` 在 `roles.main` 那行标出被盖过；优先级不变。没有文件设 `[roles].main` 时不警告。配修复前会失败的测试。
+  - 合并 main 时注意：144（PR #153）在退回第 1 轮修复中，两边都改 `build_options` 的 `max_budget_usd=`，后合入的一方 rebase。
+- 2026-11-28（工单 agent，opus-5-5，退回第 1 轮修复）：
+  1. **先 merge 了 origin/main**：`3cf6bf1`，修完又合了一次，是 `9a6e71a`。两次都没有冲突。
+  2. **退回第 1 条（阻塞）：`[roles].verifier` 不生效**，修在 `ac3affe`。
+     - 改法：`verifiers.load_definition` 和 `verifier_agents` 加了 `model` 参数，`build_options` 传 `settings.verifier or settings.model`。每个验证器的 `AgentDefinition.model` 现在是完整模型 ID，没设 `[roles].verifier` 时等于主模型。
+     - `agent.py` 里说"变量盖过 `inherit`"的注释已改正。
+     - `CLAUDE_CODE_SUBAGENT_MODEL` 留着。理由一：141 的快照守门组（`tests/fixtures/product_config/snapshots/*.json`）钉住了它，去掉就触发停止条件。理由二：它仍给没写模型的子 agent 用。`docs/setup.md` 也写了。
+     - 修复前会失败的测试：`test_every_verifier_runs_on_the_verifier_roles_model`，修复前实际值是 `{'inherit'}`。
+     - `verifiers.py:103` 本来就在 Authority 里。
+  3. **退回第 2 条：`DATA_AGENT_MODEL` 盖过文件的 `[roles].main` 时警告**，修在 `ac3affe`。
+     - 打警告：stderr 一行 `warning: DATA_AGENT_MODEL=<值> overrides [roles].main = '<原值>' in <文件>: ...`，再加一个 `warning` 事件，字段是 `variable`、`model`、`overridden`、`file`。
+     - `config show` 那行显示成 `roles.main = "x"  # env:DATA_AGENT_MODEL (overrides "<原值>" from <文件>)`。
+     - 优先级不变。下面三种情况不警告：没有文件设 `[roles].main`；值相同；命令行又覆盖了它。
+     - 测试：`test_data_agent_model_over_the_files_main_role_warns` 和 `test_config_show_marks_the_main_role_the_environment_overrides`，两个修复前都失败。另有 `..._without_a_files_main_role_does_not_warn` 守不警告的情况。
+     - **超出 Authority 的改动**：`config.py` 在 `load_effective_config` 里给 `EffectiveConfig` 加了 `overridden` 字段，只记录、不改合并结果。环境变量盖过以后文件里的值就没了，不记录的话警告点不出原值。
+  4. **证据**：
+     - `make check`：`3620 passed, 3 skipped, 81 deselected, 90 xfailed`；web `448 passed`；`exit=0`。输出存在 `/tmp/145-check.txt`。
+     - `uv run pytest tests/acceptance/test_config_models.py -v`：6 个全部 PASSED，0 xfail。
+     - `git diff origin/main...HEAD -- tests/acceptance tests/fixtures | grep '^[-+]' | grep -v '^[-+][-+]'`：只有 `TICKET_145 = pytest.mark.xfail(...)` 那 5 行、`pytestmark = TICKET_145` 和一个空行被删。
+     - $0 真实运行，配置是 `[roles]\nmain = "deepseek-v4-pro"\n`：
+       - `HOME=$(mktemp -d) DATA_AGENT_MODEL=deepseek-flash uv run data-agent config show --config <该文件>` 输出 `roles.main = "deepseek-flash"  # env:DATA_AGENT_MODEL (overrides "deepseek-v4-pro" from <文件>)`。
+       - 不设这个变量时输出 `roles.main = "deepseek-v4-pro"  # <文件>`。
+  5. **审查**：
+     - **`da-review main`** 给了 2 条 P2，都属实，都已修（`40d1a15`），修复前会失败的测试走真实的 `Launcher.config_args` 往返：
+       - 网页、对话、IM 运行收到的配置文件写全了所有键，代码默认值也写进去。读回来时 `deepseek-flash` 的默认端点被当成用户写的，于是 `DATA_AGENT_BASE_URL=代理`、`main = v4-pro`、`small = flash` 被拒，退出 2。这是本工单上一轮 `55117d5` 引入的回归。改法：等于代码默认值（`DEFAULT_MODELS`）的 `base_url`/`api_key` 不算用户写的。
+       - 网页启动的运行丢了覆盖警告。改法：`web/launcher.py` 的 `config_args` 对被盖过的键写回文件原值。运行子进程继承服务器的环境（`cli.py:778-795`，`im/config.py:139` 只去掉 IM 令牌），所以会重新应用覆盖并警告，模型不变。**`web/launcher.py` 不在 Authority 里**，这是把功能接上必需的改动。
+     - **`eng:code-review main`**：
+       - Spec 一路：两条退回项都齐了，三处超范围改动判定为必需。另有三条低优先级意见，都不修（见第 6 条）。
+       - Standards 一路：没有违反硬规则。两处打警告代码重复，已修（`d431c3d`，抽成 `warn` 函数）。
+       - 其余 Standards 意见不修：
+         - `from_config` 太长、元组该换成命名类型、`spend_cap` 收字符串、`unknown_cost` 调了两次、`price or ...`：都是前几轮已合进分支的代码，不是本轮改动。其中 `spend_cap` 收字符串是因为 `evals/dab.py` 在用，`evals/` 不在 Authority 里。
+         - `DEFAULT_BASE_URL` 和 effort 取值在 `agent.py`、`config.py` 各有一份：`evals/` 从 `agent` 导入这些名字，要合并得同时保证这些名字照旧可用，超出本轮范围。
+  6. **已知限制**（不修，写明理由）：
+     - 用户在默认模型的表里显式写了默认的 DeepSeek 端点、而 main 用别的端点时，不再拒绝。读回后的配置分不出"写了默认值"和"代码默认"，而且效果和省略一样（setup.md："省了或写得一样就行"）。
+     - 网页、对话、IM 运行里，覆盖警告点名的是运行目录里的配置快照（`runs/<id>/config/<名字>.toml`），不是服务器原来的文件。值是对的。
+  7. **交给主会话的真实运行**（`[roles].verifier` 只在单元测试层面钉住了 `options.agents`，CLI 2.1.330 认不认定义里的非 Claude 模型 ID 要实测）：
+     - (c) 重跑：dbt 任务，配置 `[roles]\nmain = "deepseek-v4-pro"\nverifier = "deepseek-flash"\n`。命令 `uv run data-agent run --type dbt --config <该文件> --workspace <ws> --events-dir runs/145-c2 --task "<dbt 任务>"`。确认验证器子 agent 转录里 assistant 消息的 `model` 是 `deepseek-flash`，主会话是 `deepseek-v4-pro`。
+     - (d) 同一任务，配置里不写 `[roles].verifier`（评测现在给定义传显式 ID，以前传 `inherit`）。`--events-dir runs/145-d`，确认验证器跑主模型、能正常完成。
+     - (e) 可选：env 里留着 `DATA_AGENT_MODEL`，配置写不同的 `[roles].main`，跑一次查数。确认 stderr 和事件文件里有覆盖警告。
+- 2026-11-28（主会话）：退回第 1 轮真实运行（服务器 `9a6e71a`，SDK 自带 CLI 2.1.330）：(c) `main = deepseek-flash`、`verifier = deepseek-v4-pro` 的 dbt 任务：主转录 `{deepseek-flash: 9}`，验证器子 agent 转录 `{deepseek-v4-pro: 6}`（agentType verifier），CLI 接受定义里的非 Claude 模型 ID，完成，$0.386；(d) 不写 `[roles].verifier`：验证器 `{deepseek-flash: 5}`，完成，$0.017；(e) env 留着 `DATA_AGENT_MODEL`、文件 `main = deepseek-v4-pro`：stderr 有 `warning: DATA_AGENT_MODEL=deepseek-flash overrides [roles].main = 'deepseek-v4-pro' in …`，`warning` 事件字段 variable/model/overridden/file 齐，$0.0035。合计约 $0.41。
+- 2026-11-28（主会话）：144 已合入（PR #153，`5927c69`），本分支和 main 在 `docs/setup.md`、`agent.py`、`cli.py`、`config.py`、`web/launcher.py` 冲突。**接着做：合并 origin/main、解冲突**（`build_options` 的 `max_budget_usd=` 改成 `backstop_usd(budget, spend.price)`，预算值来自 144 的 `[limits]`；144 的 `Launcher.config_args`、值字典缓存、`[limits].effort` 接线都保留）。不算退回轮次。
+- 2026-11-28（主会话）：PR #154 在 `9a6e71a` 上 CI 绿；Codex GitHub app 1 条 P2，主会话对照代码核实属实。合并 main 那一步做完后**退回（第 2 轮）**：
+  1. **没价格的运行里分类批次串行**（`src/data_agent/classify.py:545` 附近）：`setup.ledger is None` 时 `state` 恒为 None，`per_call` 永远不被填，提交循环的条件 `per_call is not None or not running` 让每批都等上一批跑完，`MAX_CONCURRENT_BATCHES = 8` 失效，大分类慢约 8 倍。没有账本（没价格、没预算可预留）时跳过首批估价这道门，照常并发；有账本时行为不变。配修复前会失败的单元测试（假的分类调用记录同时在跑的批数，无账本时 > 1）。
+- 2026-11-28（工单 agent，opus-5-5，合并 144 后解冲突，不算退回轮次）：
+  1. **合并**：`cabbd14` 合入 origin/main（144，`5927c69`）。之后 main 又多了一个只改工单的提交 `8cd97d6`，`2214ff3` 再合一次，没有冲突。
+  2. **冲突怎么解的**（5 个文件，两边的行为都保留）：
+     - `agent.py`：
+       - import：两边的都保留（本工单的 `data_agent.config` 那组，144 的 `context_tools`、`db_facts`）。
+       - `run()` 的参数：`models=` 和 144 的 `deadline_margin`、`source_limits`、`dictionary_cache`、`dictionary_origins` 都保留。docstring 两段合在一起。
+       - `build_options` 的 `max_budget_usd=` 没有冲突，自动合并结果就是 `None if spend is None else backstop_usd(config.max_budget_usd, spend.price)`。预算值来自 144 的 `with_limits`（`[limits].max_budget_usd` → `RunConfig.max_budget_usd`）。`sdk_budget_usd` 在 `src`、`evals` 里已经没有引用。
+     - `cli.py`：
+       - `run_task` 同时收 144 的 `settings`、`effective` 和本工单的 `models`。`run(...)` 两边的关键字参数都传。
+       - `--effort` 去掉了 144 的 `choices=EFFORTS`，因为按主模型的 `efforts` 校验（`model_settings`），help 写成"default: [limits].effort, else the Claude Code CLI's"。
+       - `RunSettings.effort` 从 `Effort | None` 加 `cast` 改成 `str | None`。原因是别的模型可以有 `medium` 之类的取值，`cast` 写的类型是假的。
+       - `model_settings(run_cmd, effective, args.effort)` 照旧：`effective` 已经含命令行覆盖，`--effort` 先校验，`[limits].effort` 报错仍点名文件。
+     - `config.py`：`agent_timeout_sec` 用 144 的 `positive=True`，注释用本工单的（按主模型 `efforts` 在 `cli.model_settings` 校验）。
+     - `web/launcher.py`：用 144 的 `config_args(run_dir, network)`，加上本工单写回 `overridden` 原值那两行。`overridden` 只记 `env:DATA_AGENT_MODEL`，不影响 `sandbox.network`。docstring 两段合在一起。
+     - `docs/setup.md`：
+       - 第一段用 144 的接线清单，加上"`[models.*]`、`[roles]` 见下面的'模型'（145）"。
+       - "模型"一节和 144 的"上限……"一节都保留，网页后端那行用 144 的。
+       - 144 表里 `limits.max_budget_usd` 改成"运行的花费上限；交给 SDK 的是按它放大的备用上限，模型没价格时没有上限"。
+       - `limits.effort` 加上"要在主模型的 `efforts` 里"。
+     - 另外改了本工单自己的单元测试 `tests/test_model_settings.py:392`：144 给 `config_args` 加了 `network` 参数，这里改成 `config_args(run_dir, True)`，否则 basedpyright 报错。验收测试没改。
+  3. **证据**：
+     - `make check`：`3699 passed, 3 skipped, 81 deselected, 65 xfailed`；web `454 passed`；`exit=0`。输出存在 `/tmp/145-merge-check.txt`。
+     - `uv run pytest tests/acceptance/test_config_models.py tests/acceptance/test_config_wiring.py -q -rxX`：`23 passed`，没有 xfail，也没有 XPASS。
+  4. **`da-review main`**（输出 `/tmp/145-merge-review.txt`）：只有 1 条 P2，和退回第 2 轮第 1 条是同一个问题。
+     - 内容：`classify.py:544-545` 没有账本时分类批次串行，Codex 本地复现 500 行、10 批、最多同时 1 批。
+     - `classify.py` 不在冲突里，所以合并解冲突部分没有意见。这条留给退回第 2 轮修。
+- 2026-11-28 (ticket agent, opus-5-5, return round 2 fix):
+  1. **Merged origin/main**: brought in `f80842f` (ticket file only), no conflicts.
+  2. **Return round 2: without a ledger, classify batches ran serially.** Fixed in `8e1603f`.
+     - Fix: `classify.py` adds `budgeted = setup.ledger is not None`. The submit condition becomes `not budgeted or per_call is not None or not running`. With no ledger, the first batch no longer runs alone to learn a call's cost, and up to `MAX_CONCURRENT_BATCHES` run at once. With a ledger the condition is exactly as before. The docstring is updated to match.
+     - Test that fails before the fix: `tests/test_classify.py::test_without_a_ledger_batches_run_concurrently`. A fake model call records how many batches are in flight, and a two-party `threading.Barrier` meets them. Before the fix the result was `assert 1 > 1` (peak 1). After the fix it passes.
+  3. **`da-review main`** (`/tmp/145-r2-review.txt`) gave 1 P2. It is real and fixed (`05a3682`, `c127e01`).
+     - [P2] `agent.backstop_usd` scaled each rate by fallback ÷ ours. For a configured Claude model priced above the CLI fallback (Opus 4.1 at 15 / 1.5 / 75), a $1 budget gave the SDK a backstop of only $0.42, so the run stopped before reaching its budget.
+     - Fix: each rate's ratio is now max(fallback, ours) ÷ ours. On input, "ours" is first multiplied by `SDK_CACHE_WRITE_FACTOR = 1.25`, because our input rate also covers cache writes and the CLI bills those at 1.25× input (the source of the fallback table's $6.25 / $5).
+     - Before the fix, the Opus test value was `0.4167`. It is now 1.25. In the mixed-price case (one rate below the fallback) the backstop is still scaled by that rate's ratio.
+     - When any rate is below the fallback, the result is the same as before. So the DeepSeek defaults, the acceptance test's 3.125, and the 141 snapshot gate (`max_budget_usd: 83.33…`) are all unchanged.
+     - The `docs/setup.md` "花费" entry gained a sentence: a Claude model should be filled in at its real price.
+  4. **`eng:code-review main`** (this round's diff, opus, Standards and Spec):
+     - Spec: the return item is fully covered. With a ledger, behaviour is unchanged. No acceptance test or fixture was changed.
+     - Both reviewers noted that the first version of the backstop fix gave Opus exactly 1.0×, so a run heavy in cache writes could still be stopped slightly early by the SDK. Fixed in `c127e01` with the cache-write factor. This ticket's own unit test `test_a_free_rate_leaves_no_backstop` used to assert 1.0 for a model priced exactly at the fallback; it now asserts 1.25 (a looser backstop). It is not an acceptance test.
+     - Standards: no hard violations. Fixed: renamed `gated` to `budgeted`; `contextlib` is now imported one way only (`from contextlib import asynccontextmanager, suppress`).
+     - Not fixed:
+       - Hand-zipping the `Price` fields: this is the existing pattern, and adding a helper is beyond this round.
+       - The 2 s barrier timeout in the test: it only costs time when the test fails, and passing is unaffected.
+  5. **Needs the main session's confirmation (a new rule the spec didn't state):** the backstop fix departs from the literal text of acceptance item 4, "by the largest ratio of the CLI's fallback rates to the model's". It differs only when every rate is at or above the fallback (Claude models). No assertion changes. Record it as an accepted deviation, or give it to a follow-up ticket.
+  6. **Known limitations:**
+     - The 1.25 factor is the CLI's 5-minute cache-write rate. Whether the bundled CLI uses 1-hour cache writes (2×) for Claude models is unconfirmed. It does not affect today's DeepSeek defaults.
+     - A Claude model filled in below its CLI price still gets a backstop that is too low. `docs/setup.md` says to fill in the real price.
+  7. **Evidence:**
+     - `make check`: `3701 passed, 3 skipped, 81 deselected, 65 xfailed`; web `454 passed`; `exit=0`. Output is in `/tmp/145-r2-final-check.txt`.
+     - `uv run pytest tests/test_model_settings.py tests/acceptance/test_config_models.py -q`: `30 passed`.
+     - `git diff origin/main...HEAD -- tests/acceptance tests/fixtures | grep '^[-+]' | grep -v '^[-+][-+]'`: only the 5 lines of `TICKET_145 = pytest.mark.xfail(...)`, `pytestmark = TICKET_145` and one blank line are deleted.
+     - No real run this round: the fix is in concurrency and cap arithmetic, which the unit tests cover. If you want to confirm the speedup, run classify with an unpriced model and check the timing of concurrent requests to the endpoint.
+- 2026-11-28（主会话）：退回第 2 轮核查：CI 绿、Codex 当前 head 无意见（`c127e01`）。备用上限算法和验收第 4 条字面不同，主会话按本意接受（`decisions.md`"主会话定"第 1 条）。146 已合入（PR #155），本分支又在 `docs/setup.md`、`agent.py`、`cli.py` 冲突：**接着做：合并 origin/main、解冲突**（146 的 `config` 事件、`[skills].preload`、评测入口的 `--config` 两个文件和 `--no-dictionary-cache` 都保留；注意本工单的 `DATA_AGENT_MODEL` 警告事件不能把 `config` 挤出第二个事件的位置）。不算退回轮次。

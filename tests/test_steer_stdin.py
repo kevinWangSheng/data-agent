@@ -31,10 +31,10 @@ from claude_agent_sdk import (
     ToolUseBlock,
     UserMessage,
 )
+from run_configs import layer_path, load_config
 
 from data_agent import agent, cli
 from data_agent.agent import ConversationTurn, Outcome, Task
-from data_agent.run_config import load_config
 
 ENV = {"DATA_AGENT_API_KEY": "sk-test-secret"}
 QUERY_TOOL = "mcp__data__query_database"
@@ -376,7 +376,7 @@ def test_only_a_chat_run_steers_from_stdin(
     with pytest.raises(SystemExit) as exit_:
         cli.main(
             [
-                *("run", "--task", "q", "--type", "query", "--config", "full"),
+                *("run", "--task", "q", "--type", "query", "--config", layer_path("full")),
                 *("--workspace", str(task.workspace), "--duckdb", str(task.duckdb)),
                 *("--events-dir", str(tmp_path / "events")),
                 *(chat_args if chat else ()),

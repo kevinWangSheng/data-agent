@@ -19,8 +19,12 @@ reasoning settings the agent's Claude Code CLI sends when no effort is set, as c
 max_tokens 6000, no thinking): the comparison is "the same model", and 6000 tokens would be eaten
 by the thinking. Temperature 0 as upstream; the CLI sends none.
 
-Spend: the call's tokens priced at `data_agent.agent.PRICES` (peak prices) go into the trial's
-context and into an event file in the agent logs directory (`events/run-<UTC stamp>-<id>.jsonl`)
+The model (Harbor's `-m`, else `[roles].main`), its endpoint (`DATA_AGENT_BASE_URL`, else its
+`base_url`) and its prices are those of evals/profiles/livesqlbench.toml, its `[roles]` and
+`[models]` only (ticket 146, `ProfileModels`).
+
+Spend: the call's tokens priced at those prices (peak prices) go into the trial's context and
+into an event file in the agent logs directory (`events/run-<UTC stamp>-<id>.jsonl`)
 of a `version` and a `result` event, the fields `evals spend` and `evals report` read, so a run is
 totalled and billed (off-peak half price) as the data agent's runs are.
 
@@ -36,11 +40,15 @@ empty list, which the verifier scores 0.
 """
 
 import asyncio
+import hashlib
 import json
 import re
 import tempfile
 import uuid
+from collections.abc import Mapping
+from dataclasses import dataclass
 from datetime import UTC, datetime
+from functools import cached_property
 from pathlib import Path
 from typing import Any, override
 
@@ -56,15 +64,10 @@ from harbor.environments.base import BaseEnvironment
 from harbor.models.agent.context import AgentContext, ModelUsage
 from pydantic import Field
 
-from data_agent.agent import (
-    DEFAULT_BASE_URL,
-    DEFAULT_MODEL,
-    PRICES,
-    Tokens,
-    git_commit,
-    priced_usd,
-    usage_tokens,
-)
+from data_agent.agent import Price, Tokens, git_commit, priced_usd, usage_tokens
+from data_agent.config import BASE_URL_ENV, MODEL_ENV, EffectiveConfig, load_effective_config
+from data_agent.events import known_secrets, mask
+from data_agent.run_config import PROFILES_DIR
 from evals.harbor_agent import LSB_PREDICTION, MANIFEST, status_error, task_name
 from evals.livesqlbench import TASK_PREFIX
 from evals.lsb_baseline import build_prompt, extract_sql_from_response
@@ -72,6 +75,54 @@ from evals.report import check_dev_list
 
 # The config name the trials' version events record (evals.report's merge checks read it).
 CONFIG_NAME = "single-shot"
+# The model, its endpoint and its prices come from LiveSQLBench's evaluation config, its
+# `[roles]` and `[models]` only (decisions.md Q8: the single call has no layers to apply).
+PROFILE = PROFILES_DIR / "livesqlbench.toml"
+
+
+@dataclass(frozen=True)
+class ProfileModels:
+    """`[roles].main` and each `[models.<name>]`'s endpoint and prices, of one config file."""
+
+    main: str
+    base_urls: Mapping[str, str]
+    prices: Mapping[str, Price]
+    # The file's effective config, which the trial's `config` event records.
+    effective: EffectiveConfig
+
+    @classmethod
+    def load(
+        cls, path: Path = PROFILE, environ: Mapping[str, str] | None = None
+    ) -> "ProfileModels":
+        """`environ`: the trial's model (`DATA_AGENT_MODEL`, Harbor's `-m`) and endpoint
+        (`DATA_AGENT_BASE_URL`), folded in as for `data-agent run`; nothing else is read."""
+        config = load_effective_config([path], dict(environ or {}), {})
+        models: dict[str, dict[str, Any]] = config.value("models") or {}
+        prices = {
+            name: Price(
+                input=float(entry["input_price"]),
+                cached_input=float(entry["cache_read_price"]),
+                output=float(entry["output_price"]),
+            )
+            for name, entry in models.items()
+            if all(key in entry for key in ("input_price", "cache_read_price", "output_price"))
+        }
+        base_urls = {
+            name: entry["base_url"] for name, entry in models.items() if "base_url" in entry
+        }
+        return cls(
+            main=str(config.value("roles.main")),
+            base_urls=base_urls,
+            prices=prices,
+            effective=config,
+        )
+
+    def price(self, model: str) -> Price:
+        if model not in self.prices:
+            raise ValueError(f"no price for model {model!r} in {PROFILE.name} [models]")
+        return self.prices[model]
+
+
 MAX_TOKENS = 32000
 THINKING: dict[str, Any] = {"type": "adaptive", "display": "updates"}
 OUTPUT_CONFIG: dict[str, Any] = {"effort": "high"}
@@ -146,6 +197,18 @@ class SingleShot(BaseAgent):
     async def setup(self, environment: BaseEnvironment) -> None:
         return
 
+    @cached_property
+    def _models(self) -> ProfileModels:
+        environ = {MODEL_ENV: self._parsed_model_name or "", BASE_URL_ENV: self._base_url_env()}
+        return ProfileModels.load(PROFILE, {k: v for k, v in environ.items() if v})
+
+    def _base_url_env(self) -> str:
+        return self._get_env(BASE_URL_ENV) or ""
+
+    def _model(self) -> str:
+        """Harbor's `-m` (the job config's model), else the config's `[roles].main`."""
+        return self._parsed_model_name or self._models.main
+
     def _api_key(self) -> str:
         api_key = self._get_env("DATA_AGENT_API_KEY")
         if not api_key:
@@ -155,7 +218,7 @@ class SingleShot(BaseAgent):
     def _client(self) -> anthropic.AsyncAnthropic:
         # Authenticated as the CLI is (a bearer token), as data_agent.classify's calls are.
         return anthropic.AsyncAnthropic(
-            base_url=self._get_env("DATA_AGENT_BASE_URL") or DEFAULT_BASE_URL,
+            base_url=self._base_url_env() or self._models.base_urls[self._model()],
             auth_token=self._api_key(),
             max_retries=MODEL_RETRIES,
             timeout=MODEL_TIMEOUT_S,
@@ -201,7 +264,7 @@ class SingleShot(BaseAgent):
             raise ValueError(f"{task!r} is not a LiveSQLBench dev task; this agent runs dev only")
         db, query = question(instruction)
         instance_id = task.removeprefix(TASK_PREFIX)
-        model = self._parsed_model_name or DEFAULT_MODEL
+        model = self._model()
         with tempfile.TemporaryDirectory(prefix="lsb-single-shot-") as scratch:
             assets = Path(scratch)
             for suffix in ("_schema.txt", "_column_meaning_base.json", "_kb.jsonl"):
@@ -213,10 +276,7 @@ class SingleShot(BaseAgent):
         message = await self._call(model, prompt)
         text = "".join(block.text for block in message.content if block.type == "text")
         tokens = usage_tokens(message.usage.model_dump())
-        price = PRICES.get(model)
-        if price is None:
-            raise ValueError(f"no price for model {model!r} (data_agent.agent.PRICES)")
-        cost = priced_usd(price, *tokens)
+        cost = priced_usd(self._models.price(model), *tokens)
 
         self.logs_dir.mkdir(parents=True, exist_ok=True)
         (self.logs_dir / RESPONSE_FILE).write_text(text)
@@ -242,6 +302,23 @@ class SingleShot(BaseAgent):
         prediction.write_text(json.dumps({"instance_id": instance_id, "predicted_sql": sqls}))
         await environment.upload_file(prediction, PREDICTION)
 
+    def _config_event(self) -> dict[str, Any]:
+        effective = self._models.effective
+        secrets = known_secrets(
+            {
+                "DATA_AGENT_API_KEY": self._get_env("DATA_AGENT_API_KEY") or "",
+                BASE_URL_ENV: self._base_url_env(),
+            }
+        )
+        text = mask(effective.text, secrets)
+        return {
+            "config": text,
+            "sha256": hashlib.sha256(text.encode()).hexdigest(),
+            "files": [str(path) for path in effective.files],
+            # The single call reads no Skill, instructions or plugin file.
+            "file_hashes": {},
+        }
+
     def _write_events(
         self,
         started: datetime,
@@ -264,6 +341,9 @@ class SingleShot(BaseAgent):
                 # The SDK that makes the call (CODING_STANDARDS.md: the version event's fields).
                 "sdk_version": anthropic.__version__,
             },
+            # Second, as every run's (ticket 146): the config the call was made under, masked
+            # as `data-agent run` masks its events (the key, the endpoint's host).
+            {"type": "config", "ts": stamp(started), **self._config_event()},
             {
                 "type": "result",
                 "ts": stamp(datetime.now(UTC)),

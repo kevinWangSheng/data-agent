@@ -21,10 +21,10 @@ from claude_agent_sdk import (
     UserMessage,
 )
 from claude_agent_sdk.types import HookEvent
+from run_configs import layer_path, load_config
 
 from data_agent import agent, cli
 from data_agent.agent import Outcome, Task
-from data_agent.run_config import load_config
 from data_agent.verifier_v2 import run_hooks
 from data_agent.verifier_v2.hooks import VERIFY_MIN_REMAINING_S
 from data_agent.verifiers import VERIFIER_NAMES
@@ -261,7 +261,7 @@ def test_the_cli_turns_the_agent_timeout_into_a_monotonic_deadline(
     db = tmp_path / "x.duckdb"
     duckdb.connect(str(db)).close()
     args = [
-        *("run", "--type", "query", "--task", "q", "--config", "full"),
+        *("run", "--type", "query", "--task", "q", "--config", layer_path("full")),
         *("--workspace", str(tmp_path), "--duckdb", str(db), "--events-dir", str(tmp_path / "e")),
     ]
     before = time.monotonic()

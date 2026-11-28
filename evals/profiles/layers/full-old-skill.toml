@@ -1,0 +1,13 @@
+# Full with the Skills from before the failure-attribution loop (ADR-0004): skills/ as frozen on
+# 2026-10-16, before the first attribution round, under its skill_version.
+[layers]
+skill = true
+verifiers = true
+context = true
+
+# With the Skill tool off, the one directory here takes the place of the built-in skills/
+# (data_agent.run_config `from_effective`). The path counts from this file: the repo root in a
+# checkout, the data_agent package in a wheel (pyproject's force-include keeps both layouts).
+[skills]
+dirs = ["../../../skills-frozen/fa6028eef62b"]
+tool = false

@@ -22,13 +22,13 @@ from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import CallToolResult, TextContent
+from run_configs import layer_path, load_config
 
 from data_agent.context_tools import DictionaryBuild
 from data_agent.db_facts import HiddenSchemas
 from data_agent.dbt_execute import scratch_schema
 from data_agent.gateway import DuckDBGateway, Gateway, PostgresGateway
 from data_agent.mcp_server import build_multi_server, build_server
-from data_agent.run_config import load_config
 
 DATA_AGENT = Path(sys.executable).with_name("data-agent")
 OWN_RUN = "mine-1234abcd"
@@ -173,7 +173,7 @@ async def test_the_server_of_a_run_keeps_the_schema_its_run_id_names(
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     async with stdio_server(
-        *("--config", "baseline", "--duckdb", str(db)),
+        *("--config", layer_path("baseline"), "--duckdb", str(db)),
         *("--workspace", str(workspace), "--sandbox", "local", "--run-id", OWN_RUN),
     ) as session:
         text = text_of(await session.call_tool("list_tables", {"columns": False}))

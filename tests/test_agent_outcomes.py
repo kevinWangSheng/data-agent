@@ -26,10 +26,11 @@ from claude_agent_sdk import (
     ToolUseBlock,
     UserMessage,
 )
+from run_configs import load_config
 
 from data_agent import agent
 from data_agent.agent import Outcome, Task
-from data_agent.run_config import RunConfig, load_config
+from data_agent.run_config import RunConfig
 
 ENV = {"DATA_AGENT_API_KEY": "sk-test-secret", "DATA_AGENT_BASE_URL": "https://llm.example/x"}
 
@@ -716,8 +717,8 @@ async def test_task_event_follows_the_version_event(
 ) -> None:
     """A DuckDB run names its data source by the file name, never the path."""
     _, events = await run_with(monkeypatch, tmp_path, scripted(result()))
-    assert [e["type"] for e in events[:2]] == ["version", "task"]
-    task = events[1]
+    assert [e["type"] for e in events[:3]] == ["version", "config", "task"]
+    task = events[2]
     assert (task["task"], task["task_type"], task["data_source"]) == ("q", "query", "x.duckdb")
 
 
@@ -762,7 +763,7 @@ async def system_prompt_and_version(
     monkeypatch.setattr(agent, "query", fake_query)
     monkeypatch.setattr(agent.shutil, "which", lambda *_, **__: "/usr/bin/dbt")
     # The context layer's dictionary build would connect to the database.
-    monkeypatch.setattr(agent, "prebuilt_dictionary", lambda *_: nullcontext())
+    monkeypatch.setattr(agent, "prebuilt_dictionary", lambda *_, **__: nullcontext())
     if dialect == "postgres":
         task = Task(text="q", type=task_type, workspace=tmp_path, postgres_env="DA_TEST_URL")
         env = ENV | {"DA_TEST_URL": "postgresql://someone:pw@127.0.0.1:1/nowhere"}

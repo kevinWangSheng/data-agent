@@ -11,6 +11,7 @@ import pytest
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import CallToolResult, TextContent
 from psycopg.conninfo import make_conninfo
+from run_configs import load_config
 
 from data_agent.db_facts import CatalogCache, RunQuery, index_report
 from data_agent.gateway import (
@@ -21,7 +22,6 @@ from data_agent.gateway import (
     QueryResult,
 )
 from data_agent.mcp_server import build_server
-from data_agent.run_config import load_config
 
 KEYS_SQL = """
 CREATE TABLE customers (id INTEGER PRIMARY KEY, name VARCHAR NOT NULL, tier VARCHAR);

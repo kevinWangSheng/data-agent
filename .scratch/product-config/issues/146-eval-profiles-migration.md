@@ -1,10 +1,10 @@
 # 146 — 评测配置文件与迁移第一步：`evals/profiles/`、所有评测入口改读配置文件、快照逐项相同、`config` 事件与哈希、`check_request`
 
-Status: ready-for-agent
+Status: done
 Blocked by: 143、144
 Spec: ../spec.md（"评测配置文件（Q4）""生效配置的记录（Q6）""迁移（Q5）"第一步）
-Claimed by: —
-Branch: —
+Claimed by: claude (implement agent, 2026-11-28)
+Branch: worktree-146-eval-profiles-migration
 
 ## Goal
 
@@ -90,10 +90,10 @@ Branch: —
 
 ## Ledger
 
-- Attempts: 0
-- Review rounds: 0
+- Attempts: 1
+- Review rounds: 2 (Codex round 1: 3 fixed; eng:code-review round 2: 1 fixed, the rest with reasons above)
 - Model spend: $0
-- Outcome: —
+- Outcome: implemented; in-review
 - Human review minutes: —
 
 ## Comments
@@ -104,3 +104,72 @@ Branch: —
 - 2026-11-27（主会话）：按 141 退回第 1 轮后的契约复核补 Context：数据服务器 `--config` 的形状（快照守门依赖）。
 - 2026-11-27（主会话）：按 141 第 2 轮契约复核补验收标准：`config` 事件不记逐键来源。
 - 2026-11-28（主会话）：按 144 交回补验收标准：评测入口传 `--no-dictionary-cache`。
+- 2026-11-28 (ticket agent): the changes.
+  - **Config files:**
+    - New `evals/profiles/{data-eng-bench,dab,livesqlbench}.toml` and `layers/{full,baseline,no-skill,no-verifiers,no-context,full-old-skill}.toml`.
+    - `src/data_agent/configs/` is deleted, along with `CONFIG_NAMES` and loading a run config by name. `load_config(EffectiveConfig)` is kept.
+    - `[skills].preload` now decides which Skills are injected. A dialect Skill in the list (one of the known dialect Skills) is swapped for the dialect Skill of each database the run uses, which reproduces what `skill_names` did before.
+    - With `[skills].tool = false`, the single directory in `[skills].dirs` replaces the built-in `skills/`. Only `layers/full-old-skill.toml` uses this, pointing at `skills-frozen/fa6028eef62b`. 147 may rename the key.
+  - **Evaluation entries:**
+    - Harbor dbt, Harbor LiveSQLBench, ablate, board, jaffle and DAB now pass the base config and the layer file as two `--config`, plus `--no-dictionary-cache`.
+    - The `version` event's `config` is the layer name.
+    - `run`/`mcp-server --config full` exits 2.
+    - When a run is started in-process, our MCP server is given the files it was read from.
+  - **Records:**
+    - Every run's second event is `config`.
+    - `ablate` and `board` `check_request` record a `config_sha256`.
+    - lsb-single-shot reads its model, endpoint and prices from `livesqlbench.toml` and also writes a `config` event.
+  - **Harbor container:** the wheel carries `evals/profiles` as `data_agent/evals/profiles`. `install` makes a link `/installed-agent/profiles` to the copy in the venv's `site-packages`.
+  - **Job yamls:** `run_config: full` is removed. They keep `model_name` (Harbor's `-m`), `benchmark` (which tasks and which base config the job runs) and `agent_timeout_sec` (the trial's time limit), because these are Harbor job fields.
+  - **Docs:** `docs/setup.md` has a new section "评测配置文件（工单 146）".
+- **Choices this ticket made (spelled out because the ticket left them open):**
+  - **Profiles in the container:** shipped in the wheel. The layer file's relative path to `skills-frozen/` then works in both the checkout and the wheel. The wheel-layout test is `test_installed_wheel_loads_every_evaluation_config`.
+  - **jaffle:** build cases use `data-eng-bench.toml`; query cases use `livesqlbench.toml`, because one base file has only one preload list.
+  - **ablate's hash:** combines the hashes of all six "base + layer" configs, so editing any layer file refuses to resume the same `--out`. This is stricter than strictly needed.
+  - **Old `request.json` without a hash:** stays reusable and gets the hash written in, following the `agent_kwargs` precedent.
+  - **`config` event text:** masked the way the event log masks it, and `sha256` is the hash of the masked text. It does not equal `EffectiveConfig.sha256`, and not the `config_sha256` in `ablate`'s `request.json` either.
+- **Evidence:**
+  - `make check`: ruff, format and basedpyright clean; pytest `3749 passed, 3 skipped, 81 deselected, 54 xfailed`; web `454 passed`.
+  - The three acceptance files with `-v`: `32 passed`, 0 xfail.
+  - `git diff main -- tests/acceptance tests/fixtures`: 33 deleted lines and one added line, in `test_seam_b`'s `by_config`: `pytest.param(name, *values)`. Only the `marks=` argument and the now-unused `EVAL_ONLY_LAYER` import were dropped.
+  - `git diff main --stat -- evals/ src/data_agent/configs/`: 24 files, +439 / −115.
+  - Harbor command (`_run_command`, `full`): `... data-agent run --type dbt --workspace /app --duckdb "${DUCKDB_PATH:-...}" --config /installed-agent/profiles/data-eng-bench.toml --config /installed-agent/profiles/layers/full.toml --no-dictionary-cache --sandbox local --dbt-target task ...`
+  - Real $0 run (made before the round-1 masking fix): `data-agent run --config evals/profiles/livesqlbench.toml --config evals/profiles/layers/no-context.toml --no-dictionary-cache --sandbox local` with an unreachable endpoint (`DATA_AGENT_BASE_URL=http://127.0.0.1:9`).
+    - It exited 1 ("the run stopped itself at the trial deadline").
+    - Events in order: `version, config, task, result`.
+    - `version`: `config=no-context`, `layers context=false`, `skills=[sql-workflow, duckdb-sql]`; the dialect swap worked.
+    - `config`: `files` lists the two files; 8 file hashes.
+    - The endpoint host was masked inside the text (`host = "[REDACTED]"`), and that event file predates the fix: there `sha256` does not match the recorded text. The round-1 fix (masking before hashing) is not shown in this run; `test_the_config_event_text_is_masked_and_hashed_as_recorded` covers it.
+  - That event file also went through atif, export, spend, the web run summary and scrub without errors.
+  - The first `make check` was started before my edits were finished, so it doesn't count as a baseline. Please don't cite it.
+- **Reviews:**
+  - **`da-review` round 1 (Codex), three P2s, all fixed:**
+    1. The hash no longer matched the text after masking.
+    2. DAB's `config` event now includes the run's environment and `--effort`.
+    3. lsb-single-shot now writes a `config` event.
+  - **`eng:code-review` round 2:**
+    - **Fixed:** `run_config.number` no longer uses `assert`.
+    - **Not fixed, with reasons:**
+      - `tests/run_configs.py`'s `load_config`/`CONFIG_NAMES` reads the new layer files; it is a test helper, not a shim in `src`. Removing it would mean rewriting about 40 test files.
+      - The `server_arg` fallback to the name is only reached by a `RunConfig` built in code with `effective=None`.
+      - `ablate` and `board` each have their own copy of the old-request upgrade logic; it is small duplication, left alone.
+      - DAB masks with secrets only, the same as its own event log.
+    - **Known limitations / notes for later tickets:**
+      - The masked `sha256` changes with the endpoint host.
+      - The single-shot `config` event records the whole `livesqlbench.toml`, including `[skills]` and `[limits]` that the single call doesn't use.
+      - The yaml's `model_name` reaches the run as `DATA_AGENT_MODEL` and overrides the profiles' `[roles].main`.
+      - **For 147:** `[skills].dirs` replaces `skills/` when `tool = false`. A product user who sets `tool = false` with one directory would lose the built-in Skills. 147 should define this key's meaning.
+      - **For 148:** jaffle's dbt cases share `data-eng-bench.toml`, so a `DB_TYPE` sentence added there would also reach the Postgres cases.
+- **Notes for the main session:**
+  - 145 (PR #154) also changes `agent.py`; whichever merges second rebases. After the rebase, check that 145's `DATA_AGENT_MODEL` warning event does not push `config` out of second place.
+  - Local `main` has moved to `279cf7d`; this branch is based on `4ea067f`.
+  - The smoke runs should not recompute the hash from the event text.
+- **Smoke runs for the main session:** these are the ticket's commands.
+  - data-eng-bench: `ablate ... --task dbt-fix-division-by-zero --config full`
+  - LiveSQLBench: the same with `--benchmark livesqlbench`
+  - DAB: `dab --dataset stockindex --query 1 --config no-context`
+  - For each, check:
+    - the second event is `config`;
+    - `version`'s `config`, `skill_version` and `skills` match the same task from before the migration;
+    - the Harbor trial's `install.log` has an `ln` step, and `/installed-agent/profiles` resolves.
+- 2026-11-28（主会话）：合并前核查：CI 绿、Codex 无意见（`85840c2`）。服务器冒烟（基线 `4ea067f` 对 `85840c2`，各一题）：data-eng-bench `dbt-fix-division-by-zero` full、LiveSQLBench `lsb-cybermarket_3` full、DAB stockindex q1 no-context；146 上第二个事件都是 `config`（基线没有）；`version.config`、`skill_version`（`efa3078a23e4`）、`skills` 与基线逐项相同；Harbor 试验 `install.log` 有 `ln -sfn …/data_agent/evals/profiles /installed-agent/profiles`，`config.files` 指向 `/installed-agent/profiles/…`；六次都退出 0（单次奖励仅作检查：deb 1.0/1.0，lsb 0.0/1.0）。花费约 $0.25。PR #155 squash 合并（`0c3e33634b0eecec6b4f143bb707c74c09a25bef`）。Status done。快照守门（迁移第一步）就此完成任务，之后重录归主会话；改 `skills/` 的提交从现在起可以合入。

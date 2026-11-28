@@ -16,11 +16,11 @@ from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import CallToolResult, TextContent
+from run_configs import layer_path, load_config
 
 from data_agent import agent
 from data_agent.agent import ModelSettings, Task
 from data_agent.gateway import DuckDBGateway, PostgresGateway
-from data_agent.run_config import load_config
 from data_agent.verifier_tools import SNAPSHOT_ENV, parse_task_columns
 from data_agent.verifier_v2 import (
     compare_by_key,
@@ -828,7 +828,15 @@ async def mcp_server(
         env[SNAPSHOT_ENV] = str(snapshot)
     params = StdioServerParameters(
         command=str(DATA_AGENT),
-        args=["mcp-server", "--config", "full", "--duckdb", str(db), "--workspace", str(workspace)],
+        args=[
+            "mcp-server",
+            "--config",
+            layer_path("full"),
+            "--duckdb",
+            str(db),
+            "--workspace",
+            str(workspace),
+        ],
         env=env,
     )
     async with stdio_client(params) as (read, write), ClientSession(read, write) as session:

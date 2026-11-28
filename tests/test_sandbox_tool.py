@@ -11,10 +11,10 @@ import pytest
 from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import CallToolResult, TextContent
+from run_configs import CONFIG_NAMES, load_config
 
 from data_agent.gateway import DuckDBGateway
 from data_agent.mcp_server import build_multi_server, build_server
-from data_agent.run_config import CONFIG_NAMES, load_config
 from data_agent.sandbox import (
     KEEP_BYTES,
     MAX_OUTPUT_FILES,

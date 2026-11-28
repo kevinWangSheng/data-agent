@@ -1,6 +1,6 @@
 """The config loader's behaviour beyond tests/acceptance/test_config_load.py (ticket 143): what an
 expanded `${VAR}` value never reaches, relative paths, the text's round trip, `[mcp.servers]`
-kept as written, the old run config names on `--config`, the file our MCP server is given, and
+kept as written, an ablation's name refused on `--config`, the file our MCP server is given, and
 the web server's config without any file."""
 
 import json
@@ -53,7 +53,7 @@ def test_the_code_defaults_match_the_modules_they_stand_for() -> None:
         assert defaults.value(f"models.{name}.output_price") == price.output
         assert defaults.value(f"models.{name}.base_url") == agent.DEFAULT_BASE_URL
     assert defaults.value("roles.main") == agent.DEFAULT_MODEL
-    old = run_config.load_config("full")
+    old = run_config.load_config(run_config.profile_config("data-eng-bench", "full"))
     assert dict(old.max_turns) == {
         kind: defaults.value(f"limits.max_turns.{kind}") for kind in ("dbt", "query", "large")
     }
@@ -350,15 +350,21 @@ def exit_code(argv: Sequence[str]) -> Any:
     return stopped.value.code
 
 
-def test_an_old_name_alone_reads_no_file(
+def test_an_evaluations_files_read_no_user_file(
     tmp_path: Path, stopped: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    write(tmp_path / "home" / ".data-agent" / "config.toml", "[layers]\nskill = false\n")
-    assert exit_code(run_args(tmp_path, "--config", "baseline")) == 0
+    """An evaluation entry's `--config` files (ticket 146) leave out the user's: the run is the
+    layer's, and our server gets the same layers from the file the run wrote."""
+    write(tmp_path / "home" / ".data-agent" / "config.toml", "[layers]\nverifiers = false\n")
+    files = run_config.profile_files("data-eng-bench", "baseline")
+    argv = run_args(tmp_path, *(arg for path in files for arg in ("--config", str(path))))
+    assert exit_code(argv) == 0
 
     [only] = stopped
-    assert only["config"].name == "baseline" and only["config"].server_arg() == "baseline"
-    assert only["server_config"].layers() == run_config.load_config("baseline").layers()
+    assert only["config"].name == "baseline"
+    assert only["config"].server_arg().endswith("/baseline.toml")
+    expected = run_config.load_config(run_config.profile_config("data-eng-bench", "baseline"))
+    assert only["server_config"].layers() == expected.layers()
 
 
 def test_a_file_config_gives_our_server_a_file_of_the_effective_config(
@@ -393,12 +399,20 @@ def test_inline_mcp_servers_are_written_for_the_wrapper(
     assert external.env() == {"DATA_AGENT_MCP_GH_TOKEN": SECRET}
 
 
-@pytest.mark.parametrize("second", ["full", "./x.toml"])
-def test_an_old_name_goes_alone(
-    tmp_path: Path, stopped: list[dict[str, Any]], capsys: pytest.CaptureFixture[str], second: str
+@pytest.mark.parametrize("given", [["baseline"], ["baseline", "./x.toml"], ["./x.toml", "full"]])
+def test_an_ablation_name_is_refused(
+    tmp_path: Path,
+    stopped: list[dict[str, Any]],
+    capsys: pytest.CaptureFixture[str],
+    given: list[str],
 ) -> None:
-    assert exit_code(run_args(tmp_path, "--config", "baseline", "--config", second)) == 2
-    assert "goes alone" in capsys.readouterr().err
+    """Ticket 146 ends the transition: an ablation's name is the evaluation entries' only."""
+    write(tmp_path / "x.toml", "[layers]\nskill = false\n")
+    args = [arg for value in given for arg in ("--config", value)]
+    with pytest.MonkeyPatch.context() as scoped:
+        scoped.chdir(tmp_path)
+        assert exit_code(run_args(tmp_path, *args)) == 2
+    assert "an ablation's name is the evaluation entries' only" in capsys.readouterr().err
     assert stopped == []
 
 
@@ -483,12 +497,13 @@ def test_create_app_without_a_config_reads_no_file(
     launched = app.state.conversations.launcher
     run_dir = tmp_path / "run"
     run_dir.mkdir()
-    [flag, path] = launched.config_args(run_dir)
+    [flag, path] = launched.config_args(run_dir, True)
 
     assert flag == "--config" and Path(path).name == "default.toml"
     given = load(Path(path))
     assert given.value("layers.skill") is True
-    assert dict(given.values) == dict(config.default_config().values)
+    # The code defaults, and the network `network_for` decided (ticket 144).
+    assert dict(given.values) == {**config.default_config().values, "sandbox.network": True}
 
 
 def test_a_runs_config_file_keeps_another_sources_keys_out(tmp_path: Path) -> None:
@@ -506,7 +521,7 @@ def test_a_runs_config_file_keeps_another_sources_keys_out(tmp_path: Path) -> No
     sources = [DataSource("shop", duckdb=tmp_path / "shop.duckdb")]
     run_dir = tmp_path / "run"
     run_dir.mkdir()
-    [_, path] = launcher(tmp_path, load(server), sources).config_args(run_dir)
+    [_, path] = launcher(tmp_path, load(server), sources).config_args(run_dir, True)
     given = load(Path(path))
 
     assert given.names("sources") == ["shop"]
@@ -529,7 +544,7 @@ def test_a_runs_config_file_has_the_servers_sources_and_no_im(
     sources = [DataSource("shop", duckdb=db), DataSource("wh", postgres_env="SHOP_URL")]
     run_dir = tmp_path / "run"
     run_dir.mkdir()
-    [_, path] = launcher(tmp_path, load(server), sources).config_args(run_dir)
+    [_, path] = launcher(tmp_path, load(server), sources).config_args(run_dir, True)
     text = Path(path).read_text()
     given = load(Path(path), environ={"SHOP_URL": "x"})
 
@@ -542,14 +557,14 @@ def test_a_runs_config_file_has_the_servers_sources_and_no_im(
     assert SECRET not in text
 
 
-def test_a_form_run_keeps_the_picked_layers_over_the_servers_config(tmp_path: Path) -> None:
-    """Until ticket 144 drops the form's `config`, its pick still decides the layers."""
+@pytest.mark.parametrize("network", [True, False])
+def test_a_runs_config_file_carries_the_network_the_run_gets(tmp_path: Path, network: bool) -> None:
+    """The run reads its network from the config file (ticket 144): `network_for`'s answer."""
+    server = write(tmp_path / "server.toml", "[sandbox]\nnetwork = true\n")
     run_dir = tmp_path / "run"
     run_dir.mkdir()
-    [_, path] = launcher(tmp_path, None, []).layers_args(run_dir, "baseline")
-    given = load(Path(path))
-    assert Path(path).stem == "baseline"
-    assert run_config.load_config(given).layers() == run_config.load_config("baseline").layers()
+    [_, path] = launcher(tmp_path, load(server), []).config_args(run_dir, network)
+    assert load(Path(path)).value("sandbox.network") is network
 
 
 def test_inline_mcp_servers_are_checked_when_the_web_server_starts(
@@ -670,13 +685,14 @@ def test_an_empty_entry_is_refused(tmp_path: Path, text: str, key: str) -> None:
     assert error.key == key and "empty" in str(error)
 
 
-def test_the_form_refuses_a_config_that_swaps_the_skill_version(tmp_path: Path) -> None:
+@pytest.mark.parametrize("name", ["baseline", "full-old-skill"])
+def test_a_web_run_naming_an_ablation_is_refused(tmp_path: Path, name: str) -> None:
+    """A web run gets the server's config (ticket 144): a caller still naming an ablation is
+    refused, never run with it."""
     from data_agent.web.launcher import Refused
 
     db = tmp_path / "shop.duckdb"
     db.write_bytes(b"")
     with pytest.raises(Refused) as refused:
-        launcher(tmp_path, None, [DataSource("shop", duckdb=db)]).check(
-            "t", "query", "shop", "full-old-skill"
-        )
-    assert refused.value.status == 400 and "Skill version" in refused.value.detail
+        launcher(tmp_path, None, [DataSource("shop", duckdb=db)]).submit("t", "query", "shop", name)
+    assert refused.value.status == 400 and "server's config" in refused.value.detail

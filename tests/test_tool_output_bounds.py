@@ -6,10 +6,10 @@ import duckdb
 import pytest
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import CallToolResult, TextContent
+from run_configs import load_config
 
 from data_agent.gateway import DuckDBGateway
 from data_agent.mcp_server import LIST_TABLES_CHAR_BUDGET, build_server
-from data_agent.run_config import load_config
 
 LONG = "x" * 120  # a column or table name long enough to blow the character budget
 

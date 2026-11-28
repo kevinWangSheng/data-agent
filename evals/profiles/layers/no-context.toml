@@ -1,0 +1,5 @@
+# Ablation: full with the context-strategy tools off.
+[layers]
+skill = true
+verifiers = true
+context = false

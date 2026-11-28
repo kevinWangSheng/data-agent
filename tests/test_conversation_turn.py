@@ -12,10 +12,10 @@ from typing import Any
 import duckdb
 import pytest
 from claude_agent_sdk import ClaudeAgentOptions, ResultMessage, SystemMessage
+from run_configs import layer_path, load_config
 
 from data_agent import agent, cli
 from data_agent.agent import ConversationTurn, ModelSettings, Outcome, Task
-from data_agent.run_config import load_config
 
 ENV = {"DATA_AGENT_API_KEY": "sk-test-secret"}
 SETTINGS = ModelSettings.from_env(ENV)
@@ -326,7 +326,7 @@ def cli_run(
 
     monkeypatch.setattr(cli, "run", fake_run)
     args = [
-        *("run", "--task", "q", "--type", task_type, "--config", "full"),
+        *("run", "--task", "q", "--type", task_type, "--config", layer_path("full")),
         *("--workspace", str(task.workspace), "--duckdb", str(task.duckdb)),
         *("--events-dir", str(tmp_path / "events")),
         *(part.replace("{conv}", str(conversation)) for part in extra),

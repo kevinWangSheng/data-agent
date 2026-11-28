@@ -37,12 +37,17 @@ from psycopg.conninfo import conninfo_to_dict
 from data_agent.context_tools import literal, quote
 from data_agent.events import mask, url_names, url_secrets
 from data_agent.gateway import Gateway, PostgresGateway, QueryBlocked, QueryFailed
+from data_agent.run_config import LAYER_NAMES, profile_files
 from data_agent.tracing import LANGFUSE_ENV, TraceTier
 
 EVAL_FILE = Path(__file__).resolve().parent / "jaffle_shop" / "eval.json"
 DATA_AGENT = Path(sys.executable).with_name("data-agent")
 # Case kind -> `data-agent run --type`.
 KINDS = {"query": "query", "build": "dbt"}
+# The evaluation config each kind of case runs on (ticket 146): the benchmark whose task type it
+# shares, so its `[skills].preload` names the Skills a run of that type had before the config
+# files (dbt's four, or sql-workflow; the dialect Skill becomes postgres-sql either way).
+BASE_CONFIGS = {"query": "livesqlbench", "build": "data-eng-bench"}
 GRADES = frozenset({"model_rebuilt", "unchanged"})
 SCHEMA_PREFIX = "jaffle_"
 NUMBER_RE = re.compile(r"-?\d[\d,]*(?:\.\d+)?")
@@ -357,7 +362,15 @@ def run_case(
         "run",
         *("--task-file", str(EVAL_FILE.parent / case["prompt"])),
         *("--type", KINDS[case["kind"]], "--workspace", str(workspace)),
-        *("--postgres-env", url_env, "--config", config),
+        *("--postgres-env", url_env),
+        # The base config of its task type, then the ablation's layer file (ticket 146); the value
+        # dictionary built afresh, as every evaluation's.
+        *(
+            arg
+            for path in profile_files(BASE_CONFIGS[case["kind"]], config)
+            for arg in ("--config", str(path))
+        ),
+        "--no-dictionary-cache",
         *("--events-dir", str(case_dir / "events")),
         # dbt writes the schema the case's profile names, where it is graded (`grade_model`);
         # the CLI's default `scratch` would write a schema of the run's own (ticket 140).
@@ -446,7 +459,7 @@ def add_parser(commands: "argparse._SubParsersAction[argparse.ArgumentParser]") 
     parser = commands.add_parser("jaffle", help="run the jaffle-shop + Postgres cases")
     parser.add_argument("--postgres-env", required=True, metavar="VAR")
     parser.add_argument("--out", type=Path, required=True, help="run directory")
-    parser.add_argument("--config", default="full")
+    parser.add_argument("--config", default="full", choices=LAYER_NAMES, help="the ablation")
     parser.add_argument("--case", action="append", help="run only this case (repeatable)")
     parser.add_argument(
         "--trace",

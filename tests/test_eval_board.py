@@ -649,3 +649,38 @@ def test_board_shows_in_the_cli_help() -> None:
     with pytest.raises(SystemExit) as exc:
         evals_main(["board", "--help"])
     assert exc.value.code == 0
+
+
+# --- The config files' hash in the request (ticket 146) ---------------------------------------
+
+
+def board_args(config: str = "no-verifiers") -> Any:
+    import argparse
+
+    return argparse.Namespace(config=config, model=None, trials=3)
+
+
+def test_the_request_holds_the_config_files_hash(tmp_path: Path) -> None:
+    from data_agent.run_config import profile_config
+
+    board.check_request(tmp_path, board_args())
+    request = json.loads((tmp_path / "request.json").read_text())
+    assert request["config_sha256"] == profile_config("data-eng-bench", "no-verifiers").sha256
+    board.check_request(tmp_path, board_args())
+
+
+def test_another_config_hash_on_the_same_out_is_refused(tmp_path: Path) -> None:
+    board.check_request(tmp_path, board_args())
+    request = json.loads((tmp_path / "request.json").read_text())
+    (tmp_path / "request.json").write_text(json.dumps(request | {"config_sha256": "b" * 64}))
+    with pytest.raises(ablate.Stop, match="use another --out"):
+        board.check_request(tmp_path, board_args())
+
+
+def test_a_request_from_before_the_hash_is_reused_and_gets_it(tmp_path: Path) -> None:
+    board.check_request(tmp_path, board_args())
+    request = json.loads((tmp_path / "request.json").read_text())
+    old = {key: value for key, value in request.items() if key != "config_sha256"}
+    (tmp_path / "request.json").write_text(json.dumps(old))
+    board.check_request(tmp_path, board_args())
+    assert json.loads((tmp_path / "request.json").read_text()) == request

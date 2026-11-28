@@ -106,11 +106,6 @@ from data_agent.workspace_guard import outside_paths
 # config's layer file (tests/acceptance/product_config_support.py `run_config_of`), and the six
 # names written out. Those tests are `TICKET_143` until ticket 143 reads config files, or
 # `TICKET_146` when they take `full-old-skill`, whose layer file ticket 146 adds.
-TICKET_146 = pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="ticket 146: the evaluation entries do not read config files yet",
-)
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "verifier_v2"
 BEFORE = FIXTURES / "project_before"
@@ -678,7 +673,6 @@ async def test_stop_lets_the_run_end_after_two_blocks_and_records_it(
     assert "bravo" in unresolved["reason"] and "alpha" not in unresolved["reason"]
 
 
-@TICKET_146
 def test_hooks_follow_the_verifiers_switch(two_models: tuple[Path, Path], tmp_path: Path) -> None:
     workspace, snapshot = two_models
     for name in RUN_CONFIG_NAMES:
@@ -712,7 +706,6 @@ async def mcp_server(config: str, db: Path) -> AsyncIterator[ClientSession]:
         yield session
 
 
-@TICKET_146
 async def test_new_tools_follow_the_verifiers_switch(db: Path) -> None:
     for name in RUN_CONFIG_NAMES:
         async with mcp_server(name, db) as session:
@@ -731,7 +724,6 @@ def dbt_task(tmp_path: Path, db: Path) -> Task:
     return Task(text="build the models", type="dbt", workspace=workspace, duckdb=db)
 
 
-@TICKET_146
 async def test_snapshot_only_in_verifier_configs(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, db: Path
 ) -> None:
@@ -763,7 +755,6 @@ async def test_snapshot_only_in_verifier_configs(
         assert bool(taken) == run_config_of(name).verifiers, name
 
 
-@TICKET_146
 def test_verifier_configs_define_one_verifier(tmp_path: Path, db: Path) -> None:
     settings = ModelSettings.from_env({"DATA_AGENT_API_KEY": "sk-test"})
     for name in VERIFIER_CONFIGS:
