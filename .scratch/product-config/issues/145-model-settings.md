@@ -1,6 +1,6 @@
 # 145 — 模型：`[models.*]`、`[roles]`、价格可省、上下文窗口、effort 取值、小模型/分类/验证器模型
 
-Status: in-review
+Status: in-progress
 Blocked by: 143
 Spec: ../spec.md（"分节（Q2）"的 `[models.<名字>]`、`[roles]`）
 Claimed by: claude (opus-5-5) 2026-11-28
@@ -246,3 +246,4 @@ Branch: worktree-145-model-settings
        - 合并前两边单独都不会出这条。主模型和价格都对，只是多了一条警告。我没有压掉它。
      - **DAB 进程内运行**：`evals/dab.py:433` 用 `ModelSettings.from_env(env)`，不读 `dab.toml` 的 `[models]` / `[roles]`。今天两边的值相同（代码默认和 `dab.toml` 的 DeepSeek 价格、端点一样），所以结果不变。以后有人改 `dab.toml` 里的模型，DAB 不会跟着变，也不会出覆盖警告。这不在冲突里，建议记成已知限制或交给后续工单。
 - 2026-11-28（主会话）：合并 146 后 `da-review` 的 2 条 P2 和两条已知限制，本工单已用完 2 轮退回，照 AGENTS.md 第 7 步转给新工单 165（第 1 条主会话对照 `agent.py:603`、`:783-788` 核实属实：有一项单价为 0 时没有 SDK 备用上限，验证器转录读不到时又关掉价格表上限，两道上限都没了）。
+- 2026-11-28（主会话）：148 已合入（PR #156，`4e0f512`），本分支在 `agent.py` 冲突。**接着做：合并 origin/main、解冲突**（148 的 `[prompts]`、`## Data sources`/`## Instructions`、docs 只读守卫和挂载都保留）。不算退回轮次。
