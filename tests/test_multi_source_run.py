@@ -13,11 +13,11 @@ import pytest
 from claude_agent_sdk import AssistantMessage, ClaudeAgentOptions, ToolUseBlock
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
+from run_configs import load_config
 from test_agent_outcomes import ENV, result
 
 from data_agent import agent, cli
 from data_agent.agent import ConversationTurn, Outcome, Task
-from data_agent.run_config import load_config
 from data_agent.web.sources import DataSource
 
 PG_ENV = "DA_TEST_CUSTOMERS_URL"

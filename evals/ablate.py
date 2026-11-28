@@ -97,7 +97,7 @@ from pathlib import Path
 from typing import Any
 
 from data_agent.agent import git_commit, skill_version
-from data_agent.run_config import REPO_ROOT, load_config
+from data_agent.run_config import LAYER_NAMES, REPO_ROOT, load_config, profile_config
 from evals import balance, readiness, wheels
 from evals.harbor import Trial, event_files, events_in, load_trials
 from evals.livesqlbench import BENCHMARK as LSB_BENCHMARK
@@ -372,8 +372,9 @@ def stop_reason(config: str, job: Path, before: set[str], streak: int) -> str | 
 
 
 def conditions(config: str) -> dict[str, str]:
-    """What this checkout would run the config with, as its trials' version headers record it."""
-    run_config = load_config(config)
+    """What this checkout would run the config with, as its trials' version headers record it.
+    The Skill directory is the layer file's, whatever the benchmark's base config."""
+    run_config = load_config(profile_config(DEFAULT_BENCHMARK, config))
     return {
         "git_commit": git_commit(),
         "skill_version": skill_version(run_config.skills_dir) if run_config.skill else "none",
@@ -417,13 +418,18 @@ def check_request(
     tasks: list[str],
     agent_kwargs: list[str],
     benchmark: str = DEFAULT_BENCHMARK,
+    config_sha256: str | None = None,
 ) -> None:
     """OUT holds one request: finished jobs are reused, so another --model would otherwise get
     the table of the model OUT was first run with, and other tasks would meet jobs that never
     cover them. A holdout request records the model only, since the holdout is always run whole.
     The `--agent-kwarg`s are part of it when there are any (ticket 54: another timeout is
     another run), so an OUT written before them stays reusable. So is another benchmark than
-    data-eng-bench, whose holdout request would otherwise match data-eng-bench's."""
+    data-eng-bench, whose holdout request would otherwise match data-eng-bench's.
+    `config_sha256`, the evaluation's config files' hash (`configs_sha256`; spec Q6), is part
+    of it too: another hash on the same OUT is refused. An OUT whose request was written before
+    the hash (ticket 146) stays reusable, as for the kwargs: its runs had the same parameters
+    (the migration's snapshot guard), and the hash is recorded from then on."""
     path = out / "request.json"
     now: dict[str, Any] = {"model": model or DEFAULT_MODEL}
     if split != "holdout":
@@ -432,6 +438,8 @@ def check_request(
         now |= {"agent_kwargs": agent_kwargs}
     if benchmark != DEFAULT_BENCHMARK:
         now |= {"benchmark": benchmark}
+    if config_sha256 is not None:
+        now |= {"config_sha256": config_sha256}
     if not path.is_file():
         path.write_text(json.dumps(now) + "\n")
         return
@@ -439,8 +447,29 @@ def check_request(
         before = json.loads(path.read_text())
     except ValueError as exc:
         raise Stop(f"cannot read {path}: {exc}; use another --out") from exc
+    if (
+        isinstance(before, dict)
+        and "config_sha256" not in before
+        and config_sha256 is not None
+        and {**before, "config_sha256": config_sha256} == now
+    ):
+        path.write_text(json.dumps(now) + "\n")
+        return
     if before != now:
         raise Stop(f"{out} was run for {before}, this call asks for {now}; use another --out")
+
+
+def configs_sha256(benchmark: str) -> str:
+    """The hash of every config an OUT of `benchmark` may run: sha256 over each ablation's name
+    and its effective config's sha256 (the base config and its layer file, read on this host;
+    `run_config.profile_config`). One hash for the OUT, whichever `--config`s a call runs, so a
+    call for fewer configs reuses it; an edit to the base config or any layer file refuses it.
+    Not the trials' `config` event sha256, which folds in the trial's own environment
+    (`DATA_AGENT_BASE_URL`) and command line."""
+    digest = hashlib.sha256()
+    for name in LAYER_NAMES:
+        digest.update(f"{name}\0{profile_config(benchmark, name).sha256}\n".encode())
+    return digest.hexdigest()
 
 
 def guard_spend(out: Path, budget: str) -> None:
@@ -999,7 +1028,15 @@ def run(args: argparse.Namespace) -> int:
         record = make_record(args, configs)
         check_record(args.out, args.tasks_dir, record)
         record_path = write_record(args.out, record, stamp)
-        check_request(args.out, args.model, args.split, tasks, args.agent_kwarg, args.benchmark)
+        check_request(
+            args.out,
+            args.model,
+            args.split,
+            tasks,
+            args.agent_kwarg,
+            args.benchmark,
+            config_sha256=configs_sha256(args.benchmark),
+        )
         print(f"record: {record_path}", flush=True)
         prepared: list[bool] = []
 

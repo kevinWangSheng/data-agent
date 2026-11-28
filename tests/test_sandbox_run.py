@@ -13,11 +13,11 @@ import duckdb
 import pytest
 from claude_agent_sdk import ClaudeAgentOptions, ResultMessage
 from fake_docker import FakeDocker, install
+from run_configs import load_config
 
 from data_agent import agent
 from data_agent import sandbox as sandbox_module
 from data_agent.agent import Task
-from data_agent.run_config import load_config
 from data_agent.sandbox import OWNER_LABEL, RUN_LABEL, Backend, DockerSandbox
 
 ENV = {"DATA_AGENT_API_KEY": "sk-test-secret", "DATA_AGENT_BASE_URL": "https://llm.example/x"}

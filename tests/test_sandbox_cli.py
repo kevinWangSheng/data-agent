@@ -11,6 +11,7 @@ import pytest
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 from mcp.types import TextContent
+from run_configs import layer_path
 
 from data_agent import cli
 from data_agent import sandbox as sandbox_module
@@ -52,7 +53,7 @@ def test_run_passes_the_backend_to_the_run(
     monkeypatch.setattr(cli, "run", fake_run)
     args = [
         *("run", "--task", "q", "--type", "query", "--workspace", str(tmp_path)),
-        *("--duckdb", str(make_db(tmp_path / "x.duckdb")), "--config", "full"),
+        *("--duckdb", str(make_db(tmp_path / "x.duckdb")), "--config", layer_path("full")),
         *("--events-dir", str(tmp_path / "events")),
     ]
     with pytest.raises(SystemExit):
@@ -71,7 +72,7 @@ def test_run_without_docker_fails_with_exit_code_2(
     monkeypatch.setenv("DATA_AGENT_API_KEY", "sk-test")
     args = [
         *("run", "--task", "q", "--type", "query", "--workspace", str(tmp_path)),
-        *("--duckdb", str(make_db(tmp_path / "x.duckdb")), "--config", "full"),
+        *("--duckdb", str(make_db(tmp_path / "x.duckdb")), "--config", layer_path("full")),
         *("--events-dir", str(tmp_path / "events")),
     ]
     with pytest.raises(SystemExit) as exited:
@@ -102,7 +103,13 @@ async def test_the_server_starts_its_container_offline_unless_given_network(
     params = StdioServerParameters(
         command=str(DATA_AGENT),
         args=[
-            *("mcp-server", "--config", "full", "--duckdb", str(make_db(tmp_path / "x.duckdb"))),
+            *(
+                "mcp-server",
+                "--config",
+                layer_path("full"),
+                "--duckdb",
+                str(make_db(tmp_path / "x.duckdb")),
+            ),
             *("--workspace", str(workspace), "--sandbox", "docker", "--run-id", "r-1", *flags),
         ],
         env={**os.environ, "PATH": f"{calls.parent}{os.pathsep}{os.environ['PATH']}"},
@@ -124,7 +131,13 @@ def test_server_network_goes_with_a_sandbox(tmp_path: Path) -> None:
 
 
 def serve(tmp_path: Path, *extra: str) -> subprocess.CompletedProcess[str]:
-    args = ["mcp-server", "--config", "full", "--duckdb", str(make_db(tmp_path / "x.duckdb"))]
+    args = [
+        "mcp-server",
+        "--config",
+        layer_path("full"),
+        "--duckdb",
+        str(make_db(tmp_path / "x.duckdb")),
+    ]
     return subprocess.run(
         [str(DATA_AGENT), *args, *extra], capture_output=True, text=True, timeout=30
     )
@@ -146,7 +159,13 @@ async def test_server_with_the_local_backend_serves_sandbox_exec(tmp_path: Path)
     params = StdioServerParameters(
         command=str(DATA_AGENT),
         args=[
-            *("mcp-server", "--config", "full", "--duckdb", str(make_db(tmp_path / "x.duckdb"))),
+            *(
+                "mcp-server",
+                "--config",
+                layer_path("full"),
+                "--duckdb",
+                str(make_db(tmp_path / "x.duckdb")),
+            ),
             *("--workspace", str(workspace), "--sandbox", "local"),
         ],
         env=dict(os.environ),
@@ -178,7 +197,14 @@ def test_a_docker_run_refuses_a_duckdb_file_inside_its_workspace(
         db.symlink_to(make_db(tmp_path / "shop.duckdb"))
     args = [
         *("run", "--task", "q", "--type", "query", "--workspace", str(workspace)),
-        *("--duckdb", str(db), "--config", "full", "--events-dir", str(tmp_path / "events")),
+        *(
+            "--duckdb",
+            str(db),
+            "--config",
+            layer_path("full"),
+            "--events-dir",
+            str(tmp_path / "events"),
+        ),
     ]
     with pytest.raises(SystemExit) as exited:
         cli.main(args)
@@ -199,7 +225,14 @@ def test_a_docker_run_refuses_other_duckdb_files_in_its_workspace(
     db = make_db(tmp_path / "source.duckdb")
     args = [
         *("run", "--task", "q", "--type", "query", "--workspace", str(workspace)),
-        *("--duckdb", str(db), "--config", "full", "--events-dir", str(tmp_path / "events")),
+        *(
+            "--duckdb",
+            str(db),
+            "--config",
+            layer_path("full"),
+            "--events-dir",
+            str(tmp_path / "events"),
+        ),
     ]
 
     def unexpected_run(*_: Any, **__: Any) -> Any:
@@ -237,7 +270,7 @@ def test_a_docker_run_refuses_a_credential_file_inside_its_workspace(
         (workspace / name).write_text("PASSWORD=x\n")
     args = [
         *("run", "--task", "q", "--type", "query", "--workspace", str(workspace)),
-        *("--duckdb", str(make_db(tmp_path / "shop.duckdb")), "--config", "full"),
+        *("--duckdb", str(make_db(tmp_path / "shop.duckdb")), "--config", layer_path("full")),
         *("--events-dir", str(tmp_path / "events")),
     ]
     with pytest.raises(SystemExit) as exited:
@@ -260,7 +293,7 @@ def test_a_docker_run_refuses_a_literal_secret_in_a_compact_profile_mapping(
     )
     args = [
         *("run", "--task", "q", "--type", "query", "--workspace", str(workspace)),
-        *("--duckdb", str(make_db(tmp_path / "shop.duckdb")), "--config", "full"),
+        *("--duckdb", str(make_db(tmp_path / "shop.duckdb")), "--config", layer_path("full")),
         *("--events-dir", str(tmp_path / "events")),
     ]
 

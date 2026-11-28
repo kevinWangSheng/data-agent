@@ -83,11 +83,6 @@ from product_config_support import (
     stop_sessions,
 )
 
-TICKET_146 = pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="ticket 146: the evaluation entries do not read config files yet",
-)
 # What each benchmark's base config file is called (spec Q4).
 PROFILES = {
     "data-eng-bench": "data-eng-bench",
@@ -146,7 +141,6 @@ def test_guard_normalize_text_replaces_each_path_once(text: str, expected: str) 
 RUN_ENTRIES = [case for case in SNAPSHOT_CASES if case[0] in ("data-eng-bench", "livesqlbench")]
 
 
-@TICKET_146
 @pytest.mark.parametrize(("entry", "layer"), RUN_ENTRIES)
 def test_a_harbor_trial_passes_the_base_config_then_the_layer_file(
     entry: str,
@@ -166,7 +160,6 @@ def test_a_harbor_trial_passes_the_base_config_then_the_layer_file(
     compare_or_record(f"{entry}-{layer}", normalized_snapshot(ran.session, ran.version, ran.roots))
 
 
-@TICKET_146
 def test_a_jaffle_case_passes_a_config_file_then_the_layer_file(
     tmp_path: Path,
     capture: Capture,
@@ -183,7 +176,6 @@ def test_a_jaffle_case_passes_a_config_file_then_the_layer_file(
     compare_or_record("jaffle-full", normalized_snapshot(ran.session, ran.version, ran.roots))
 
 
-@TICKET_146
 def test_a_dab_session_records_the_base_config_and_the_layer_file(
     tmp_path: Path,
     capture: Capture,
@@ -201,7 +193,6 @@ def test_a_dab_session_records_the_base_config_and_the_layer_file(
     compare_or_record("dab-no-context", got)
 
 
-@TICKET_146
 def test_run_refuses_an_ablation_name_as_config(
     tmp_path: Path, capture: Capture, capsys: pytest.CaptureFixture[str]
 ) -> None:

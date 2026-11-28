@@ -9,11 +9,11 @@ from typing import Any
 import pytest
 from claude_agent_sdk import ClaudeAgentOptions, HookContext, HookMatcher
 from claude_agent_sdk.types import HookEvent
+from run_configs import load_config
 
 from data_agent import agent
 from data_agent.agent import ModelSettings, Task
 from data_agent.events import EventLog
-from data_agent.run_config import load_config
 from data_agent.verifier_v2 import hooks, parse_report
 from data_agent.verifier_v2.dispatch import UNVERIFIED_HEADING
 from data_agent.verifier_v2.render import render_compare

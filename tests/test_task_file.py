@@ -11,10 +11,10 @@ from typing import Any
 import duckdb
 import pytest
 from claude_agent_sdk import ResultMessage
+from run_configs import load_config
 
 from data_agent import agent
 from data_agent.agent import Task
-from data_agent.run_config import load_config
 
 # Quotes, a trailing space and no final newline: the file must keep the text byte for byte.
 TASK_TEXT = 'Build `fct_orders`:\n  - "net" = gross - refunds \nKeep cancelled orders. ünïcode'

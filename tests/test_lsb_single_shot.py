@@ -6,6 +6,7 @@ tests/fake_model.py), and the `lsb-single-shot` command with Harbor replaced at 
 seam."""
 
 import asyncio
+import hashlib
 import importlib.metadata
 import json
 from collections.abc import Callable
@@ -186,8 +187,13 @@ def test_the_trial_events_are_ones_the_spend_guard_counts(tmp_path: Path):
 
     (events,) = (trial_dir / "agent" / "events").glob("run-*.jsonl")
     lines = [json.loads(line) for line in events.read_text().splitlines()]
-    assert [e["type"] for e in lines] == ["version", "result"]
-    version, result = lines
+    assert [e["type"] for e in lines] == ["version", "config", "result"]
+    version, config, result = lines
+    # Ticket 146: the config the call was made under, its endpoint the trial's (masked).
+    assert config["files"] == [str(lsb_single_shot_agent.PROFILE)]
+    assert config["sha256"] == hashlib.sha256(config["config"].encode()).hexdigest()
+    assert config["file_hashes"] == {}
+    assert "${DATA_AGENT_BASE_URL}" in config["config"]
     assert version["model"] == "deepseek-flash"
     assert version["config"] == "single-shot"
     # CODING_STANDARDS.md: the version event carries the SDK version too (here, the call's SDK).
@@ -212,6 +218,34 @@ def test_a_reply_without_sql_still_writes_a_prediction_the_verifier_scores_0(tmp
     assert prediction == {"instance_id": "tide_q1", "predicted_sql": []}
     assert read_prediction(env.at("/app/pred.json")) == ("unparsable", [])
     assert context.cost_usd is not None and context.cost_usd > 0
+
+
+def test_the_model_and_its_prices_come_from_livesqlbenchs_config() -> None:
+    """Ticket 146 (decisions.md Q8): `[roles].main` and `[models]` of livesqlbench.toml, no
+    layer file; the prices are the ones the agent's runs are priced at."""
+    from data_agent import agent
+    from data_agent.run_config import PROFILES_DIR
+
+    models = lsb_single_shot_agent.ProfileModels.load()
+    assert lsb_single_shot_agent.PROFILE == PROFILES_DIR / "livesqlbench.toml"
+    assert models.main == agent.DEFAULT_MODEL
+    assert models.base_urls[models.main] == agent.DEFAULT_BASE_URL
+    assert dict(models.prices) == agent.PRICES
+    assert lsb_single_shot_agent.CONFIG_NAME == "single-shot"
+
+
+def test_another_config_files_model_and_prices_are_used(tmp_path: Path) -> None:
+    path = tmp_path / "c.toml"
+    path.write_text(
+        '[roles]\nmain = "m1"\n\n[models.m1]\nbase_url = "https://m.example"\n'
+        "input_price = 2.0\ncache_read_price = 0.5\noutput_price = 8.0\n"
+    )
+    models = lsb_single_shot_agent.ProfileModels.load(path)
+    assert models.main == "m1" and models.base_urls["m1"] == "https://m.example"
+    price = models.price("m1")
+    assert (price.input, price.cached_input, price.output) == (2.0, 0.5, 8.0)
+    with pytest.raises(ValueError, match="no price"):
+        models.price("unpriced")
 
 
 def test_a_held_out_task_is_refused_before_any_model_call(tmp_path: Path):

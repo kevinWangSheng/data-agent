@@ -24,13 +24,13 @@ from mcp.client.stdio import stdio_client
 from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import CallToolResult, TextContent
+from run_configs import layer_path, load_config
 from test_agent_outcomes import TOOL_RESULT, call, result, run_with
 from test_dab import call_local, dab_server, local_dab, logged_calls, make_dab
 
 from data_agent import agent, classify
 from data_agent.gateway import DuckDBGateway
 from data_agent.mcp_server import build_server
-from data_agent.run_config import load_config
 from data_agent.tool_spend import LEDGER_ENV, Ledger, RunState, ToolTokens
 from evals import dab, spend
 
@@ -506,7 +506,7 @@ async def test_the_server_gets_the_model_and_ledger_over_stdio(
         params = StdioServerParameters(
             command=str(Path(sys.executable).with_name("data-agent")),
             args=[
-                *("mcp-server", "--config", "baseline", "--duckdb", str(articles_db)),
+                *("mcp-server", "--config", layer_path("baseline"), "--duckdb", str(articles_db)),
                 *("--workspace", str(workspace)),
             ],
             env=env,

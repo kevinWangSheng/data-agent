@@ -1,0 +1,5 @@
+# Baseline (CONTEXT): every agent layer off; same model, tools and budget as the others.
+[layers]
+skill = false
+verifiers = false
+context = false

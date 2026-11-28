@@ -12,10 +12,10 @@ import pytest
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 from mcp.types import CallToolResult, TextContent
+from run_configs import CONFIG_NAMES, layer_path, load_config
 
 from data_agent.gateway import DuckDBGateway
 from data_agent.mcp_server import build_server
-from data_agent.run_config import CONFIG_NAMES, load_config
 
 DATA_AGENT = Path(sys.executable).with_name("data-agent")
 
@@ -24,7 +24,7 @@ DATA_AGENT = Path(sys.executable).with_name("data-agent")
 async def mcp_server(db: Path) -> AsyncIterator[ClientSession]:
     params = StdioServerParameters(
         command=str(DATA_AGENT),
-        args=["mcp-server", "--config", "full", "--duckdb", str(db)],
+        args=["mcp-server", "--config", layer_path("full"), "--duckdb", str(db)],
         env=dict(os.environ),
     )
     async with stdio_client(params) as (read, write), ClientSession(read, write) as session:
@@ -66,7 +66,7 @@ def test_unknown_config_is_rejected(tmp_path: Path) -> None:
 
 def test_missing_duckdb_file_is_rejected(tmp_path: Path) -> None:
     missing = tmp_path / "missing.duckdb"
-    proc = run_cli("--config", "full", "--duckdb", str(missing))
+    proc = run_cli("--config", layer_path("full"), "--duckdb", str(missing))
     assert proc.returncode != 0
     assert str(missing) in proc.stderr
     assert "Traceback" not in proc.stderr

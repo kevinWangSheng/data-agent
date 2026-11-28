@@ -39,10 +39,11 @@ from mcp.client.stdio import stdio_client
 from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import CallToolResult, TextContent
+from run_configs import load_config
 
-from data_agent import agent
+from data_agent import agent, run_config
 from data_agent.gateway import TIMEOUT_SECONDS
-from data_agent.run_config import load_config, skills_path
+from data_agent.run_config import skills_path
 from data_agent.sandbox import DockerSandbox, Execution, LocalSandbox
 from evals import dab
 from evals import dab_server as dab_server_module
@@ -1317,6 +1318,43 @@ def test_cli_fails_when_the_out_directory_holds_other_conditions(
     assert len(seen) == 1
 
 
+def test_the_cli_runs_dabs_config_file_under_the_layer_file(
+    monkeypatch: pytest.MonkeyPatch, dab_root: Path, tmp_path: Path
+) -> None:
+    """Ticket 146: `--config <ablation>` is evals/profiles/dab.toml then the layer file, which
+    the run's `config` event (second, after `version`) lists; `version` keeps the ablation."""
+    monkeypatch.setattr(dab, "query", scripted(["x"], []))
+    monkeypatch.setenv("DATA_AGENT_API_KEY", "sk-test-secret")
+    # What the run gets from its environment and command line is what the event records.
+    monkeypatch.setenv("DATA_AGENT_MODEL", "deepseek-v4-pro")
+    monkeypatch.delenv("DATA_AGENT_BASE_URL", raising=False)
+    out = tmp_path / "out"
+    args = [
+        *("dab", "--dab-root", str(dab_root), "--dataset", "toyset", "--query", "1"),
+        *("--runs", "1", "--out", str(out), "--config", CONFIG, "--effort", "low"),
+    ]
+    assert evals_main(args) == 0
+    events = read_events(dab.run_dir(out, "toyset", "1", 0) / "events.jsonl")
+    assert [e["type"] for e in events[:2]] == ["version", "config"]
+    assert events[0]["config"] == CONFIG
+    recorded = events[1]
+    assert recorded["files"] == [str(path) for path in run_config.profile_files("dab", CONFIG)]
+    assert recorded["sha256"] == hashlib.sha256(recorded["config"].encode()).hexdigest()
+    assert 'main = "deepseek-v4-pro"' in recorded["config"]
+    assert 'effort = "low"' in recorded["config"]
+
+
+def test_the_cli_takes_only_an_ablations_name(
+    monkeypatch: pytest.MonkeyPatch, dab_root: Path, tmp_path: Path
+) -> None:
+    args = [
+        *("dab", "--dab-root", str(dab_root), "--dataset", "toyset", "--query", "1"),
+        *("--out", str(tmp_path / "out"), "--config", str(run_config.LAYERS_DIR / "full.toml")),
+    ]
+    with pytest.raises(SystemExit):
+        evals_main(args)
+
+
 async def test_each_run_removes_its_sandbox_container_after_the_session(
     monkeypatch: pytest.MonkeyPatch, dab_root: Path, tmp_path: Path
 ) -> None:
@@ -1464,8 +1502,8 @@ async def test_databases_are_loaded_before_the_session_and_dropped_after(
     assert at_start == [[load], [load, drop, load]]
     assert loads(dab_root) == [load, drop, load, drop]
     events = read_events(dab.run_dir(out, "toyset", "1", 0) / "events.jsonl")
-    assert [e["type"] for e in events[:2]] == ["version", "dab_load"]
-    assert events[1]["seconds"] >= 0
+    assert [e["type"] for e in events[:3]] == ["version", "config", "dab_load"]
+    assert events[2]["seconds"] >= 0
 
 
 def test_databases_are_loaded_from_an_absolute_config_path(

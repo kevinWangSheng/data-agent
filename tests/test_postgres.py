@@ -13,11 +13,11 @@ from typing import Any
 
 import pytest
 from claude_agent_sdk import AssistantMessage, ResultMessage, TextBlock
+from run_configs import layer_path, load_config
 
 from data_agent import agent
 from data_agent.agent import DBT_SKILLS, QUERY_SKILLS, SKILLS_DIR, ConfigError, Task
 from data_agent.gateway import PostgresGateway, QueryBlocked, QueryFailed
-from data_agent.run_config import load_config
 from data_agent.tool_annotations import CHAT_ENV
 from data_agent.tool_spend import LEDGER_ENV
 from data_agent.tracing import LANGFUSE_ENV
@@ -51,7 +51,9 @@ def cli(*args: str, env: dict[str, str] | None = None) -> subprocess.CompletedPr
 
 
 def test_mcp_server_rejects_an_unset_postgres_variable() -> None:
-    proc = cli("mcp-server", "--config", "full", "--postgres-env", "DA_TEST_NO_SUCH_VAR")
+    proc = cli(
+        "mcp-server", "--config", layer_path("full"), "--postgres-env", "DA_TEST_NO_SUCH_VAR"
+    )
     assert proc.returncode == 2
     assert "DA_TEST_NO_SUCH_VAR" in proc.stderr
     assert "Traceback" not in proc.stderr
@@ -60,7 +62,7 @@ def test_mcp_server_rejects_an_unset_postgres_variable() -> None:
 def test_mcp_server_takes_one_database(tmp_path: Path) -> None:
     proc = cli(
         "mcp-server",
-        *("--config", "full", "--duckdb", str(tmp_path / "x.duckdb")),
+        *("--config", layer_path("full"), "--duckdb", str(tmp_path / "x.duckdb")),
         *("--postgres-env", "DA_TEST_URL"),
         env={"DA_TEST_URL": UNREACHABLE},
     )
@@ -72,7 +74,7 @@ def test_run_rejects_an_unset_postgres_variable(tmp_path: Path) -> None:
     proc = cli(
         "run",
         *("--task", "q", "--type", "query", "--workspace", str(tmp_path)),
-        *("--postgres-env", "DA_TEST_NO_SUCH_VAR", "--config", "full"),
+        *("--postgres-env", "DA_TEST_NO_SUCH_VAR", "--config", layer_path("full")),
         *("--events-dir", str(tmp_path / "events")),
     )
     assert proc.returncode == 2

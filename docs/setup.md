@@ -97,7 +97,7 @@ DAB 算分（工单 35）：`uv run --with-requirements evals/dab-requirements.t
 - **报错**：未知的节或键、类型不对、明文密钥、缺变量，都在开始运行前退出 2，stderr 写 `<文件>: <键>: <原因>`，不带值。
 - **看生效配置**：`uv run data-agent config show [--config FILE]... [--workspace DIR]`，每行一个键：`<键> = <TOML 值>  # <来源>`，来源是 `default`、文件路径、`env:<变量>`、`cli` 或 `policy`；密钥显示 `${VAR}` 原文。
 - **`version` 事件的 `config`**：最后合并的那个文件名去掉 `.toml`（`product.toml` 记 `product`，`~/.data-agent/config.toml` 记 `config`），没有文件时记 `default`。
-- **旧消融名（过渡期）**：`data-agent run --config` 和 `mcp-server --config` 在工单 146 改完评测入口之前，同时接受旧的消融配置名（`full`、`baseline`、`no-skill`、`no-verifiers`、`no-context`、`full-old-skill`）。规则：值正好是其中一个名字时就是名字，而且只能单独给一个 `--config`（这时不读任何配置文件，评测入口的运行不变）；其他一律当路径。真有一个叫 `full` 的文件，写成 `./full`。
+- **消融名只在评测入口认**（工单 146 结束过渡期）：`data-agent run --config` 和 `mcp-server --config` 只接配置文件路径；给 `full`、`baseline` 等消融名（且当前目录没有这个名字的文件）时退出 2，提示评测传的是哪两个文件（下面"评测配置文件"一节）。真有一个叫 `full` 的文件照旧能用。
 - **三个旧参数去掉了，不做兼容**：
   - `run --data-sources`、`web --data-sources` → `[sources.<名字>]`。`run` 不给 `--duckdb`/`--postgres-env` 时用配置里的数据源（一个就当它跑，几个就都交给 agent）；给了就用给的。
   - `run --mcp-servers`、`web --mcp-servers` → `[mcp]`：`file = "<mcpServers JSON 的路径>"`，或者内联 `[mcp.servers.<名字>]`（字段同 JSON 里的一个 server），两种只能选一种。
@@ -132,6 +132,21 @@ bot_token_env = "DATA_AGENT_SLACK_BOT_TOKEN"
 app_token_env = "DATA_AGENT_SLACK_APP_TOKEN"
 allowed_users = ["U012ABCDEF"]
 ```
+
+### 评测配置文件（工单 146）
+
+评测也是配置文件（spec "评测配置文件"，decisions.md Q4、Q5、Q8），格式同使用者的 `config.toml`，放在 `evals/profiles/`：
+
+- **基础配置**，每个榜单一份：`data-eng-bench.toml`（dbt，DuckDB；`evals jaffle` 的 build 题也用它）、`livesqlbench.toml`（查数，Postgres；`evals jaffle` 的 query 题也用它）、`dab.toml`（DAB）。写死模型与价格（`[models]`、`[roles]`）、上限（`[limits]`）、`[skills]`（`preload` = 迁移前注入的全部 Skill，`tool = false` 关掉 Skill 工具，`dirs = []`）、`[mcp]`/`[plugins]` 为空、`[policy] network = false`。没有 `${VAR}`：主机上不带模型变量也能读（下面的请求哈希）。
+- **层文件**，每个消融一份：`layers/{full,baseline,no-skill,no-verifiers,no-context,full-old-skill}.toml`，只有 `[layers]`；`full-old-skill` 另有 `[skills] tool = false`、`dirs = ["../../../skills-frozen/fa6028eef62b"]`：Skill 工具关时 `[skills].dirs` 里唯一的目录代替内置 `skills/`（`run_config.from_effective`；工单 147 可以改这个键名）。路径相对这个文件，checkout 和 wheel 里都落到 `skills-frozen/`（wheel 把 `evals/profiles` 打进 `data_agent/evals/profiles`，pyproject `force-include`）。
+- **`[skills].preload` 里的方言 Skill**（`duckdb-sql`、`postgres-sql`）代表"本次运行每个库的方言 Skill"，按运行的库换（jaffle 的 dbt 题换成 `postgres-sql`），和迁移前的 `skill_names` 一样。不写 `preload` 时照旧按任务类型注入。
+- **评测入口**：`ablate`、`board`、Harbor agent（`--ak run_config=<消融名>`）、`jaffle`、`dab` 的 `--config` 仍收 6 个消融名；它们给 `data-agent run` 传两次 `--config`（基础配置，再层文件，后者覆盖前者）和 `--no-dictionary-cache`。`version` 事件的 `config` 是层文件名（消融名），所以结果目录、报告、`evals compare` 照旧。DAB 进程内运行，同样读这两个文件。`lsb-single-shot` 只读 `livesqlbench.toml` 的 `[models]`/`[roles]`（模型、端点、价格），不套层文件，`version` 照旧记 `single-shot`。
+- **Harbor 任务容器里**：wheel 里带着这些文件；`install` 在 `/installed-agent/profiles` 建一个指向 venv `site-packages/data_agent/evals/profiles` 的链接，命令写 `--config /installed-agent/profiles/<榜单>.toml --config /installed-agent/profiles/layers/<消融>.toml`。
+- **`evals/configs/*.yaml`** 只剩 Harbor 的 job 字段：并发、retry、环境、`model_name`（Harbor 的 `-m`），和 agent 的 `benchmark`（跑哪个榜单的题、用哪份基础配置）、`agent_timeout_sec`（trial 时限）；消融是 `run_config`（默认 `full`）。
+
+**`config` 事件**：每次运行的事件文件第二条（`version` 之后）是 `config`：`config` 是生效配置全文（`${VAR}` 照原文，从不写展开后的值）、`sha256` 是它的哈希、`files` 是参与合并的文件（按合并顺序）、`file_hashes` 是本次运行的 Skill 目录（加载的那个和 `[skills].dirs`）、`[instructions].files`、`[plugins].dirs` 下每个文件的 sha256（照 harbor `lock.json`，跳过 `__pycache__`、`*.pyc` 等缓存）。不记每个键的来源（那只在 `config show` 里）。代码里直接构造 `RunConfig` 的运行记代码默认配置。全文照事件文件的规矩先遮掉（密钥、模型端点的主机：`DATA_AGENT_BASE_URL` 是 DeepSeek 时，写着同一主机的 `base_url` 记成 `https://[REDACTED]/...`），`sha256` 是遮掉之后那段文字的哈希，所以和 `EffectiveConfig.sha256` 不一定相等。DAB 的生效配置叠了运行的环境（`DATA_AGENT_MODEL`、`DATA_AGENT_BASE_URL`）和 `--effort`；`lsb-single-shot` 的 trial 也写一条 `config`（`livesqlbench.toml` 叠上 trial 的模型和端点，`file_hashes` 为空）。
+
+**请求哈希**：`evals ablate` 把 `configs_sha256(<榜单>)`（6 个消融各自"基础配置 + 层文件"在主机上读出的 sha256 合起来的哈希）写进 `OUT/request.json` 的 `config_sha256`；同一 `--out` 哈希不同就拒绝续跑（换一个 `--out`）。`evals board` 记它那一个消融的哈希。工单 146 之前写的 `request.json` 没有哈希：照 agent kwargs 的先例照旧能续跑（迁移第一步的快照守门证明运行参数不变），从那次起记上哈希。这个哈希不等于 trial 里 `config` 事件的 `sha256`：trial 的生效配置还叠了它自己的环境（`DATA_AGENT_BASE_URL`）和命令行参数。
 
 ### 上限、沙箱、数据源、策略、服务器与追踪（工单 144）
 
@@ -168,7 +183,7 @@ allowed_users = ["U012ABCDEF"]
 - **截止余量**：运行在截止时间前停下，余量是它所有数据源 `query_timeout_seconds` 里最长的（不写时 150 秒），保证截止前刚发出的查询也能跑完。
 - **`max_rows` 和网关自己的上限**：网关的 10,000 行仍是框架读目录、`classify_text` 分页的大小；`max_rows` 只限 agent 调 `query_database` 拿到的行数。
 - **哪个数据源的值**：运行按名字找 `[sources.<名字>]`；`--duckdb`/`--postgres-env` 给的库按位置（文件路径或变量名）找配置里同一个数据源，MCP server 也这样找，所以两边的上限一致。按名字找到的运行，交给 MCP server 的配置文件只留这一个数据源，两个数据源指向同一个库时也不会拿错。直接起 `mcp-server` 时，它的 `--network`、`--dbt-target` 同样按 `[policy]` 检查。
-- **值字典缓存**：产品运行把值字典存在 `$XDG_CACHE_HOME/data-agent/dictionaries/`（没设时 `~/.cache/data-agent/dictionaries/`），按数据源存：文件名是数据源名、它在配置里的库（DuckDB 是 `path` 解析后的原文件，Postgres 是连接串的哈希，不存连接串）、schema 过滤和全部表与列的哈希，所以网页 dbt 运行每次复制的库文件也复用同一份，而两份配置里同名、同结构但指向不同文件的数据源（比如两个项目都叫 `shop`）各存一份；`--duckdb` 带 `--data-source-name <名字>` 时按那个数据源在配置里的文件存（不管 `--duckdb` 给的是哪个文件），目录相同就共用；`--duckdb` 不带 `--data-source-name` 的运行没有数据源名，按文件存。目录变了就重建；只有每张表都读到的才存（某张表的语句失败或超时，下次重建）。值字典的语句超时是 10 秒，数据源的 `query_timeout_seconds` 更短时用它。目录没变而数据变了时会复用旧的值字典（已知限制）。**评测**照旧每次重建：评测入口传旧消融名（`--config full` 等，见上一节），这种运行不用缓存；`run --no-dictionary-cache` 也不用。`dictionary` 事件里 `cached` 写这次是否复用（评测运行没有这个字段）。
+- **值字典缓存**：产品运行把值字典存在 `$XDG_CACHE_HOME/data-agent/dictionaries/`（没设时 `~/.cache/data-agent/dictionaries/`），按数据源存：文件名是数据源名、它在配置里的库（DuckDB 是 `path` 解析后的原文件，Postgres 是连接串的哈希，不存连接串）、schema 过滤和全部表与列的哈希，所以网页 dbt 运行每次复制的库文件也复用同一份，而两份配置里同名、同结构但指向不同文件的数据源（比如两个项目都叫 `shop`）各存一份；`--duckdb` 带 `--data-source-name <名字>` 时按那个数据源在配置里的文件存（不管 `--duckdb` 给的是哪个文件），目录相同就共用；`--duckdb` 不带 `--data-source-name` 的运行没有数据源名，按文件存。目录变了就重建；只有每张表都读到的才存（某张表的语句失败或超时，下次重建）。值字典的语句超时是 10 秒，数据源的 `query_timeout_seconds` 更短时用它。目录没变而数据变了时会复用旧的值字典（已知限制）。**评测**照旧每次重建：每个评测入口都给 `data-agent run` 传 `--no-dictionary-cache`（工单 146，见"评测配置文件"），这种运行不用缓存。`dictionary` 事件里 `cached` 写这次是否复用（评测运行没有这个字段）。
 
 本地网页的后端（工单 77、78）：`uv run data-agent web [--runs-dir runs/web] [--port 8765] [--config FILE]... [--no-network]`，只听本机回环；运行目录、端口、地址从 `[server]` 来，数据源、外部 MCP、IM 从配置文件来（上两节）。表单不选消融配置，显示服务器配置的摘要（名字、层开关、主模型、effort、上限、联网），`/api/options` 的 `config` 字段就是这份摘要。
 

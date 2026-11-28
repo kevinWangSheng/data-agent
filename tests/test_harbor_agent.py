@@ -10,6 +10,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -32,6 +33,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # evals/ is a directory of the repo, not an installed package.
 sys.path.insert(0, str(REPO_ROOT))
 
+from data_agent import run_config  # noqa: E402
 from evals import harbor_agent  # noqa: E402
 from evals.harbor_agent import DataAgent  # noqa: E402
 
@@ -187,10 +189,34 @@ def test_runs_the_dbt_task_on_the_images_project_and_database(local: Local) -> N
     assert value("--type") == "dbt"
     assert value("--workspace") == "/app"
     assert value("--duckdb") == "/app/database/retail.duckdb"
-    assert value("--config") == "no-skill"
+    # The base config, then the layer file, as the container has them (ticket 146).
+    configs = [args[i + 1] for i, arg in enumerate(args) if arg == "--config"]
+    assert configs == [
+        f"{agent.AGENT_DIR}/profiles/data-eng-bench.toml",
+        f"{agent.AGENT_DIR}/profiles/layers/no-skill.toml",
+    ]
+    assert "--no-dictionary-cache" in args
     assert value("--task") == "Fix `rpt_x`; don't touch $HOME"
     assert Path(value("--events-dir")).is_relative_to(agent.logs_dir)
     assert "the answer" in (agent.logs_dir / "data-agent.txt").read_text()
+
+
+@pytest.mark.parametrize("benchmark", ["data-eng-bench", "livesqlbench"])
+@pytest.mark.parametrize("layer", run_config.LAYER_NAMES)
+def test_each_trial_passes_its_benchmarks_config_then_the_layer_file(
+    tmp_path: Path, benchmark: str, layer: str
+) -> None:
+    """Ticket 146: both commands give `data-agent run` the benchmark's base config and the
+    ablation's layer file at the container's link to the wheel's evaluation configs, each the
+    checkout's file under evals/profiles/, and turn the value dictionary's cache off."""
+    agent = make_agent(DataAgent, tmp_path, run_config=layer, benchmark=benchmark)
+    words = shlex.split(agent._run_command("t"))  # pyright: ignore[reportPrivateUsage]
+    configs = [words[i + 1] for i, word in enumerate(words) if word == "--config"]
+    link = f"{DataAgent.AGENT_DIR}/profiles"
+    assert configs == [f"{link}/{benchmark}.toml", f"{link}/layers/{layer}.toml"]
+    in_checkout = [run_config.PROFILES_DIR / c.removeprefix(f"{link}/") for c in configs]
+    assert in_checkout == list(run_config.profile_files(benchmark, layer))
+    assert "--no-dictionary-cache" in words
 
 
 def test_model_settings_reach_the_agent_and_the_model_comes_from_harbor(local: Local) -> None:
@@ -504,6 +530,17 @@ def test_job_config_retries_only_transient_model_errors() -> None:
     assert config.environment.env == {"DB_TYPE": "duckdb"}
 
 
+@pytest.mark.parametrize(
+    "name", ["data-eng-bench-duckdb.data-agent.yaml", "livesqlbench.data-agent.yaml"]
+)
+def test_job_configs_hold_no_agent_behaviour(name: str) -> None:
+    """Ticket 146 (spec Q4): what the agent does is evals/profiles/'s; a job config keeps
+    Harbor's fields, the benchmark whose tasks it runs and the trial's time limit."""
+    data = yaml.safe_load((REPO_ROOT / "evals" / "configs" / name).read_text())
+    for agent in data["agents"]:
+        assert set(agent.get("kwargs") or {}) <= {"benchmark", "agent_timeout_sec"}, agent
+
+
 def test_job_config_sets_no_override_the_leaderboard_rejects() -> None:
     """data-eng-bench leaderboard/src/leaderboard/ci/static_analysis.py fails a submission whose
     job config sets any of these."""
@@ -715,9 +752,24 @@ def test_install_is_offline_and_logs_each_step_with_its_time(
     assert log.startswith("host: wheels for CPython 3.12, glibc 2.36, aarch64 ready in ")
     assert "uv: pip install" in log  # the install's own output
     steps = re.findall(r"^\$ (\S+)", log, re.MULTILINE)
-    assert [Path(step).name for step in steps] == ["tar", "python3", "uv", "uv", "data-agent"]
+    assert [Path(step).name for step in steps] == [
+        "tar",
+        "python3",
+        "uv",
+        "uv",
+        "data-agent",
+        "ln",
+    ]
     assert len(re.findall(r"^  \d+\.\d+ s$", log, re.MULTILINE)) == len(steps)
     assert re.search(r"^installed in \d+ s$", log, re.MULTILINE)
+    # The run command's `--config` paths (ticket 146): a link to the wheel's configs in the
+    # venv's site-packages, the checkout's layout under the package (test_packaging.py).
+    link = Path(str(agent.profiles))
+    assert link.is_symlink()
+    target = Path(os.readlink(link))
+    assert target.parts[-3:] == ("data_agent", "evals", "profiles")
+    assert target.parent.parent.parent.is_relative_to(agent_venv := Path(str(agent.venv)))
+    assert target.parent.parent.parent.name == "site-packages", agent_venv
 
 
 def test_a_failed_install_fails_setup_and_leaves_its_output_in_the_log(

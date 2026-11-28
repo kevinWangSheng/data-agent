@@ -52,7 +52,7 @@ from pathlib import Path
 from typing import Any
 
 from data_agent.agent import git_commit
-from data_agent.run_config import REPO_ROOT
+from data_agent.run_config import REPO_ROOT, profile_config
 from evals import ablate, readiness
 from evals import report as report_module
 from evals.ablate import Stop
@@ -65,6 +65,8 @@ from evals.report import TRIALS_PER_TASK, is_infra_error, score, summary
 DATASET = "snowflake-labs/data-eng-bench"
 DATASET_REF = "sha256:de31878dba7e5a9aad85dc8276820b0a20ab593aed46ff93dfbbbdb6007ec995"
 DATASET_VERSION = f"{DATASET}@{DATASET_REF}"
+# The evaluation config board runs on (evals/profiles/data-eng-bench.toml), under its layer.
+BENCHMARK = "data-eng-bench"
 # The registry's tasks, each with its digest and difficulty (read from the registry 2026-11-09).
 REGISTRY = REPO_ROOT / "evals" / "registry.json"
 MANIFEST = report_module.REPO_MANIFEST
@@ -228,14 +230,17 @@ def check_mixing(config: str, jobs: list[Path]) -> None:
 
 
 def check_request(out: Path, args: argparse.Namespace) -> None:
-    """OUT holds one request, whatever tasks each batch asks for: the dataset, config, model
-    and trials per task."""
+    """OUT holds one request, whatever tasks each batch asks for: the dataset, config, model,
+    trials per task and the config files' hash (the base config and the layer file,
+    `run_config.profile_config`; spec Q6). An OUT whose request was written before the hash
+    (ticket 146) stays reusable, as `ablate.check_request`'s does."""
     path = out / "request.json"
     now: dict[str, Any] = {
         "dataset": DATASET_VERSION,
         "config": args.config,
         "model": args.model or ablate.DEFAULT_MODEL,
         "trials": args.trials,
+        "config_sha256": profile_config(BENCHMARK, args.config).sha256,
     }
     if not path.is_file():
         path.write_text(json.dumps(now) + "\n")
@@ -244,6 +249,13 @@ def check_request(out: Path, args: argparse.Namespace) -> None:
         before = json.loads(path.read_text())
     except ValueError as exc:
         raise Stop(f"cannot read {path}: {exc}; use another --out") from exc
+    if (
+        isinstance(before, dict)
+        and "config_sha256" not in before
+        and {**before, "config_sha256": now["config_sha256"]} == now
+    ):
+        path.write_text(json.dumps(now) + "\n")
+        return
     if before != now:
         raise Stop(f"{out} was run for {before}, this call asks for {now}; use another --out")
 

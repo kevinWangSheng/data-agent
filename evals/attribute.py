@@ -40,7 +40,7 @@ from sqlglot.errors import SqlglotError
 
 from data_agent.agent import SKILLS_DIR, ConfigError, ModelSettings, result_fields, skill_version
 from data_agent.events import REDACTED, known_secrets
-from data_agent.run_config import CONFIG_NAMES, load_config
+from data_agent.run_config import BENCHMARKS, LAYER_NAMES, load_config, profile_config
 from evals.harbor import Trial, event_files, load_trials
 from evals.metrics import is_success
 from evals.report import is_infra_error
@@ -145,7 +145,14 @@ def load_skills(skills_dir: Path = SKILLS_DIR) -> dict[str, str]:
 def skill_sets() -> dict[str, dict[str, str]]:
     """{Skill version: Skills} for the current Skills and every run config's Skill directory,
     plus no Skills for runs that had none."""
-    dirs = {SKILLS_DIR, *(load_config(name).skills_dir for name in CONFIG_NAMES)}
+    dirs = {
+        SKILLS_DIR,
+        *(
+            load_config(profile_config(benchmark, name)).skills_dir
+            for benchmark in BENCHMARKS
+            for name in LAYER_NAMES
+        ),
+    }
     return {NO_SKILL_VERSION: {}, **{skill_version(d): load_skills(d) for d in sorted(dirs)}}
 
 
