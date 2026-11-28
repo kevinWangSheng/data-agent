@@ -2980,19 +2980,20 @@ def check_docs(task: Task, contexts: Sequence[SourceContext]) -> None:
             check_mounted(task, context.docs, where, "the docs directory")
 
 
-def check_skill_mounts(task: Task, config: RunConfig, plugins: RunPlugins | None) -> None:
-    """`check_docs` for the Skill directories the docker sandbox mounts read-only at the paths
-    the Skills name them by (`RunPlugins.mounts`, ticket 147): the built-in Skills, each
-    `[plugins].dirs` directory and each Skill of a `[skills].dirs` directory."""
-    keys = [
-        (key, Path(item).resolve())
-        for key in ("skills.dirs", "plugins.dirs")
-        for item in setting_list(config, key)
-    ]
-    for source, _ in plugins.mounts if plugins is not None else ():
-        directory = Path(source)
-        key = next((k for k, root in keys if directory.is_relative_to(root)), "the built-in Skills")
-        check_mounted(task, directory, f"{key} {directory}", "the Skill directory")
+def check_skill_mounts(task: Task, config: RunConfig) -> None:
+    """`check_docs` for the Skill directories the docker sandbox mounts read-only: the run's
+    Skill directory at /skills (the built-in one, or with the Skill tool off the `[skills].dirs`
+    directory that replaces it), and with the Skill tool on each `[plugins].dirs` directory and
+    each Skill of a `[skills].dirs` directory, at the paths the Skills name them by (ticket 147).
+    Before the run starts, from the config alone: `run_plugins` mounts no other directory."""
+    check_mounted(task, config.skills_dir, f"the Skills {config.skills_dir}", "the Skill directory")
+    if not skill_tool(config):
+        return
+    for item in setting_list(config, "plugins.dirs"):
+        check_mounted(task, Path(item), f"plugins.dirs {item}", "the plugin directory")
+    for item in setting_list(config, "skills.dirs"):
+        for skill in sorted(path.parent for path in Path(item).glob("*/SKILL.md")):
+            check_mounted(task, skill, f"skills.dirs {skill}", "the Skill directory")
 
 
 def check_mounted(task: Task, directory: Path, where: str, what: str) -> None:
@@ -3090,6 +3091,7 @@ async def run(
         check_databases_outside(task)
         check_no_credentials(task)
         check_docs(task, contexts)
+        check_skill_mounts(task, config)
     database_env: dict[str, str] = {}
     for variable in task.postgres_envs:
         # The URL variable goes into the SDK env on top of `sdk_env()`: a name a local sandbox
@@ -3169,8 +3171,6 @@ async def run(
         exporting as export,
     ):
         plugins = run_plugins(config, plugin_root)
-        if sandbox == "docker" and plugins is not None and plugins.skill_tool:
-            check_skill_mounts(task, config, plugins)
         log.emit(
             "version",
             git_commit=commit,

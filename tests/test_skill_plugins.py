@@ -4,16 +4,20 @@ tests/acceptance/test_config_skills.py: the Skill tool's event, where a run pack
 show` and the `version` event listing those servers, the web form's and IM's runs getting the
 Skill tool, the `config` event hashing plugin files, and the `[skills]`/`[plugins]` checks."""
 
+import argparse
 import importlib
 import json
+import shutil
 import sys
 from pathlib import Path
 from typing import Any
 
+import duckdb
 import pytest
 from claude_agent_sdk import AssistantMessage, ToolUseBlock
 
 from data_agent import agent, cli
+from data_agent.agent import Task
 from data_agent.config import ConfigFileError, load_effective_config
 from data_agent.external_mcp import (
     CLAUDE_CODE_SOURCE,
@@ -434,8 +438,6 @@ def test_a_table_allowing_no_tool_leaves_the_claude_code_server_out(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Not read as a server of the config's own (which would need a command)."""
-    import argparse
-
     write_claude_json(tmp_path / "home", {"notes": {"type": "http", "url": "https://n.example"}})
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
@@ -458,8 +460,6 @@ def test_disabling_the_workflow_with_its_plugin_name_drops_its_preload(tmp_path:
 
 
 def test_two_plugins_of_one_name_are_refused(tmp_path: Path) -> None:
-    import shutil
-
     twin = tmp_path / "twin"
     shutil.copytree(PLUGIN, twin)
     dirs = json.dumps([str(PLUGIN), str(twin)])
@@ -475,8 +475,6 @@ def test_a_file_server_named_like_a_claude_code_server_is_refused(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """Merging the two would connect Claude Code's `notes` yet allow the file's tools too."""
-    import argparse
-
     claude_json = write_claude_json(
         tmp_path / "home", {"notes": {"type": "http", "url": "https://n.example"}}
     )
@@ -508,28 +506,25 @@ def test_a_file_server_named_like_a_claude_code_server_is_refused(
     assert str(claude_json) in err
 
 
+@pytest.mark.parametrize("tool", ["true", "false"])
 @pytest.mark.parametrize("name", [".env", "id_rsa", "shop.duckdb"])
 async def test_a_docker_run_refuses_a_skill_directory_holding_credentials_or_a_database(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str, tool: str
 ) -> None:
-    """Codex on the return: the docker sandbox mounts each Skill directory read-only at its path,
-    so a credential or DuckDB file in one would reach sandbox_exec (ADR-0010), as in the docs
-    directories (`check_docs`)."""
-    import shutil
-
-    import duckdb
-
-    from data_agent.agent import Task
-
+    """Codex on the return: the docker sandbox mounts each Skill directory read-only (at its path
+    with the Skill tool on; with it off the `[skills].dirs` directory replaces the built-in one at
+    /skills), so a credential or DuckDB file in one would reach sandbox_exec (ADR-0010), as in the
+    docs directories (`check_docs`). Refused before the run writes its events."""
     monkeypatch.setattr(agent, "query", lambda **_: pytest.fail("the session started"))
     skills = tmp_path / "my-skills"
     shutil.copytree(USER_SKILLS, skills)
     (skills / "acme-sql" / name).write_text("x")
-    config = config_of(tmp_path, f"[skills]\ndirs = [{json.dumps(str(skills))}]\n")
+    config = config_of(tmp_path, f"[skills]\ntool = {tool}\ndirs = [{json.dumps(str(skills))}]\n")
     db = tmp_path / "x.duckdb"
     duckdb.connect(str(db)).close()
     (tmp_path / "ws").mkdir()
     task = Task(text="q", type="query", workspace=tmp_path / "ws", duckdb=db)
     env = {"DATA_AGENT_API_KEY": "sk-test", "DATA_AGENT_BASE_URL": "https://llm.example/x"}
-    with pytest.raises(agent.ConfigError, match=r"skills\.dirs.*acme-sql"):
+    with pytest.raises(agent.ConfigError, match="acme-sql"):
         await agent.run(task, config, tmp_path / "events", env, sandbox="docker")
+    assert not (tmp_path / "events").exists()
