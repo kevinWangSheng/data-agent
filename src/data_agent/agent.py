@@ -581,8 +581,11 @@ def priced_usd(price: Price, uncached: int, cached: int, output: int) -> float:
 def backstop_usd(budget: float, price: Price) -> float | None:
     """The cap handed to the SDK for a run capped by `Spend` at `price`: a backstop, scaled by the
     largest ratio of the SDK's rate to ours, so the SDK's figure cannot reach it while ours is
-    under `budget`. No factor bounds the SDK's charge for tokens free at `price`: with any rate 0
-    there is no backstop (None), and `Spend` is the only cap."""
+    under `budget`. The SDK's rate is taken as the larger of its fallback and ours: a model the
+    bundled CLI has its own price for (a Claude model, priced above the fallback) is charged at
+    that price, which a `[models.*]` table priced at it matches. No factor bounds the SDK's charge
+    for tokens free at `price`: with any rate 0 there is no backstop (None), and `Spend` is the
+    only cap."""
     sdk = SDK_UNKNOWN_MODEL_PRICE
     rates = list(
         zip(
@@ -593,7 +596,7 @@ def backstop_usd(budget: float, price: Price) -> float | None:
     )
     if any(rate <= 0 for _, rate in rates):
         return None
-    return budget * max(sdk_rate / rate for sdk_rate, rate in rates)
+    return budget * max(max(sdk_rate, rate) / rate for sdk_rate, rate in rates)
 
 
 class Tokens(NamedTuple):
