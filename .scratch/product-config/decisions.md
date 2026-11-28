@@ -208,3 +208,4 @@
 3. **覆盖记进 `config` 事件**（157 交回第 2 条）：161 加 Blocked by 146；157 在退回时补一条读真实 `config` 事件的验收测试（标 `TICKET_161`，事件格式照 141 的 `test_config_event.py`），现有"断言每回合 `--config` 文件内容"的替代断言保留。
 4. **157 提的契约细节照提议定**（定的细节第 17 条）：路由 `/auth/slack/login`、`/auth/slack/callback`、`/auth/token`、`GET /api/me`、`/api/settings`（含 `/history`、`/use-file`）；OIDC `state` 不对 400、没登记的工作区 403；Cookie `data_agent_session`，`HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=604800`；覆盖语法 `model= / effort= / source= / mcp=a,b` 放消息开头、空格分隔、`=default` 撤销、只有覆盖没有正文的消息只确认不起回合；看不到的运行 403；新键 `chat.sources`、`chat.mcp`、`chat.require_mention`、`instructions.text`、`[server].db_path`、`[server].org_admins`、`[server].public_url`、`[policy].max_budget_usd`、`[policy].behavior_admins_only`、`[im.slack].team_id`。
 5. **157 的反向检查缺口**：160–162 组没有参考实现可做反向检查，接受；合并前的上下文干净复核专门查这三组有没有恒真或误报的守门。
+6. **docs 和工作区互相包含时拒绝开跑**（148 交回）：照"调研后定"第 3 条（docs 留在工作区外、只读）；Docker 工作区挂载可写，docs 包在工作区里就保证不了只读。报错写明把 docs 移到工作区外。
