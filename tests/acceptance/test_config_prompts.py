@@ -55,13 +55,6 @@ from product_config_support import (
 )
 from seam_support import build_shop_duckdb
 
-TICKET_148 = pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="ticket 148: the prompts and business context do not come from the config yet",
-)
-pytestmark = TICKET_148
-
 # `agent.ANSWER_RULE` at main e494e49 (agent.py:212-218): the evaluations' answer rule, which
 # the product's prompt drops. Copied, so this test still knows it once ticket 148 moves it.
 EVAL_ANSWER_RULE = (

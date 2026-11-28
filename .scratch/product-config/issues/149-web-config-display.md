@@ -1,6 +1,6 @@
 # 149 — 网页：运行详情显示生效配置（哈希、配置文件名、可展开的完整配置）
 
-Status: ready-for-agent
+Status: in-progress
 Blocked by: 146
 Spec: ../spec.md（"生效配置的记录（Q6）"最后一条）
 Claimed by: —
@@ -55,13 +55,61 @@ Branch: —
 
 ## Ledger
 
-- Attempts: 0
-- Review rounds: 0
+- Attempts: 1
+- Review rounds: 1
 - Model spend: $0
-- Outcome: —
+- Outcome: implemented; `make check` passed on `158ae8b`; web typecheck and vitest passed on `180e606`; review fixed in one round
 - Human review minutes: —
 
 ## Comments
 
 - 2026-11-27（主会话建票）：前端工单，照前端工单的审查（不跑 `da-review`、不等 Codex GitHub app）。141 没给本工单写验收测试标记，验收靠本工单自己的单元测试和截图。
 - 2026-11-27（主会话）：按 `decisions.md` Q8 补了 `config` 事件的位置和 `version.config` 的含义。
+- 2026-11-28 (ticket agent, branch `worktree-149-web-config-display`, commits `158ae8b` and `180e606`)
+  - **Fields** follow ticket 146's `config_event` (`src/data_agent/agent.py`): `config` (the TOML text), `sha256`, `files` and `file_hashes`.
+    - The model adds `RunView.effectiveConfig: { text, sha256, files } | null`. null means there is no `config` event.
+    - Each field is null when it is missing or has the wrong type. `files` counts only if every entry is a string; otherwise it is null and shows "not recorded", never "code defaults".
+    - The existing `config` row (`version.config`) is unchanged.
+  - **Display** is in `web/src/run-page/EffectiveConfig.tsx`, inside the Side "Config" block:
+    - `config hash`: first 12 characters, full value in the tooltip, plus a Copy button (reuses `CopyButton`).
+    - `config files`: file names in merge order, joined with →, full path in the tooltip. An empty list shows "none (code defaults)".
+    - `effective config (TOML)`: closed by default, opens to the TOML text.
+  - **Decisions the main session can overrule:**
+    - The UI is all English, so "未记录" is shown as the existing "not recorded".
+    - Files show as names only.
+    - `file_hashes` is not shown; the ticket did not ask for it.
+  - **Checks:**
+    - `make check` on `158ae8b`: ruff "All checks passed!", basedpyright "0 errors, 0 warnings, 0 notes", pytest "3749 passed, 3 skipped, 81 deselected, 54 xfailed", vitest "Test Files 32 passed (32) / Tests 463 passed (463)".
+    - After the review fixes (`180e606`): only web changed, so per "按改动面挑最小检查集" I re-ran `pnpm typecheck` (passed) and `pnpm test` (32 files, 463 tests passed).
+    - The 9 new tests all pass:
+      - `model.test.ts > the effective config (ticket 149)`: 4 tests.
+      - `config-record.test.ts`: 5 tests, including opening the full config with a click under jsdom and an old run showing "not recorded".
+    - 141's acceptance tests and `web/src/*/acceptance/` were not changed and still pass.
+  - **Real run:**
+    - Ran `uv run data-agent web --runs-dir /tmp/149-runs --port 8791` (`pnpm build:local` built from `180e606`) and opened it in Playwright.
+    - The run with the event is the `tests/fixtures/web/real/query-shop` fixture with a hand-written `config` event inserted as the second event (only `${VAR}` references, generic paths), not a real ticket-146 run.
+    - The Config block read `config hash 214ff9542892 Copy`, `config files config.toml → data-agent.toml`; opened, it shows the full TOML.
+    - The unmodified `query-shop` run shows `config hash not recorded` and `config files not recorded`; the other rows are unchanged.
+    - Screenshots are in `/Users/shenghuikevin/dev/AI/data-agent/.claude/worktrees/149-web-config-display/runs/149-evidence/`:
+      - `1-page-collapsed.png` and `3-page-expanded.png`: the whole page, closed and open.
+      - `2-config-collapsed.png` and `4-config-expanded.png`: the Config block, closed and open.
+      - `5-old-run-not-recorded.png`: the old run.
+  - **Review (front-end ticket, so no `da-review`):** `eng:code-review main`.
+    - Standards: no hard violations. Spec: nothing missing, no edits outside Authority.
+    - Fixed (`180e606`):
+      - Renamed the view field `config` to `effectiveConfig` (the Standards review flagged three different things called "config").
+      - A `files` list containing non-strings is now null, so it no longer shows "code defaults" (Spec nit).
+      - Added a comment saying the first `config` event wins.
+    - Not fixed, with reasons:
+      - The `'not recorded'` text is a constant in the new component and still literal in `Side.tsx`. Sharing it would mean refactoring existing rows in Side, which is outside this ticket.
+      - The list key `${i}-${path}` is harmless; not changed.
+      - The "none (code defaults)" label matches the backend docstring ("A run config built in code records the code defaults"); kept.
+      - The label "config hash" is the hash of the masked text, which the type comment states; that is enough.
+  - **Notes for later:**
+    - Online replay: `evals/export.py` scrubs every exported file with `evals scrub`'s rules (`--home`, `--user`, `--hostname`). The absolute paths in `config.files` and `file_hashes` get the same scrub. This ticket did not change the export.
+    - `git diff HEAD...main --stat -- web/src/run-view web/src/run-page` is empty: main has not touched these two directories, so the merge should not conflict there.
+- 2026-11-28（主会话）：前端工单，PR #159 由上下文干净的 Opus 子 agent 审（不走 Codex）：无 must-fix，字段映射、旧运行、多个 `config` 事件、在线回放、Authority 都对。**退回（第 1 轮）：在原分支 `worktree-149-web-config-display` 上接着修**：
+  1. **should-fix**：`web/src/run-page/EffectiveConfig.tsx:54` 的 "effective config (TOML)" 默认收起却看不出能点开（`index.css:697-703` 隐藏了原生箭头，这里没有 `<Caret />`）。照 `Detail.tsx:445` 加 `<Caret />` 和 `flex items-center gap-1`；配测试。
+  2. nit（顺手）：复制按钮的可访问名称只有 "Copy"（`CopyButton` 的 `label` 同时是 `aria-label`），改成 `label="Copy hash"`。
+  3. nit（顺手）：`model.test.ts` 加一条：有多个 `config` 事件时取第一个（`model.ts:382-386`）。
+  4. 截图换成真实运行：146 的冒烟运行事件文件在主会话 scratchpad（路径见派工提示），挑一个带 `config` 事件的（如 DAB 那个），复制到临时 runs 目录用 `data-agent web` 打开截图；截图里不出现密钥（事件里的密钥已打码）。
