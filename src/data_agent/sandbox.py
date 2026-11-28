@@ -40,6 +40,11 @@ SANDBOX_IMAGE = "data-agent-sandbox"
 # Where the container sees the workspace and the run's Skill directory (read-only).
 WORKDIR = "/workspace"
 SKILLS_MOUNT = "/skills"
+# Where a docker sandbox has the data sources' docs directories, each read-only under a name of
+# its own (ticket 148, `docs_mounts`).
+DOCS_MOUNT = "/docs"
+# What a mount's name under DOCS_MOUNT may hold; anything else in a source's name becomes `-`.
+UNSAFE_NAME = re.compile(r"[^A-Za-z0-9_.-]")
 # Limits on each container, after a data-eng-bench task's 2 cores (plan §5); memory is a cap.
 CPUS = "2"
 MEMORY = "4g"
@@ -242,6 +247,28 @@ def docker_on_path() -> bool:
     return shutil.which("docker") is not None
 
 
+def docs_mounts(docs: Mapping[str, Path]) -> dict[str, str]:
+    """Where a docker sandbox mounts each data source's docs directory (`docs`, by source name, in
+    order): `DOCS_MOUNT/<name>`, the name with what a path segment cannot hold as `-`, and `-2`,
+    `-3`, ... after a name an earlier source already took."""
+    taken: set[str] = set()
+    mounts: dict[str, str] = {}
+    for name in docs:
+        base = UNSAFE_NAME.sub("-", name).strip(".") or "source"
+        safe, number = base, 2
+        while safe in taken:
+            safe, number = f"{base}-{number}", number + 1
+        taken.add(safe)
+        mounts[name] = f"{DOCS_MOUNT}/{safe}"
+    return mounts
+
+
+def is_docs_target(target: str) -> bool:
+    """A mount point `docs_mounts` gives: one safe name under DOCS_MOUNT."""
+    head, _, name = target.rpartition("/")
+    return head == DOCS_MOUNT and bool(name.strip(".")) and not UNSAFE_NAME.search(name)
+
+
 def container_name(run_id: str) -> str:
     """A container name allows only [a-zA-Z0-9_.-]; anything else in the run id becomes `-`."""
     return NAME_PREFIX + re.sub(r"[^a-zA-Z0-9_.-]", "-", run_id)
@@ -263,6 +290,9 @@ class DockerSandbox:
     cpus: str = CPUS
     memory: str = MEMORY
     max_seconds: float = MAX_TIMEOUT_S
+    # The data sources' docs directories, each mounted read-only: (mount point, host directory)
+    # pairs, the mount points `docs_mounts`' (ticket 148).
+    docs: tuple[tuple[str, Path], ...] = ()
     container: str | None = field(default=None, init=False)
     lock: threading.Lock = field(default_factory=threading.Lock, init=False, repr=False)
 
@@ -286,6 +316,11 @@ class DockerSandbox:
             *("--cpus", self.cpus, "--memory", self.memory),
             *("--mount", f"type=bind,source={self.workspace.resolve()},target={WORKDIR}"),
             *("--mount", f"type=bind,source={self.skills_dir},target={SKILLS_MOUNT},readonly"),
+            *(
+                arg
+                for target, source in self.docs
+                for arg in ("--mount", f"type=bind,source={source},target={target},readonly")
+            ),
             *("-w", WORKDIR, self.image, "sleep", "infinity"),
         ]
         done = run_docker(argv)
