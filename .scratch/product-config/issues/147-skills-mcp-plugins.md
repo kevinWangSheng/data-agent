@@ -1,6 +1,6 @@
 # 147 — Skill、MCP、插件：插件打包、按需加载与 `preload`、使用者 Skill 目录、`[mcp]` 与 `claude_code_config`、`[plugins]`、Skill 工具事件、插件清单不计入 Skill 版本哈希
 
-Status: in-review
+Status: done
 Blocked by: 142、143、146
 Spec: ../spec.md（"Skill、MCP、插件（方向 1、3，Q3）"）
 Claimed by: claude (ticket agent, 2026-11-28)
@@ -258,3 +258,4 @@ Branch: worktree-147-skills-mcp-plugins
   - `git diff main...HEAD -- tests/acceptance tests/fixtures`: only the 7 deleted lines for the `TICKET_147` marks.
 - **Process note:** `make check` ran three times, one copy at a time, once after each fix commit. The output is in `/tmp/147-r2-check{,2,3}.log`.
 - 2026-11-28（主会话）：`read_dirs` 加上 Skill 和插件目录（超出 Authority）接受（`decisions.md`"主会话定"第 12 条）。主会话合并 origin/main（153）解 `config.py` 一处冲突：保留本工单的 `check_skill_keys` 和 153 的 `is_cloud`、`Lock`、`locks` 签名；ruff、format、basedpyright 通过，`test_skill_plugins.py`、`test_server_mode.py`、`test_config_skills.py`、`test_cloud_locks.py`、`test_cloud_startup.py`、`test_config_load.py` 156 passed；全量交 CI。
+- 2026-11-28（主会话）：CI 绿（`eba6f5e`）；Codex 在当前 head 1 条新 P2（Claude Code 服务器的连接串没按组成部分打码），本工单已用完 2 轮退回，转新工单 166，作已知限制合入；另两条是已修的旧意见。PR #157 squash 合并（`4c465f8f74c4cbb33e620f0bedd139b2a930513b`）。Status done。
