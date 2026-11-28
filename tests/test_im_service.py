@@ -4,6 +4,7 @@ tests/acceptance/test_im_config.py: the missing extra, a bad file (exit code 2, 
 stderr), no platform library without `--im`, and the bot's start and
 stop around the app's. A platform in memory; no Slack."""
 
+import os
 import re
 import subprocess
 import sys
@@ -120,8 +121,11 @@ def test_without_im_runs_get_the_servers_environment(
     popens: list[dict[str, Any]] = []
     monkeypatch.setattr(cli.subprocess, "Popen", lambda *_args, **kwargs: popens.append(kwargs))
     [(_, _, start_run)] = made
+    monkeypatch.setenv("DATA_AGENT_ADMIN_TOKEN", "adm-" + "Rt6c" + "-made-up")
     start_run(["--task=x"], tmp_path)
-    assert "env" not in popens[0]
+    # The server's environment, without the admin token only (cloud-deploy ticket 153).
+    expected = {k: v for k, v in os.environ.items() if k != "DATA_AGENT_ADMIN_TOKEN"}
+    assert popens[0]["env"] == expected
 
 
 def test_without_im_no_platform_library_is_imported(tmp_path: Path) -> None:

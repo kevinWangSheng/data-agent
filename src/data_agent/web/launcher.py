@@ -76,10 +76,13 @@ StartRun = Callable[[Sequence[str], Path], "subprocess.Popen[bytes]"]
 working directory and returns the process."""
 
 
-# What a request asking for the network gets from a server started without it (ticket 140).
+# What a request asking for the network gets from a server started without it (ticket 140): by
+# --no-network, by the config's `[sandbox].network = false`, or by cloud mode, where it is off
+# unless a config file turns it on (cloud-deploy ticket 153).
 NETWORK_OFF = (
-    "this server was started with --no-network: its runs have no network (no WebSearch or "
-    "WebFetch, no network in the sandbox); send the request without it"
+    "this server's runs have no network (no WebSearch or WebFetch, no network in the sandbox): "
+    "it was started with --no-network or its config turns the network off ([sandbox].network; "
+    "off in cloud mode unless a config file sets it true); send the request without it"
 )
 
 

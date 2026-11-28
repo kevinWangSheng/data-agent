@@ -48,10 +48,6 @@ from cloud_support import (
     write_file,
 )
 
-TICKET_153 = pytest.mark.xfail(
-    strict=True, raises=AssertionError, reason="ticket 153: [server].mode is not wired yet"
-)
-
 pytestmark = pytest.mark.usefixtures(isolated.__name__)
 
 MODES = ("local", "cloud")
@@ -67,7 +63,6 @@ def config(tmp_path: Path, text: str) -> Path:
 # --- The listening address and the token ----------------------------------------------------
 
 
-@TICKET_153
 @pytest.mark.parametrize("mode", MODES)
 def test_a_non_loopback_host_needs_the_admin_token(
     tmp_path: Path,
@@ -98,7 +93,6 @@ def test_guard_a_local_server_without_server_listens_on_loopback_without_a_token
 CLOUD_LOCAL_BACKEND = server_table("cloud") + '\n[sandbox]\nbackend = "local"\n'
 
 
-@TICKET_153
 def test_cloud_web_refuses_the_local_sandbox_backend(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -108,7 +102,6 @@ def test_cloud_web_refuses_the_local_sandbox_backend(
         assert_refused(server, "backend")
 
 
-@TICKET_153
 def test_cloud_run_refuses_the_local_sandbox_backend(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -119,7 +112,6 @@ def test_cloud_run_refuses_the_local_sandbox_backend(
     assert_run_refused(run, sessions, "backend")
 
 
-@TICKET_153
 def test_data_agent_mode_cloud_acts_as_cloud(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
