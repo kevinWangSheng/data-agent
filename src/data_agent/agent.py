@@ -2974,34 +2974,54 @@ def check_docs(task: Task, contexts: Sequence[SourceContext]) -> None:
     read-only (ticket 148), holds a credential file, a DuckDB file by name or one of the run's
     own DuckDB files under any name (the sandbox holds no credentials and no database,
     ADR-0010), or has a comma in its path (docker's `--mount` would split it)."""
-    declared = [source.duckdb.resolve() for source in task.databases if source.duckdb]
     for context in contexts:
-        docs = context.docs
-        if docs is None:
-            continue
-        where = f"[sources.{context.name}].docs {docs}"
-        held = [path for path in declared if path.is_relative_to(docs)]
-        if held:
-            raise ConfigError(
-                f"{where} holds the run's DuckDB file {held[0]}, which the docker sandbox would "
-                "mount; keep database files out of the docs directory"
-            )
-        if "," in str(docs):
-            raise ConfigError(f"{where}: the docker sandbox cannot mount a path with a comma")
-        found = credential_files(docs)
-        if found:
-            shown = ", ".join(str(path) for path in found[:5]) + (", ..." if len(found) > 5 else "")
-            raise ConfigError(
-                f"{where} holds credential files ({shown}), which the docker sandbox would mount; "
-                "move them out of the docs directory"
-            )
-        for directory, _, names in docs.walk():
-            for name in names:
-                if named_or_linked(directory / name, is_duckdb_name):
-                    raise ConfigError(
-                        f"{where} holds the DuckDB file {directory / name}, which the docker "
-                        "sandbox would mount; keep database files out of the docs directory"
-                    )
+        if context.docs is not None:
+            where = f"[sources.{context.name}].docs {context.docs}"
+            check_mounted(task, context.docs, where, "the docs directory")
+
+
+def check_skill_mounts(task: Task, config: RunConfig, plugins: RunPlugins | None) -> None:
+    """`check_docs` for the Skill directories the docker sandbox mounts read-only at the paths
+    the Skills name them by (`RunPlugins.mounts`, ticket 147): the built-in Skills, each
+    `[plugins].dirs` directory and each Skill of a `[skills].dirs` directory."""
+    keys = [
+        (key, Path(item).resolve())
+        for key in ("skills.dirs", "plugins.dirs")
+        for item in setting_list(config, key)
+    ]
+    for source, _ in plugins.mounts if plugins is not None else ():
+        directory = Path(source)
+        key = next((k for k, root in keys if directory.is_relative_to(root)), "the built-in Skills")
+        check_mounted(task, directory, f"{key} {directory}", "the Skill directory")
+
+
+def check_mounted(task: Task, directory: Path, where: str, what: str) -> None:
+    """ConfigError when `directory`, which the docker sandbox mounts read-only, holds a
+    credential file, a DuckDB file by name or one of the run's own DuckDB files under any name,
+    or has a comma in its path. `where` names it (its key and path), `what` says what it is."""
+    declared = [source.duckdb.resolve() for source in task.databases if source.duckdb]
+    held = [path for path in declared if path.is_relative_to(directory)]
+    if held:
+        raise ConfigError(
+            f"{where} holds the run's DuckDB file {held[0]}, which the docker sandbox would "
+            f"mount; keep database files out of {what}"
+        )
+    if "," in str(directory):
+        raise ConfigError(f"{where}: the docker sandbox cannot mount a path with a comma")
+    found = credential_files(directory)
+    if found:
+        shown = ", ".join(str(path) for path in found[:5]) + (", ..." if len(found) > 5 else "")
+        raise ConfigError(
+            f"{where} holds credential files ({shown}), which the docker sandbox would mount; "
+            f"move them out of {what}"
+        )
+    for parent, _, names in directory.walk():
+        for name in names:
+            if named_or_linked(parent / name, is_duckdb_name):
+                raise ConfigError(
+                    f"{where} holds the DuckDB file {parent / name}, which the docker "
+                    f"sandbox would mount; keep database files out of {what}"
+                )
 
 
 async def run(
@@ -3149,6 +3169,8 @@ async def run(
         exporting as export,
     ):
         plugins = run_plugins(config, plugin_root)
+        if sandbox == "docker" and plugins is not None and plugins.skill_tool:
+            check_skill_mounts(task, config, plugins)
         log.emit(
             "version",
             git_commit=commit,

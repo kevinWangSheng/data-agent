@@ -506,3 +506,30 @@ def test_a_file_server_named_like_a_claude_code_server_is_refused(
     assert "'notes'" in err
     assert str(servers) in err
     assert str(claude_json) in err
+
+
+@pytest.mark.parametrize("name", [".env", "id_rsa", "shop.duckdb"])
+async def test_a_docker_run_refuses_a_skill_directory_holding_credentials_or_a_database(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    """Codex on the return: the docker sandbox mounts each Skill directory read-only at its path,
+    so a credential or DuckDB file in one would reach sandbox_exec (ADR-0010), as in the docs
+    directories (`check_docs`)."""
+    import shutil
+
+    import duckdb
+
+    from data_agent.agent import Task
+
+    monkeypatch.setattr(agent, "query", lambda **_: pytest.fail("the session started"))
+    skills = tmp_path / "my-skills"
+    shutil.copytree(USER_SKILLS, skills)
+    (skills / "acme-sql" / name).write_text("x")
+    config = config_of(tmp_path, f"[skills]\ndirs = [{json.dumps(str(skills))}]\n")
+    db = tmp_path / "x.duckdb"
+    duckdb.connect(str(db)).close()
+    (tmp_path / "ws").mkdir()
+    task = Task(text="q", type="query", workspace=tmp_path / "ws", duckdb=db)
+    env = {"DATA_AGENT_API_KEY": "sk-test", "DATA_AGENT_BASE_URL": "https://llm.example/x"}
+    with pytest.raises(agent.ConfigError, match=r"skills\.dirs.*acme-sql"):
+        await agent.run(task, config, tmp_path / "events", env, sandbox="docker")
