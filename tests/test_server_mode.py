@@ -494,3 +494,41 @@ def test_cloud_mcp_server_refuses_the_local_sandbox(
         cli.main(argv)
     assert stopped.value.code == 2
     assert "backend" in cli_reason(capsys.readouterr().err)
+
+
+@pytest.mark.parametrize(
+    ("text", "argv"),
+    [
+        (CLOUD + '[sandbox]\nbackend = "local"\n', []),
+        (CLOUD, ["--network"]),
+        ('[server]\nhost = "0.0.0.0"\n', []),
+    ],
+    ids=["local-backend", "network-flag", "host-with-blank-token"],
+)
+def test_a_refused_startup_holds_no_token(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    text: str,
+    argv: list[str],
+) -> None:
+    # The last case sets a blank token: set, but no token, so the host is refused.
+    monkeypatch.setenv(TOKEN_ENV, "   " if "host" in text else TOKEN)
+    runs_dir = tmp_path / "runs"
+    runs_dir.mkdir()
+    config = write(tmp_path / "c.toml", text)
+    served: list[Any] = []
+    monkeypatch.setattr(uvicorn, "run", lambda app, **_: served.append(app))
+    with pytest.raises(SystemExit) as stopped:
+        cli.main(["web", "--runs-dir", str(runs_dir), "--config", str(config), *argv])
+    assert stopped.value.code == 2 and served == []
+    err = capsys.readouterr().err
+    assert TOKEN not in err
+
+
+def test_the_api_schema_pages_hold_no_route_secret(tmp_path: Path) -> None:
+    """FastAPI's schema pages are outside `/api`: served without a credential, they hold the
+    routes' shapes only, never the token."""
+    with app(tmp_path, TOKEN) as served:
+        schema = served.client.get("/openapi.json")
+    assert TOKEN not in schema.text
