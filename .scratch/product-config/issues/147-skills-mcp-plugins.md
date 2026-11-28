@@ -1,10 +1,10 @@
 # 147 — Skill、MCP、插件：插件打包、按需加载与 `preload`、使用者 Skill 目录、`[mcp]` 与 `claude_code_config`、`[plugins]`、Skill 工具事件、插件清单不计入 Skill 版本哈希
 
-Status: ready-for-agent
+Status: in-review
 Blocked by: 142、143、146
 Spec: ../spec.md（"Skill、MCP、插件（方向 1、3，Q3）"）
-Claimed by: —
-Branch: —
+Claimed by: claude (ticket agent, 2026-11-28)
+Branch: worktree-147-skills-mcp-plugins
 
 ## Goal
 
@@ -87,11 +87,10 @@ Branch: —
 
 ## Ledger
 
-- Attempts: 0
-- Review rounds: 0
+- Attempts: 1
+- Review rounds: 2
 - Model spend: $0
-- Outcome: —
-- Human review minutes: —
+- Outcome: implemented; acceptance tests green; waiting for the main session's real runs.
 
 ## Comments
 
@@ -102,3 +101,73 @@ Branch: —
 - 2026-11-27（主会话）：验收标准加"网页单次运行和 IM 运行的 `tools` 里也有 `Skill`"（141 第 2 轮审查）。
 - 2026-11-27（主会话）：按 141 第 2 轮契约复核补验收标准：`file_hashes` 含插件目录。
 - 2026-11-28（主会话）：按 146 交回补 Context：`[skills].dirs` 在 `tool = false` 时的含义由本工单定。
+- **142 conclusions:** I followed plan A (same-path mounts).
+  - The Skill tool is listed in `tools`.
+  - `skills` is an explicit `<plugin>:<Skill>` list; "all" is not used.
+  - The Docker sandbox mounts each Skill directory read-only at the path the SDK fills in.
+  - Skill text with the tool on uses the host path; with it off it uses `/skills`, as before.
+- **Plugin root is `skills/`:** checked with the bundled CLI ($0). The manifest needs `"skills": "./"`; without that field the CLI lists none of our Skills.
+- **More CLI facts (measured, $0):**
+  - Skill names come from the directory name, not the frontmatter `name`.
+  - A plugin without a manifest is named after its directory.
+  - The CLI itself expands `${VAR}` in `command` and `args`.
+  - Local-scope `projects[cwd].mcpServers` is not loaded.
+  - The official docs name `~/.claude.json`. The top-level key and the effect of `CLAUDE_CONFIG_DIR` are marked `未确认` in the docs and recorded as measured.
+- **Behavior:**
+  - The product default preloads only `sql-workflow` or `dbt-workflow`; the other Skills load on demand.
+  - Each `[skills].dirs` directory is copied (not linked) into its own plugin. For a single run it goes in a temp directory deleted at the end. For a conversation it goes in `<conversation>/plugins/`, rebuilt each turn and kept afterwards.
+  - Each Skill tool call writes a `skill` event with the Skill name, its plugin and any args.
+  - `skill_version` leaves out `.claude-plugin/`.
+  - The config now rejects: a missing Skill or plugin directory, a comma in its path, a Skill both preloaded and disabled, an unknown name in `[plugins].enabled`, and two plugins with the same name.
+- **Evaluations unchanged:** with `tool = false` there is no Skill tool, `skills=[]`, `plugins=[]`, strict stays on, and Skill paths are `/skills`. The 141 snapshot and isolation tests pass.
+  - Nine older unit tests (in seven files) pinned the old defaults, so I pointed them at the evaluation setting via `tool_off_config`.
+  - `test_eval_ablate` lays out its copied profiles like the checkout.
+  - Four other tests were updated for the new product default.
+- **Evidence:**
+  - `uv run pytest tests/acceptance/test_config_skills.py -v`: 8 PASSED, 0 xfail.
+  - `git diff main...HEAD -- tests/acceptance tests/fixtures`: only the 6 removed marker lines plus one blank line.
+  - New unit tests in `tests/test_skill_plugins.py` (34) cover:
+    - the Skill event;
+    - whether the temp plugin directory stays or goes;
+    - reading the Claude Code config from a fake home, including narrowing, masking and `CLAUDE_CONFIG_DIR`;
+    - `config show` and the `version` event listing those servers;
+    - `Skill` in `tools` for web form runs and IM runs;
+    - plugin files in `file_hashes`;
+    - the Docker mounts;
+    - the config checks.
+- **$0 run:** a product query run (`--sandbox local`, stopped before the session) gave:
+  - `tools` included `Skill`;
+  - `skills` listed all 6 `data-agent:*` Skills;
+  - `plugins` was `[{local, <wt>/skills}]`;
+  - `mcp_servers` was only `data`, and `strict_mcp_config` was True;
+  - only `sql-workflow`'s full text was in the system prompt.
+- **Codex review (`da-review main`):** 4 findings, all real and fixed in `333da60`, each with a test that fails on the old code:
+  - unmasked `${VAR:-default}` fallback values;
+  - a Claude Code server narrowed to `[]` was parsed as one of our own servers;
+  - `data-agent:<name>` in `disabled` did not stop that Skill's preload;
+  - two plugins with the same name silently dropped one.
+- **`eng:code-review main`:** fixed in `e3f9811`:
+  - `[plugins].dirs` were dropped when the Skill tool was off; they now load (test fails on the old code);
+  - one rule for disabled names;
+  - the nested conditional;
+  - the tool-off fixture moved out of `tests/fixtures/`;
+  - the narrowed-to-`[]` warning and docs now say the CLI may still start that server.
+
+  Not fixed:
+  - the Authority points above;
+  - moving the plugin code into its own module (a new file isn't in Authority);
+  - the `PLUGIN_NAME` alias (one source in config, tests use the agent name);
+  - bundling `ExternalServers`' Claude Code fields, and a shape check on the mount JSON (internal value) — small, no behavior change.
+- **Not checked:** whether the wheel's force-include carries the dotfile `skills/.claude-plugin/`. I didn't build a wheel and can't edit `pyproject.toml`.
+- **Skill text for migration step 2 (not changed here):**
+  - `skills/dbt-workflow/SKILL.md:125-127`: Step 2, "loaded below this one".
+  - `skills/dbt-workflow/SKILL.md:12-13`: "dbt-write, dbt-debugging and the database's SQL skill are loaded with this one".
+  - `skills/dbt-write/SKILL.md:3`: description "Loaded at Step 2".
+  - `skills/sql-workflow/SKILL.md` never tells the model to load the dialect Skill, so query runs may not load `duckdb-sql` or `postgres-sql`.
+- **For the main session (commands):**
+  - Load the env and run `uv run data-agent run --type query --duckdb <shop.duckdb> --workspace <ws> --events-dir <ev> --sandbox docker --task "..."`. Check for `skill` events and note which Skills were called.
+  - The same with `--type dbt` on a dbt workspace (default `--dbt-target scratch`). Check that `scan_project.py` runs in the sandbox at the host path.
+  - Add `--config x.toml` with `[skills] dirs = ["~/tmp/my-skills"]` holding one small Skill. Check it is listed in the `version` event's `skill_tool_skills` and gets called.
+  - The 142 probe does not need a rerun.
+- **Merging:** the branch is based on `fee8e83`, and local `main` has moved to `3d65364`. 145 (PR #154) and 148 also edit `agent.py`; whichever merges later rebases.
+- 2026-11-28（主会话）：交回要人看的几处由主会话定（`decisions.md`"主会话定"第 7 条）：`cli.py` 三处接线和 `docs/setup.md` 的 `[skills]`/`[mcp]`/`[plugins]` 节超出 Authority，接受（验收标准要求）；`strict_mcp_config` 只在挂了 Claude Code 服务器时关，接受（保住"不悄悄起用户的服务器"）；`[skills].dirs` 在 `tool = false` 时替换内置 Skill 照 146 保留，作已知限制；`preload` 只认内置 Skill 进后续清单。轮子是否带上 `skills/.claude-plugin/` 由合并前真实运行核对。
