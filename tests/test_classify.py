@@ -2,7 +2,6 @@
 product server's tool and its label tables, the DAB server's tool, and how its model calls count
 toward the run's spend. The model is `fake_model`'s local stand-in."""
 
-import contextlib
 import csv
 import dataclasses
 import itertools
@@ -14,7 +13,7 @@ import sqlite3
 import sys
 import threading
 from collections.abc import AsyncIterator, Iterator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 from typing import Any
 
@@ -489,7 +488,7 @@ def test_without_a_ledger_batches_run_concurrently() -> None:
             active += 1
             peak = max(peak, active)
         # Two batches in flight at once, or a timeout when they run one by one.
-        with contextlib.suppress(threading.BrokenBarrierError):
+        with suppress(threading.BrokenBarrierError):
             met.wait()
         with lock:
             active -= 1

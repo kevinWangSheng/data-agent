@@ -545,14 +545,14 @@ def classify(
     state = None if setup.ledger is None else setup.ledger.run_state()
     per_call: float | None = None  # the costliest call so far
     # Without a ledger there is no budget to reserve a call's cost against: no first call alone.
-    gated = setup.ledger is not None
+    budgeted = setup.ledger is not None
     with ThreadPoolExecutor(MAX_CONCURRENT_BATCHES) as pool:
         running: set[Future[BatchResult]] = set()
         while True:
             while (
                 todo
                 and len(running) < MAX_CONCURRENT_BATCHES
-                and (not gated or per_call is not None or not running)
+                and (not budgeted or per_call is not None or not running)
             ):
                 in_flight = sum(not future.done() for future in running)
                 over, budget = over_budget(setup.ledger, in_flight * (per_call or 0.0))

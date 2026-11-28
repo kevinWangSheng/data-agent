@@ -152,16 +152,18 @@ def test_a_free_rate_leaves_no_backstop() -> None:
     cap (`Spend`) is the only one."""
     assert agent.backstop_usd(1.0, Price(input=0.0, cached_input=0.5, output=25.0)) is None
     assert agent.backstop_usd(1.0, Price(input=0.0, cached_input=0.0, output=0.0)) is None
-    assert agent.backstop_usd(1.0, Price(input=6.25, cached_input=0.5, output=25.0)) == 1.0
+    # At the fallback's own rates: the input's cache-write factor alone (a looser backstop).
+    assert agent.backstop_usd(1.0, Price(input=6.25, cached_input=0.5, output=25.0)) == 1.25
 
 
 def test_a_price_above_the_clis_fallback_keeps_the_backstop_at_or_above_the_budget() -> None:
     """A Claude model the bundled CLI has its own price for (Opus 4.1: $15 / $1.50 / $75) is
     charged there at that price, above the fallback: scaled by fallback / ours, the backstop
     ($1 * 0.42) would stop the run at under half its budget. Each rate is scaled by the larger of
-    the fallback and ours, so a model priced at the CLI's own rates gets the budget itself."""
+    the fallback and ours; input at ours times the CLI's cache-write factor (1.25), as our input
+    rate covers cache writes the CLI charges at 1.25 times input."""
     opus = Price(input=15.0, cached_input=1.5, output=75.0)
-    assert agent.backstop_usd(1.0, opus) == 1.0
+    assert agent.backstop_usd(1.0, opus) == pytest.approx(1.25)
     # One rate under the fallback still scales the backstop by that rate's ratio.
     mixed = Price(input=15.0, cached_input=0.25, output=75.0)
     assert agent.backstop_usd(1.0, mixed) == pytest.approx(2.0)

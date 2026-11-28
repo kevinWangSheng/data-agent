@@ -572,6 +572,9 @@ PRICES: dict[str, Price] = {
 # measured SDK ~$1 for ~$0.035 at PRICES). Uncached input takes the cache-write rate, the higher
 # of the two rates it covers.
 SDK_UNKNOWN_MODEL_PRICE = Price(input=6.25, cached_input=0.5, output=25)
+# The CLI's 5-minute cache-write rate over a model's input rate ($6.25 / $5 in the table above):
+# a model the CLI has its own price for is charged this much more for input written to the cache.
+SDK_CACHE_WRITE_FACTOR = 1.25
 
 
 def priced_usd(price: Price, uncached: int, cached: int, output: int) -> float:
@@ -581,7 +584,8 @@ def priced_usd(price: Price, uncached: int, cached: int, output: int) -> float:
 def backstop_usd(budget: float, price: Price) -> float | None:
     """The cap handed to the SDK for a run capped by `Spend` at `price`: a backstop, scaled by the
     largest ratio of the SDK's rate to ours, so the SDK's figure cannot reach it while ours is
-    under `budget`. The SDK's rate is taken as the larger of its fallback and ours: a model the
+    under `budget`. The SDK's rate is taken as the larger of its fallback and ours (input: ours
+    times SDK_CACHE_WRITE_FACTOR, since our input rate also covers cache writes): a model the
     bundled CLI has its own price for (a Claude model, priced above the fallback) is charged at
     that price, which a `[models.*]` table priced at it matches. No factor bounds the SDK's charge
     for tokens free at `price`: with any rate 0 there is no backstop (None), and `Spend` is the
@@ -596,7 +600,10 @@ def backstop_usd(budget: float, price: Price) -> float | None:
     )
     if any(rate <= 0 for _, rate in rates):
         return None
-    return budget * max(max(sdk_rate, rate) / rate for sdk_rate, rate in rates)
+    own = (price.input * SDK_CACHE_WRITE_FACTOR, price.cached_input, price.output)
+    return budget * max(
+        max(sdk_rate, charged) / rate for (sdk_rate, rate), charged in zip(rates, own, strict=True)
+    )
 
 
 class Tokens(NamedTuple):
