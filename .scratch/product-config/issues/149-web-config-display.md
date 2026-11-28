@@ -1,6 +1,6 @@
 # 149 — 网页：运行详情显示生效配置（哈希、配置文件名、可展开的完整配置）
 
-Status: in-review
+Status: done
 Blocked by: 146
 Spec: ../spec.md（"生效配置的记录（Q6）"最后一条）
 Claimed by: —
@@ -144,3 +144,4 @@ Branch: —
       - The two components take the same prop. The layout forces the split (rows inside the `dl`, the toggle after it).
     - **Spec:** all four return items and the original acceptance criteria are covered, with no edits outside Authority. The only nit is "Copy hash" now being the visible text too, explained in item 2 above.
 - 2026-11-28（主会话）：看过 `real-1-config-collapsed.png`：146 真实运行（DAB stockindex q1）的 hash `5d83e01301c6` 加 "Copy hash"、`dab.toml → no-context.toml`、收起的 TOML 前有箭头。这一轮改动小（箭头、标签、一条测试），不另派审查，等 CI。
+- 2026-11-28（主会话）：CI 绿（`e579c23`）。PR #159 squash 合并（`469992aefbfc341e2735e0cf51b25574a78a578a`）。Status done。
