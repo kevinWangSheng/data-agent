@@ -717,8 +717,9 @@ class Spend:
     cannot be read is recorded as an error event. With an SDK backstop (`backstop`) it turns this
     cap off: what is left to count would understate the spend, so the run ends through the SDK,
     under the SDK's cap, and its result prices the SDK's `model_usage` (`result_fields`), as
-    every run the SDK ends does. Without one (a free rate) this cap stays on, counting what it
-    can read, so a run always has a cap (ticket 165).
+    every run the SDK ends does. Without one (a free rate) no cap is left that counts that
+    verifier, so the run stops at its next message (`unread`, ticket 165): a priced run never
+    goes on without a cap.
 
     The cap is checked only between two main-thread calls, after a call that used tools or hit
     its output limit, and not while a subagent runs: a run may pass it by its last main call and
@@ -736,6 +737,8 @@ class Spend:
     main: dict[str, Tokens] = field(default_factory=dict)
     subagents: dict[str, Tokens] = field(default_factory=dict)  # from transcripts
     transcript_failed: bool = False
+    # The verifier whose transcript could not be read when there is no SDK backstop: the run stops.
+    unread: str | None = None
     running: set[str] = field(default_factory=set)  # subagents started and not yet stopped
     # After a main call that used tools or hit its output limit, until the next starts: the cap
     # may be checked then.
@@ -795,15 +798,15 @@ class Spend:
                 self.publish()
             except TranscriptError as exc:
                 self.transcript_failed = True
-                emit(
-                    "error",
-                    source="spend",
-                    error=f"{exc}; the price-table cap is off for the rest of the run, which "
-                    "ends through the SDK (its cap still on) and is priced from its model_usage"
-                    if not self.cap_on()
-                    else f"{exc}; the run has no SDK cap (a free rate), so the price-table cap "
-                    "stays on, counting the spend it can read: this verifier's is not counted",
-                )
+                if self.backstop() is None:
+                    self.unread = f"{fields.get('agent_type')} {fields.get('agent_id')}"
+                    error = f"{exc}; {self.unread_text()}, so the run stops"
+                else:
+                    error = (
+                        f"{exc}; the price-table cap is off for the rest of the run, which ends "
+                        "through the SDK (its cap still on) and is priced from its model_usage"
+                    )
+                emit("error", source="spend", error=error)
             finally:
                 self.running.discard(str(fields.get("agent_id")))
             return {}
@@ -871,17 +874,25 @@ class Spend:
         """The cap handed to the SDK (`backstop_usd`), None for none."""
         return backstop_usd(self.budget, self.price)
 
-    def cap_on(self) -> bool:
-        """Whether this cap is on. It goes off only when a transcript failed and the SDK has a
-        cap of its own (`backstop`) to end the run under."""
-        return not self.transcript_failed or self.backstop() is None
+    def unread_text(self) -> str:
+        """Why a run without an SDK backstop stops after a verifier's transcript failed."""
+        return (
+            f"the spend of {self.unread} cannot be read and this run has no other cap (no SDK "
+            "cap: the model has a free rate)"
+        )
 
     def passed(self) -> bool:
-        """Whether spend is over the budget, the cap being on."""
-        return self.cap_on() and self.cost_usd() > self.budget
+        """Whether spend is over the budget, the cap being on: it is off once a transcript
+        failed (with an SDK backstop the run ends under the SDK's cap; without one it stops,
+        `unread`)."""
+        return not self.transcript_failed and self.cost_usd() > self.budget
 
     def check(self) -> bool:
-        """Whether the run is to stop now: the cap may be checked and spend is over it."""
+        """Whether the run is to stop now: a verifier's spend went uncounted with no SDK cap
+        (at once), or the cap may be checked and spend is over it."""
+        if self.unread is not None:
+            self.stopped = True
+            return True
         if self.running or not self.between_calls:
             return False
         self.stopped = self.passed()
@@ -904,6 +915,12 @@ class Spend:
 
     def result_fields(self) -> dict[str, Any]:
         """The result event of a run this cap stopped; the SDK never sent its own."""
+        if self.unread is not None:
+            return self.stopped_fields(
+                "error_during_execution",
+                "verifier_spend_unread",
+                f"{self.unread_text()}: the run was stopped",
+            )
         cost = self.cost_usd()
         return self.stopped_fields(
             "error_max_budget_usd",
