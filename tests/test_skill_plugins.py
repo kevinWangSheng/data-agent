@@ -528,3 +528,20 @@ async def test_a_docker_run_refuses_a_skill_directory_holding_credentials_or_a_d
     with pytest.raises(agent.ConfigError, match="acme-sql"):
         await agent.run(task, config, tmp_path / "events", env, sandbox="docker")
     assert not (tmp_path / "events").exists()
+
+
+def test_only_the_mounted_plugin_directories_are_checked(tmp_path: Path) -> None:
+    """A `[plugins].dirs` directory `enabled` leaves out is never mounted, so not refused."""
+    other = tmp_path / "other"
+    shutil.copytree(PLUGIN, other)
+    (other / ".claude-plugin" / "plugin.json").write_text('{"name": "other"}')
+    (other / ".env").write_text("x")
+    dirs = json.dumps([str(PLUGIN), str(other)])
+    db = tmp_path / "x.duckdb"
+    duckdb.connect(str(db)).close()
+    task = Task(text="q", type="query", workspace=tmp_path / "ws", duckdb=db)
+    agent.check_skill_mounts(
+        task, config_of(tmp_path, f'[plugins]\ndirs = {dirs}\nenabled = ["acme-tools"]\n')
+    )
+    with pytest.raises(agent.ConfigError, match=r"plugins\.dirs .*other"):
+        agent.check_skill_mounts(task, config_of(tmp_path, f"[plugins]\ndirs = {dirs}\n"))

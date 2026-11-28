@@ -2989,8 +2989,10 @@ def check_skill_mounts(task: Task, config: RunConfig) -> None:
     check_mounted(task, config.skills_dir, f"the Skills {config.skills_dir}", "the Skill directory")
     if not skill_tool(config):
         return
+    enabled = setting_list(config, "plugins.enabled")
     for item in setting_list(config, "plugins.dirs"):
-        check_mounted(task, Path(item), f"plugins.dirs {item}", "the plugin directory")
+        if not enabled or plugin_name(Path(item)) in enabled:
+            check_mounted(task, Path(item), f"plugins.dirs {item}", "the plugin directory")
     for item in setting_list(config, "skills.dirs"):
         for skill in sorted(path.parent for path in Path(item).glob("*/SKILL.md")):
             check_mounted(task, skill, f"skills.dirs {skill}", "the Skill directory")
@@ -3000,6 +3002,7 @@ def check_mounted(task: Task, directory: Path, where: str, what: str) -> None:
     """ConfigError when `directory`, which the docker sandbox mounts read-only, holds a
     credential file, a DuckDB file by name or one of the run's own DuckDB files under any name,
     or has a comma in its path. `where` names it (its key and path), `what` says what it is."""
+    directory = directory.resolve()
     declared = [source.duckdb.resolve() for source in task.databases if source.duckdb]
     held = [path for path in declared if path.is_relative_to(directory)]
     if held:
