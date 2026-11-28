@@ -358,8 +358,16 @@ def claude_code_config(env: Mapping[str, str], tables: Mapping[str, Any]) -> Cla
 
 
 def with_claude_code(external: ExternalServers | None, cc: ClaudeCodeConfig) -> ExternalServers:
-    """`external` (the config's own servers, if any) with the Claude Code servers added."""
+    """`external` (the config's own servers, if any) with the Claude Code servers added.
+    McpConfigError on a server of `[mcp].file` named like one of the Claude Code config: the two
+    would be one name with one connection but both allow lists, so neither is kept."""
     base = external or ExternalServers(cc.path, ())
+    for server in base.servers:
+        if server.name in cc.names():
+            raise McpConfigError(
+                f"MCP server '{server.name}' is both in {base.path} and in your Claude Code MCP "
+                f"config ({cc.path}); rename one"
+            )
     return replace(
         base,
         warnings=(*base.warnings, *cc.warnings),

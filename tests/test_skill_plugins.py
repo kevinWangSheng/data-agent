@@ -466,3 +466,43 @@ def test_two_plugins_of_one_name_are_refused(tmp_path: Path) -> None:
     config = config_of(tmp_path, f"[plugins]\ndirs = {dirs}\n")
     with pytest.raises(agent.ConfigError, match="both plugins named 'acme-tools'"):
         agent.run_plugins(config, None)
+
+
+# --- Review fixes (PR #157, returned round 1) -----------------------------------------------
+
+
+def test_a_file_server_named_like_a_claude_code_server_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Merging the two would connect Claude Code's `notes` yet allow the file's tools too."""
+    import argparse
+
+    claude_json = write_claude_json(
+        tmp_path / "home", {"notes": {"type": "http", "url": "https://n.example"}}
+    )
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    servers = tmp_path / "servers.json"
+    servers.write_text(
+        json.dumps(
+            {
+                "mcpServers": {
+                    "notes": {"command": "notes-mcp", "allowedTools": ["delete"]},
+                    "gh": {"command": "gh-mcp", "allowedTools": ["issues"]},
+                }
+            }
+        )
+    )
+    path = tmp_path / "c.toml"
+    path.write_text(
+        f"[mcp]\nclaude_code_config = true\nfile = {json.dumps(str(servers))}\n\n"
+        '[mcp.servers.notes]\nallowedTools = ["search"]\n'
+    )
+    effective = load_effective_config([path], {}, {})
+    with pytest.raises(SystemExit) as exited:
+        cli.config_mcp(argparse.ArgumentParser(), effective, None)
+    assert exited.value.code == 2
+    err = capsys.readouterr().err
+    assert "'notes'" in err
+    assert str(servers) in err
+    assert str(claude_json) in err

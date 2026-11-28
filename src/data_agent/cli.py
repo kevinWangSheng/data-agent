@@ -560,9 +560,13 @@ def config_mcp(
     external = own_mcp(parser, path, servers, scratch)
     if claude_code is None:
         return external
+    try:
+        mounted = with_claude_code(external, claude_code)
+    except McpConfigError as exc:
+        parser.error(f"[mcp]: {exc}")
     for warning in claude_code.warnings:
         print(warning, file=sys.stderr)
-    return with_claude_code(external, claude_code)
+    return mounted
 
 
 def own_mcp(
