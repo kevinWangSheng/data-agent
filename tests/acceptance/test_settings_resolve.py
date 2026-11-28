@@ -62,10 +62,11 @@ Contract 3, the scope ids: `org`; `workspace:<platform>:<id>` (a Slack team id, 
 id, a Telegram bot's id); `channel:<platform>:<workspace id>:<chat id>`;
 `user:<platform>:<user id>`. Overrides are dotted keys to values; `Pinned` is opaque.
 
-`config show` prints the store's org layer by default; `--channel <scope id>` and `--user <scope
-id>` show that scope's chain, each value's source after it (`# org`, `# channel`, ...). Decision
-11 also names `--workspace`, which `config show` already takes as a directory (ticket 143,
-tests/acceptance/test_config_cli.py); ticket 157 hands that clash back instead of testing it.
+`config show` prints the store's org layer by default; `--im-workspace <scope id>`, `--channel
+<scope id>` and `--user <scope id>` show that scope's chain, each value's source after it (`# org`,
+`# workspace`, `# channel`, ...). Decision 11's workspace choice is `--im-workspace`
+(decisions.md "主会话定" 2): `--workspace DIR` keeps ticket 143's meaning, the directory whose
+project config is read (tests/acceptance/test_config_cli.py), and the two go together.
 """
 
 from pathlib import Path
@@ -417,6 +418,36 @@ def test_config_show_prints_the_org_layer_and_a_chosen_scopes_chain(
     lines = shown(run.stdout)
     assert lines.get("limits.effort") == ('"high"', "user"), lines.get("limits.effort")
     assert lines.get("limits.max_turns.query") == ("7", "org")
+
+
+@TICKET_158
+def test_config_show_with_im_workspace_prints_that_workspace_s_chain(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """org < workspace: the workspace's value over the org's, the channel's (3) and another
+    workspace's left out; `--workspace DIR` beside it still names a directory."""
+    stop_sessions(monkeypatch, tmp_path / "home")
+    config, db = run_config_with_store(tmp_path, db_path=True, make_db=True)
+    store = open_store(db, load_config([config], {}))
+    store.set(workspace(), "limits.max_turns.query", 5, by=BY)
+    store.set(workspace("T0GLOBEX2"), "limits.effort", "high", by=BY)
+    project = tmp_path / "project"
+    project.mkdir()
+
+    argv = ["config", "show", "--config", str(config), "--workspace", str(project)]
+    run = run_cli(capsys, [*argv, "--im-workspace", workspace()])
+    assert run.code == 0, run.stderr
+    lines = shown(run.stdout)
+    assert lines.get("limits.max_turns.query") == ("5", "workspace"), lines.get(
+        "limits.max_turns.query"
+    )
+    assert lines.get("limits.effort", ("", ""))[1] != "workspace", lines.get("limits.effort")
+
+    run = run_cli(capsys, [*argv, "--im-workspace", workspace("T0GLOBEX2")])
+    assert run.code == 0, run.stderr
+    lines = shown(run.stdout)
+    assert lines.get("limits.effort") == ('"high"', "workspace"), lines.get("limits.effort")
+    assert lines.get("limits.max_turns.query") == ("7", "org"), lines.get("limits.max_turns.query")
 
 
 # --- Runs from the web (detail 5) -----------------------------------------------------------------

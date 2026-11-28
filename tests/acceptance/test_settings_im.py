@@ -10,8 +10,11 @@ The seam: the IM adapter (`data_agent.im.adapter.Adapter`) on a platform in memo
 IM acceptance tests drive it. Where what a turn is given matters, the conversations are the real
 ones of a `data-agent web` server (its `create_app`, a recording `start_run`, the fake run of
 tests/fixtures/chat/fake_chat_run.py), and a turn's settings are read from the config files it is
-started with (`--config`, `Launcher.config_args`): what ticket 146's `config` event records
-(contract 9). Elsewhere the conversations are a stand-in.
+started with (`--config`, `Launcher.config_args`). One test reads them where the run records
+them: it starts `data-agent run` in-process with a turn's own arguments (only `--events-dir`
+moved; Docker stubbed, the session stopped at the SDK's client, as test_config_event.py's seam)
+and reads its `config` event (ticket 146; the event's format pinned by test_config_event.py).
+Elsewhere the conversations are a stand-in.
 
 Contract 7, the platform and the adapter (human-reviewed with ticket 157):
 
@@ -34,7 +37,8 @@ Contract 4, overrides in a message: words `model=<name>`, `effort=<level>`, `sou
 `mcp=<name>[,<name>...]` at the start of the message, separated by spaces; the rest is the
 question the turn gets. Each holds for the thread's every turn from then on until the thread sets
 it again; `<key>=default` drops it. They map to `roles.main`, `limits.effort`, `chat.sources`
-(`[<name>]`) and `chat.mcp`, inside `[policy]` (contract 1); a source or server must be one the
+(`[<name>]`) and `chat.mcp`, inside `[policy]` (contract 1), and are part of the effective config
+each such turn's run records in its `config` event; a source or server must be one the
 channel's `chat.sources` / `chat.mcp` opens (unset: all the deployment has). A value outside
 them: the bot replies naming it, no turn starts, and the thread's overrides stay as they were.
 A message of overrides only: the bot confirms them in the thread, no turn.
@@ -57,6 +61,7 @@ key. `chat.require_mention = false` on a channel: a top-level message there with
 starts a turn too; unset, today's rule (test_im_triggers.py).
 """
 
+import tomllib
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -88,8 +93,11 @@ from settings_support import (
     has_field,
     incoming,
     load_config,
+    no_docker,
     open_store,
     platform_user,
+    read_events,
+    run_cli,
     run_config_leaves,
     served,
     settings_attr,
@@ -289,6 +297,58 @@ async def test_overrides_hold_for_the_thread_until_changed(
         other = p.turn(4)
         assert other.get("roles.main") != "deepseek-v4-pro"
         assert other.get("limits.effort") != "high"
+
+
+def config_event_of(
+    root: Path, args: list[str], capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> dict[str, Any]:
+    """The `config` event of `data-agent run` started in-process with a turn's own arguments, its
+    events under `root` (the turn's `--events-dir` holds the fake run's), Docker stubbed and the
+    session stopped at the SDK's client; the event comes second, after `version`
+    (test_config_event.py)."""
+    stop_sessions(monkeypatch, root / "home")
+    no_docker(monkeypatch)
+    args = list(args)
+    args[args.index("--events-dir") + 1] = str(root / "events")
+    run = run_cli(capsys, ["run", *args])
+    files = sorted((root / "events").glob("*.jsonl"))
+    assert len(files) == 1, f"no event file (exit {run.code!r}): {run.stderr[-2000:]}"
+    events = read_events(root / "events")
+    kinds = [event.get("type") for event in events]
+    assert kinds[1:2] == ["config"], f"the second event is no config event: {kinds}"
+    return events[1]
+
+
+@TICKET_161
+async def test_a_thread_s_overrides_are_in_its_runs_config_events(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """What the run records, beside what it is started with (the test above): each turn of the
+    thread, the one with the overrides and the next, records them in its `config` event; a turn
+    of another thread does not."""
+    with product(tmp_path, monkeypatch, capsys) as p:
+        fake = FakePlatform("slack")
+        await product_bot(p, fake)
+        await fake.deliver(incoming("model=deepseek-v4-pro effort=high How many orders?"))
+        assert len(p.web.started) == 1, "the message with overrides started no turn"
+        p.web.finish()
+        await fake.deliver(incoming("And last month?", mentioned=False))
+        assert len(p.web.started) == 2, "the thread's next message started no turn"
+        p.web.finish()
+        await fake.deliver(incoming("How many customers?", thread="T2"))
+        assert len(p.web.started) == 3, "the other thread's message started no turn"
+        p.web.finish()
+        turns = [started.args for started in p.web.started]
+    for index, args in enumerate(turns):
+        event = config_event_of(tmp_path / f"replay{index}", args, capsys, monkeypatch)
+        recorded = tomllib.loads(event["config"])
+        main = recorded.get("roles", {}).get("main")
+        effort = recorded.get("limits", {}).get("effort")
+        if index < 2:
+            assert (main, effort) == ("deepseek-v4-pro", "high"), f"turn {index + 1}: {event}"
+        else:
+            assert main != "deepseek-v4-pro", f"the other thread's turn: {event}"
+            assert effort != "high", f"the other thread's turn: {event}"
 
 
 @TICKET_161
