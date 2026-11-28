@@ -344,7 +344,10 @@ def claude_code_config(env: Mapping[str, str], tables: Mapping[str, Any]) -> Cla
                 )
             allowed = allow_list(narrowing, cast(dict[str, Any], table).get("allowedTools"))
             if not allowed:
-                warnings.append(f"warning: {narrowing} allows no tool; the server is not mounted")
+                warnings.append(
+                    f"warning: {narrowing} allows no tool; none of its tools is allowed (the CLI "
+                    "may still start it from your Claude Code config)"
+                )
                 continue
         server = ClaudeCodeServer(name, cast(dict[str, Any], spec), allowed)
         servers.append(server)

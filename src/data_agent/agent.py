@@ -1575,8 +1575,7 @@ def injected_skills(task_type: str, config: RunConfig, dialects: Sequence[str]) 
         return ()
     if config.preload is None and skill_tool(config):
         workflow = WORKFLOW_SKILLS[task_type]
-        disabled = setting_list(config, "skills.disabled")
-        off = workflow in disabled or f"{PLUGIN_NAME}:{workflow}" in disabled
+        off = disabled_skill(f"{PLUGIN_NAME}:{workflow}", setting_list(config, "skills.disabled"))
         return () if off else (workflow,)
     if config.preload is None:
         return skill_names(task_type, dialects)
@@ -1622,10 +1621,12 @@ def skill_tool(config: RunConfig) -> bool:
 
 @dataclass(frozen=True)
 class RunPlugins:
-    """What the SDK is given for the run's Skills: the local plugins' paths, the Skills the
-    Skill tool may load (`<plugin>:<Skill>`), and the Skill directories the docker sandbox
-    mounts where the Skills name them (`(real directory, path given)`)."""
+    """What the SDK is given for the run's plugins: whether the run has the Skill tool
+    (`skill_tool`), the local plugins' paths, the Skills the Skill tool may load
+    (`<plugin>:<Skill>`, none without it), and the Skill directories the docker sandbox mounts
+    where the Skills name them (`(real directory, path given)`, none without it)."""
 
+    skill_tool: bool
     paths: tuple[Path, ...]
     skills: tuple[str, ...]
     mounts: tuple[tuple[str, str], ...]
@@ -1641,9 +1642,10 @@ def plugin_skills(root: Path) -> list[str]:
     scanned = [root / "skills"]
     manifest = plugin_manifest(root)
     extra = manifest.get("skills")
-    for item in [extra] if isinstance(extra, str) else extra if isinstance(extra, list) else []:
-        if isinstance(item, str):
-            scanned.append(root / item)
+    listed: list[Any] = [extra] if isinstance(extra, str) else []
+    if isinstance(extra, list):
+        listed = cast(list[Any], extra)
+    scanned += [root / item for item in listed if isinstance(item, str)]
     names: list[str] = []
     for directory in scanned:
         if (directory / "SKILL.md").is_file():
@@ -1699,18 +1701,25 @@ def packaged_skills(directory: Path, root: Path, name: str) -> Path:
     return plugin
 
 
+def disabled_skill(skill: str, disabled: Container[str]) -> bool:
+    """Whether `[skills].disabled` names the Skill `<plugin>:<name>`: as it is, or by its name
+    alone (which names the Skill of that name in every plugin)."""
+    return skill in disabled or skill.split(":", 1)[-1] in disabled
+
+
 def run_plugins(config: RunConfig, root: Path | None) -> RunPlugins | None:
-    """The run's plugins with the Skill tool on (`skill_tool`), None with it off: the built-in
-    Skill directory as the plugin `data-agent`, each `[skills].dirs` directory packaged as a
-    plugin under `root` (`packaged_skills`; the run's own directory), and each `[plugins].dirs`
-    directory as it is (only those `[plugins].enabled` names, when it names any). The SDK's
-    `skills` are every Skill found but those `[skills].disabled` names (`<Skill>` in any plugin,
-    or `<plugin>:<Skill>`). ConfigError on a plugin `enabled` names that is not there."""
-    if not skill_tool(config):
-        return None
-    paths: list[Path] = [config.skills_dir]
-    skills = [f"{PLUGIN_NAME}:{name}" for name in plugin_skills(config.skills_dir)]
-    mounts = [(str(config.skills_dir.resolve()), str(config.skills_dir))]
+    """The run's plugins. Each `[plugins].dirs` directory as it is (only those
+    `[plugins].enabled` names, when it names any), whatever the Skill tool. With the Skill tool
+    on (`skill_tool`) also the built-in Skill directory as the plugin `data-agent` (first) and
+    each `[skills].dirs` directory packaged as a plugin under `root` (`packaged_skills`; the run's
+    own directory); the SDK's `skills` are then every Skill found but those `[skills].disabled`
+    names (`disabled_skill`). None when the run has no plugin (the Skill tool off and no
+    `[plugins].dirs`: every evaluation). ConfigError on a plugin `enabled` names that is not
+    there, or two plugins of one name."""
+    tool = skill_tool(config)
+    paths: list[Path] = [config.skills_dir] if tool else []
+    skills = [f"{PLUGIN_NAME}:{name}" for name in plugin_skills(config.skills_dir)] if tool else []
+    mounts = [(str(config.skills_dir.resolve()), str(config.skills_dir))] if tool else []
     taken = {PLUGIN_NAME}
     plugin_dirs = [Path(item) for item in setting_list(config, "plugins.dirs")]
     named: dict[str, Path] = {}
@@ -1734,8 +1743,11 @@ def run_plugins(config: RunConfig, root: Path | None) -> RunPlugins | None:
             continue
         taken.add(name)
         paths.append(directory)
-        skills += [f"{name}:{skill}" for skill in plugin_skills(directory)]
-        mounts.append((str(directory.resolve()), str(directory)))
+        if tool:
+            skills += [f"{name}:{skill}" for skill in plugin_skills(directory)]
+            mounts.append((str(directory.resolve()), str(directory)))
+    if not tool:
+        return RunPlugins(False, tuple(paths), (), ()) if paths else None
     skill_dirs = [Path(item) for item in setting_list(config, "skills.dirs")]
     if skill_dirs and root is None:
         raise ConfigError("skills.dirs: the run has no directory to package them in")
@@ -1749,8 +1761,8 @@ def run_plugins(config: RunConfig, root: Path | None) -> RunPlugins | None:
             skills.append(f"{name}:{skill}")
             mounts.append((str((directory / skill).resolve()), str(plugin / "skills" / skill)))
     disabled = set(setting_list(config, "skills.disabled"))
-    kept = tuple(s for s in skills if s not in disabled and s.split(":", 1)[1] not in disabled)
-    return RunPlugins(tuple(paths), kept, tuple(mounts))
+    kept = tuple(skill for skill in skills if not disabled_skill(skill, disabled))
+    return RunPlugins(True, tuple(paths), kept, tuple(mounts))
 
 
 @contextmanager
@@ -2076,7 +2088,8 @@ def build_options(
             *(("--charts",) if charts else ()),
         ],
     }
-    tools = [*BUILTIN_TOOLS, *((SKILL_TOOL,) if plugins is not None else ())]
+    tool = plugins is not None and plugins.skill_tool
+    tools = [*BUILTIN_TOOLS, *((SKILL_TOOL,) if tool else ())]
     guard = guard_recorder(
         workspace_guard(task.workspace, readable=(task_file,) if task_file else ()), guarded
     )
@@ -2120,7 +2133,7 @@ def build_options(
     server_env = dict(database_env or {}) | {CHAT_ENV: "" if turn is None else "1"}
     if snapshot is not None:
         server_env[SNAPSHOT_ENV] = str(snapshot)
-    if plugins is not None and sandbox is not None and sandbox.backend == "docker":
+    if plugins is not None and tool and sandbox is not None and sandbox.backend == "docker":
         server_env[sandboxes.SKILL_MOUNTS_ENV] = json.dumps([list(m) for m in plugins.mounts])
     if spend is not None and spend.ledger is not None:
         # Like the Postgres URL, through the SDK subprocess's environment: never argv or the MCP
@@ -2145,9 +2158,7 @@ def build_options(
             config,
             chat=turn is not None,
             skills_root=(
-                SKILLS_MOUNT
-                if plugins is None and sandbox and sandbox.backend == "docker"
-                else None
+                SKILLS_MOUNT if not tool and sandbox and sandbox.backend == "docker" else None
             ),
             charts=charts,
         ),
@@ -2739,14 +2750,13 @@ async def run(
             **({} if effort is None else {"effort": effort}),
             # Likewise only with --mcp-servers (ticket 116): names and allow lists, no values.
             **({} if external_mcp is None else {"external_mcp_servers": external_mcp.summary()}),
-            # Only with the Skill tool on (ticket 147): the plugins and the Skills it may load.
+            # Only with plugins (ticket 147): their paths, and the Skills the Skill tool may load
+            # when the run has it.
+            **({} if plugins is None else {"plugins": [str(path) for path in plugins.paths]}),
             **(
-                {}
-                if plugins is None
-                else {
-                    "plugins": [str(path) for path in plugins.paths],
-                    "skill_tool_skills": list(plugins.skills),
-                }
+                {"skill_tool_skills": list(plugins.skills)}
+                if plugins is not None and plugins.skill_tool
+                else {}
             ),
         )
         # Second, after `version` (decisions.md Q8).

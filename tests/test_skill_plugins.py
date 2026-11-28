@@ -179,6 +179,25 @@ def test_with_the_skill_tool_off_there_is_no_plugin_or_skill_tool(tmp_path: Path
     assert agent.load_skills(agent.QUERY_SKILLS, config.skills_dir) in str(options.system_prompt)
 
 
+def test_with_the_skill_tool_off_the_plugin_directories_still_load(tmp_path: Path) -> None:
+    """Spec: `[plugins].dirs` are each loaded as a local plugin, the Skill tool on or off (their
+    hooks and MCP servers work without it); only the Skill tool, its Skills and the built-in
+    plugin go."""
+    config = config_of(
+        tmp_path, f"[skills]\ntool = false\n\n[plugins]\ndirs = [{json.dumps(str(PLUGIN))}]\n"
+    )
+    plugins = agent.run_plugins(config, None)
+    assert plugins is not None
+    assert plugins.paths == (PLUGIN,)
+    assert plugins.skills == () and plugins.mounts == ()
+    task = agent.Task(text="t", type="query", workspace=tmp_path, duckdb=tmp_path / "x.duckdb")
+    settings = agent.ModelSettings.from_env({"DATA_AGENT_API_KEY": "k"})
+    options = agent.build_options(task, config, settings, [], lambda *_, **__: None)
+    assert options.plugins == [{"type": "local", "path": str(PLUGIN)}]
+    assert "Skill" not in (options.tools or [])
+    assert options.skills == []
+
+
 def test_the_builtin_plugin_lists_every_skill_directory() -> None:
     names = agent.plugin_skills(agent.SKILLS_DIR)
     on_disk = sorted(p.parent.name for p in agent.SKILLS_DIR.glob("*/SKILL.md"))

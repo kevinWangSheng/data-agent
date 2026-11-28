@@ -28,7 +28,7 @@ def load_config(config: str | EffectiveConfig) -> RunConfig:
     return from_effective(load_effective_config([LAYERS_DIR / f"{config}.toml"], {}, {}))
 
 
-TOOL_OFF = Path(__file__).parent / "fixtures" / "skill_tool_off.toml"
+TOOL_OFF = Path(__file__).parent / "skill_tool_off.toml"
 
 
 def tool_off_config(config: str) -> RunConfig:
