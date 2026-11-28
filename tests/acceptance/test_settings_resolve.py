@@ -426,7 +426,8 @@ def test_config_show_with_im_workspace_prints_that_workspace_s_chain(
 ) -> None:
     """org < workspace: the workspace's value over the org's, the channel's (3) and another
     workspace's left out. `--workspace DIR` beside it is still the directory whose project
-    config is read (ticket 143): the config naming the store is only there."""
+    config is read (ticket 143): the config naming the store is only there, and a key of it
+    shows that file's path as its source (test_config_cli.py's `config show` contract)."""
     stop_sessions(monkeypatch, tmp_path / "home")
     config, db = run_config_with_store(tmp_path, db_path=True, make_db=True)
     store = open_store(db, load_config([config], {}))
@@ -441,7 +442,9 @@ def test_config_show_with_im_workspace_prints_that_workspace_s_chain(
     run = run_cli(capsys, [*argv, "--im-workspace", workspace()])
     assert run.code == 0, run.stderr
     lines = shown(run.stdout)
-    assert lines.get("sources.shop.kind") == ('"duckdb"', "file"), lines.get("sources.shop.kind")
+    assert lines.get("sources.shop.kind") == ('"duckdb"', str(project_file)), lines.get(
+        "sources.shop.kind"
+    )
     assert lines.get("limits.max_turns.query") == ("5", "workspace"), lines.get(
         "limits.max_turns.query"
     )
@@ -496,3 +499,66 @@ def test_a_web_run_is_given_the_store_s_settings(
             leaves = run_config_leaves(started.args)
             assert leaves.get("limits.max_turns.query") == 7, leaves.get("limits.max_turns.query")
             assert leaves.get("instructions.text") == "ORG-INSTRUCTIONS"
+
+
+MCP_SERVERS = "".join(
+    f'[mcp.servers.{name}]\ntype = "http"\nurl = "https://mcp.example/{name}"\n'
+    'allowedTools = ["*"]\n\n'
+    for name in ("acme", "notes", "wiki")
+)
+
+
+@TICKET_158
+def test_a_run_is_given_only_what_its_settings_open(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`chat.sources` and `chat.mcp` open some of the deployment's sources and servers to a run,
+    `instructions.text` is what its model is told (ticket 158 "设置作用到运行"): the session the
+    run starts has the open ones, all of them, and the text; not only the config files it is
+    started with. A conversation's turn in local mode, so the org layer; a channel's turn is
+    test_settings_im.py's (ticket 161)."""
+    from fastapi.testclient import TestClient
+    from settings_support import (
+        build_shop_duckdb,
+        data_sources_of,
+        mcp_servers_of,
+        prompt_of,
+        replay_run,
+        served,
+    )
+
+    stop_sessions(monkeypatch, tmp_path / "home")
+    runs = tmp_path / "srv" / "runs"
+    db = runs / "settings.sqlite"
+    sources = "".join(
+        f'[sources.{name}]\nkind = "duckdb"\n'
+        f"path = {toml_path(build_shop_duckdb(tmp_path / f'{name}.duckdb'))}\n\n"
+        for name in ("shop2", "shop3")
+    )
+    config = shop_config(tmp_path, f"[server]\ndb_path = {toml_path(db)}\n\n{sources}{MCP_SERVERS}")
+    runs.mkdir(parents=True)
+    store = open_store(db, load_config([config], {}))
+    store.set(ORG, "chat.sources", ["shop", "shop3"], by=BY)
+    store.set(ORG, "chat.mcp", ["acme", "wiki"], by=BY)
+    store.set(ORG, "instructions.text", "ORG-INSTRUCTIONS", by=BY)
+    store.set(workspace(), "instructions.text", "WORKSPACE-INSTRUCTIONS", by=BY)
+    with served(tmp_path / "srv", monkeypatch, capsys, ["--config", str(config)]) as server:
+        web = server.web
+        assert web is not None, f"the server did not start (exit {server.code!r}): {server.stderr}"
+        with TestClient(web.app) as client:
+            response = client.post("/api/conversations", json={})
+            assert response.status_code == 201, response.text
+            conversation = response.json()["id"]
+            response = client.post(
+                f"/api/conversations/{conversation}/messages", json={"text": "How many orders?"}
+            )
+            assert response.status_code == 201, response.text
+        args = web.only_args()
+        web.finish()
+
+    session = replay_run(tmp_path / "replay", args, capsys, monkeypatch).session()
+    assert data_sources_of(session) == {"shop", "shop3"}
+    assert mcp_servers_of(session) == {"acme", "wiki"}
+    prompt = prompt_of(session)
+    assert "ORG-INSTRUCTIONS" in prompt, prompt[-2000:]
+    assert "WORKSPACE-INSTRUCTIONS" not in prompt, prompt[-2000:]

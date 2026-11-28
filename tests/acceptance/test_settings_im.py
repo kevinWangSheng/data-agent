@@ -14,7 +14,10 @@ started with (`--config`, `Launcher.config_args`). One test reads them where the
 them: it starts `data-agent run` in-process with a turn's own arguments (only `--events-dir`
 moved; Docker stubbed, the session stopped at the SDK's client, as test_config_event.py's seam)
 and reads its `config` event (ticket 146; the event's format pinned by test_config_event.py).
-Elsewhere the conversations are a stand-in.
+The same replay (`settings_support.replay_run`) gives the session a turn's run starts: the MCP
+servers and data sources it has (`mcp_servers_of`, `data_sources_of`) and what the model is told
+(`prompt_of`), so a turn is checked to use only what its settings open, not only to carry the
+keys. Elsewhere the conversations are a stand-in.
 
 Contract 7, the platform and the adapter (human-reviewed with ticket 157):
 
@@ -87,18 +90,22 @@ from settings_support import (
     TELEGRAM_GROUP,
     TELEGRAM_USER,
     FakePlatform,
+    Replay,
+    Session,
     Web,
     build_shop_duckdb,
     channel,
+    data_sources_of,
     finish_im_run,
     has_field,
     incoming,
     load_config,
-    no_docker,
+    mcp_servers_of,
     open_store,
     platform_user,
+    prompt_of,
     read_events,
-    run_cli,
+    replay_run,
     run_config_leaves,
     served,
     settings_attr,
@@ -303,22 +310,31 @@ async def test_overrides_hold_for_the_thread_until_changed(
 async def config_event_of(
     root: Path, args: list[str], capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> dict[str, Any]:
-    """The `config` event of `data-agent run` started in-process with a turn's own arguments, its
-    events under `root` (the turn's `--events-dir` holds the fake run's), Docker stubbed and the
-    session stopped at the SDK's client; the event comes second, after `version`
-    (test_config_event.py). In a worker thread: the run calls `asyncio.run`, and this test's
-    loop is running."""
-    stop_sessions(monkeypatch, root / "home")
-    no_docker(monkeypatch)
-    args = list(args)
-    args[args.index("--events-dir") + 1] = str(root / "events")
-    run = await asyncio.to_thread(run_cli, capsys, ["run", *args])
-    files = sorted((root / "events").glob("*.jsonl"))
-    assert len(files) == 1, f"no event file (exit {run.code!r}): {run.stderr[-2000:]}"
-    events = read_events(root / "events")
+    """The `config` event of a turn replayed (`replay_run`) under `root` (the turn's
+    `--events-dir` holds the fake run's); the event comes second, after `version`
+    (test_config_event.py)."""
+    replay = await replayed(root, args, capsys, monkeypatch)
+    files = sorted(replay.events_dir.glob("*.jsonl"))
+    assert len(files) == 1, f"no event file (exit {replay.run.code!r}): {replay.run.stderr[-2000:]}"
+    events = read_events(replay.events_dir)
     kinds = [event.get("type") for event in events]
     assert kinds[1:2] == ["config"], f"the second event is no config event: {kinds}"
     return events[1]
+
+
+async def replayed(
+    root: Path, args: list[str], capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> Replay:
+    """`replay_run` in a worker thread: the run calls `asyncio.run`, and this test's loop is
+    running."""
+    return await asyncio.to_thread(replay_run, root, args, capsys, monkeypatch)
+
+
+async def session_of(
+    root: Path, args: list[str], capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> Session:
+    """The session a turn's run starts, replayed under `root`."""
+    return (await replayed(root, args, capsys, monkeypatch)).session()
 
 
 @TICKET_161
@@ -423,6 +439,12 @@ async def test_an_override_out_of_bounds_is_refused_and_nothing_runs(
         reset = p.turn(2)
         assert (reset.get("chat.sources"), reset.get("chat.mcp")) == (opened_sources, opened_mcp)
         assert reset.get("limits.effort") == "high"
+        turns = [started.args for started in p.web.started]
+    # What the runs are given, beside what they are started with: the open ones, all of them.
+    run = await session_of(tmp_path / "replay0", turns[0], capsys, monkeypatch)
+    assert (data_sources_of(run), mcp_servers_of(run)) == ({"shop3"}, {"wiki"})
+    run = await session_of(tmp_path / "replay2", turns[2], capsys, monkeypatch)
+    assert (data_sources_of(run), mcp_servers_of(run)) == (set(opened_sources), set(opened_mcp))
 
 
 @TICKET_161
@@ -430,23 +452,30 @@ async def test_instructions_are_pinned_when_the_thread_starts(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     with product(tmp_path, monkeypatch, capsys) as p:
-        p.store.set(channel(SALES), "instructions.text", "OLD", by=BY)
+        p.store.set(channel(SALES), "instructions.text", "OLD-INSTRUCTIONS", by=BY)
         fake = FakePlatform("slack")
         await product_bot(p, fake)
         await fake.deliver(incoming("How many orders?"))
-        assert p.turn(0).get("instructions.text") == "OLD"
+        assert p.turn(0).get("instructions.text") == "OLD-INSTRUCTIONS"
         p.web.finish()
 
-        p.store.set(channel(SALES), "instructions.text", "NEW", by=platform_user(BOB))
+        p.store.set(channel(SALES), "instructions.text", "NEW-INSTRUCTIONS", by=platform_user(BOB))
         p.store.set(channel(SALES), "limits.effort", "high", by=platform_user(BOB))
         await fake.deliver(incoming("And last month?", mentioned=False))
         again = p.turn(1)
-        assert again.get("instructions.text") == "OLD"
+        assert again.get("instructions.text") == "OLD-INSTRUCTIONS"
         assert again.get("limits.effort") == "high"
         p.web.finish()
 
         await fake.deliver(incoming("How many customers?", thread="T2"))
-        assert p.turn(2).get("instructions.text") == "NEW"
+        assert p.turn(2).get("instructions.text") == "NEW-INSTRUCTIONS"
+        turns = [started.args for started in p.web.started]
+    # The model is told them: the thread's pinned text, not the one set since.
+    for index, (told, not_told) in enumerate([("OLD", "NEW"), ("OLD", "NEW"), ("NEW", "OLD")]):
+        run = await session_of(tmp_path / f"replay{index}", turns[index], capsys, monkeypatch)
+        prompt = prompt_of(run)
+        assert f"{told}-INSTRUCTIONS" in prompt, f"turn {index + 1}: {prompt[-2000:]}"
+        assert f"{not_told}-INSTRUCTIONS" not in prompt, f"turn {index + 1}: {prompt[-2000:]}"
 
 
 # --- Where a message's settings come from (S2, S5, S6) --------------------------------------------
@@ -523,11 +552,19 @@ async def test_each_platform_s_message_resolves_to_its_own_scopes(
             await fake.deliver(message)
             assert p.turn(index).get("instructions.text") == expected, (index, expected)
             p.web.finish()
+        turns = [started.args for started in p.web.started]
         # In the channel the workspace's effort; in Alice's direct chat her own (S2).
         assert p.turn(0).get("limits.effort") == "high"
         assert p.turn(1).get("limits.effort") == "low"
         # A personal layer holds behaviour keys only; access and spend keys are not taken from it.
         assert p.turn(1).get("limits.max_budget_usd") != 0.5
+    # The model is told its scope's instructions, and no other scope's.
+    for index, (_, _, expected) in enumerate(cases):
+        run = await session_of(tmp_path / f"replay{index}", turns[index], capsys, monkeypatch)
+        prompt = prompt_of(run)
+        assert expected in prompt, f"turn {index + 1}: {prompt[-2000:]}"
+        others = [text for text in marks.values() if text != expected and text in prompt]
+        assert others == [], f"turn {index + 1} is told {others}"
 
 
 @TICKET_161

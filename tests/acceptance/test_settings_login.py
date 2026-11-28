@@ -40,7 +40,8 @@ Contract 5, signing in (human-reviewed with ticket 157):
   organisation admin (detail 12).
 
 A run from the web by a signed-in person is given org < their workspace < their own layer
-(detail 5).
+(detail 5): in the config files it is started with, and in what its session is told
+(`settings_support.replay_run`: `data-agent run` in-process with the run's own arguments).
 """
 
 import logging
@@ -84,6 +85,8 @@ from settings_support import (
     patch_async_web_client,
     patch_attr,
     platform_user,
+    prompt_of,
+    replay_run,
     run_config_leaves,
     served,
     set_cookies,
@@ -383,10 +386,13 @@ def test_a_signed_in_persons_web_run_has_their_workspace_and_personal_settings(
         signed_in(client, slack, ALICE)
         response = client.post("/api/runs", json=FORM)
         assert response.status_code == 201, response.text
-        leaves = run_config_leaves(web.only_args())
+        args = web.only_args()
+        leaves = run_config_leaves(args)
     assert leaves.get("limits.max_turns.query") == 30
     assert leaves.get("limits.effort") == "high"
     assert leaves.get("instructions.text") == "ALICE-ONLY"
+    prompt = prompt_of(replay_run(tmp_path / "replay", args, capsys, monkeypatch).session())
+    assert "ALICE-ONLY" in prompt and "BOB-ONLY" not in prompt, prompt[-2000:]
 
 
 # --- Local mode: no sign-in (guards, detail 12) ---------------------------------------------------

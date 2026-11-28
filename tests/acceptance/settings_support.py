@@ -703,6 +703,71 @@ def run_config_leaves(args: Sequence[str]) -> dict[str, Any]:
     return leaves
 
 
+# --- What a run is given: a web or IM run replayed ---------------------------------------------
+
+
+@dataclass
+class Replay:
+    """`data-agent run` started in-process with a web or IM run's own arguments."""
+
+    run: CliRun
+    sessions: list[Session]
+    events_dir: Path
+
+    def session(self) -> Session:
+        assert len(self.sessions) == 1, (
+            f"expected one session, got {len(self.sessions)} (exit {self.run.code!r}): "
+            f"{self.run.stderr[-2000:]}"
+        )
+        return self.sessions[0]
+
+
+def replay_run(
+    root: Path,
+    args: Sequence[str],
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> Replay:
+    """A run started (`StartRun` takes `args` and `cwd`) is given its settings through its
+    arguments only; this starts `data-agent run` with them, only `--events-dir` moved under
+    `root`, Docker stubbed and the session stopped at the SDK's client, each session's data-server
+    config file read while it exists (`server_config_probe`). Blocking: from a test's running
+    loop call it in a worker thread, as the run calls `asyncio.run`."""
+    capture = stop_sessions(monkeypatch, root / "home")
+    capture.probe = server_config_probe
+    no_docker(monkeypatch)
+    args = list(args)
+    args[args.index("--events-dir") + 1] = str(root / "events")
+    run = run_cli(capsys, ["run", *args])
+    return Replay(run, capture.sessions, root / "events")
+
+
+def mcp_servers_of(session: Session) -> set[str]:
+    """The MCP servers a run's session has besides our own data server (`[mcp.servers.*]`)."""
+    servers = session.options.mcp_servers
+    assert isinstance(servers, dict), servers
+    assert "data" in servers, f"no data server in {sorted(servers)}"
+    return set(servers) - {"data"}
+
+
+def data_sources_of(session: Session) -> set[str]:
+    """The data sources the session's data server is given: its `--source` entries and the
+    `[sources.*]` of its `--config` file (with one source, that one alone, `cli.server_config`)."""
+    servers = session.options.mcp_servers
+    assert isinstance(servers, dict) and isinstance(servers.get("data"), dict), servers
+    args = [str(arg) for arg in servers["data"].get("args", [])]
+    probed = session.probed
+    assert isinstance(probed, dict), f"the data server's config was not read: {probed!r}"
+    named = {str(key).split(".")[1] for key in probed if str(key).startswith("sources.")}
+    return set(flag_values(args, "--source")) | named
+
+
+def prompt_of(session: Session) -> str:
+    """What the model is told: the session's system prompt and its prompt."""
+    system = session.options.system_prompt
+    return (system if isinstance(system, str) else json.dumps(system)) + "\n" + session.prompt
+
+
 @dataclass
 class Served:
     """`data-agent web` run in-process with `uvicorn.run` and the IM service stood in for."""
