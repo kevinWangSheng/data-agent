@@ -39,9 +39,10 @@ from mcp.client.stdio import stdio_client
 from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import CallToolResult, TextContent
-from run_configs import load_config
+from run_configs import layer_path, load_config
 
 from data_agent import agent, run_config
+from data_agent.config import load_effective_config
 from data_agent.gateway import TIMEOUT_SECONDS
 from data_agent.run_config import skills_path
 from data_agent.sandbox import DockerSandbox, Execution, LocalSandbox
@@ -1096,9 +1097,12 @@ async def test_rerun_under_other_conditions_refuses_to_mix_them(
     seen: list[dict[str, Any]] = []
     monkeypatch.setattr(dab, "query", scripted(["x", "y"], seen))
     query = dab.load_query(dab_root, "toyset", "1", hints=change.get("hints", True))
-    config = load_config(change.get("config", CONFIG))
+    # The environment folds into the effective config, as `evals dab` loads it (`run_cli`).
+    env = change.get("env", ENV)
+    layer = Path(layer_path(change.get("config", CONFIG)))
+    config = load_config(load_effective_config([layer], env, {}))
     with pytest.raises(dab.ConditionsChanged, match=field):
-        await dab.run_query(dab_root, query, config, out, 2, change.get("env", ENV))
+        await dab.run_query(dab_root, query, config, out, 2, env)
     assert seen == []  # nothing ran, not even the missing run 1
     assert len(json.loads((out / "submission.json").read_text())) == 1
 

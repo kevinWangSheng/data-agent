@@ -26,6 +26,7 @@ from claude_agent_sdk import (
 from run_configs import load_config
 
 from data_agent import run_config, trace_relay, tracing
+from data_agent.agent import Price, backstop_usd
 from data_agent.config import load_effective_config
 from data_agent.events import EventLog
 from data_agent.trace_relay import RelayReport
@@ -262,29 +263,40 @@ async def test_the_result_records_the_runs_end_before_the_export_waits(
 async def test_the_run_takes_its_models_from_the_effective_config(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """As `data-agent run`'s (ticket 165): a model the files DAB merges set is the session's,
-    not the code default's."""
+    """As `data-agent run`'s (ticket 165): a model the files DAB merges set is the session's, not
+    the code default's; its price caps the run, its key is masked, and a rerun on the same out
+    matches the finished runs by it."""
+    key = "acme-key-" + "Qz81"
     seen: list[ClaudeAgentOptions] = []
-    session = one_step_session()
 
     async def fake_query(*, prompt: str, options: ClaudeAgentOptions) -> AsyncIterator[Any]:
+        del prompt
         seen.append(options)
-        async for message in session(prompt=prompt, options=options):
-            yield message
+        yield AssistantMessage(content=[TextBlock(text=f"the key is {key}")], model="m")
+        yield result_message()
 
     monkeypatch.setattr(dab, "query", fake_query)
     monkeypatch.setattr(dab, "git_commit", lambda: "c0ffee")
+    monkeypatch.setattr(dab, "dab_commit", lambda _root: "f00d")
     models = tmp_path / "models.toml"
     models.write_text(
-        '[models.acme-large]\nbase_url = "https://llm.example/a"\n'
+        '[models.acme-large]\nbase_url = "https://llm.example/a"\napi_key = "${ACME_KEY}"\n'
         "input_price = 2.0\ncache_read_price = 0.2\noutput_price = 8.0\n"
         '[roles]\nmain = "acme-large"\n'
     )
-    env = {"DATA_AGENT_API_KEY": "k"}
+    env = {"DATA_AGENT_API_KEY": "k", "ACME_KEY": key}
     files = [*run_config.profile_files("dab", "no-context"), models]
     config = run_config.load_config(load_effective_config(files, env, {}))
     root = make_dab(tmp_path / "dab")
     query = dab.load_query(root, "toyset", "1", hints=False)
-    await dab.run_query(root, query, config, tmp_path / "out", 1, env)
+    out = tmp_path / "out"
+    await dab.run_query(root, query, config, out, 1, env)
     assert seen[0].model == "acme-large"
     assert seen[0].env["ANTHROPIC_BASE_URL"] == "https://llm.example/a"
+    price = Price(input=2.0, cached_input=0.2, output=8.0)
+    assert seen[0].max_budget_usd == backstop_usd(config.max_budget_usd, price)
+    [events_file] = out.rglob("events.jsonl")
+    assert key not in events_file.read_text()
+    # The second run of the query: the first is matched by its model, not refused.
+    await dab.run_query(root, query, config, out, 2, env)
+    assert len(seen) == 2
