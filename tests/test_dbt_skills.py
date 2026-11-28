@@ -622,6 +622,7 @@ def test_dbt_prompt_teaches_no_project_dir_flags() -> None:
         docker_paths_note="",
         task="t",
         task_file_note="",
+        dbt_rule="",
     )
     assert "--project-dir" not in text
     assert "--profiles-dir" not in text
@@ -640,6 +641,7 @@ def test_dbt_prompt_keeps_an_existing_profile_and_allows_creating_one_the_task_a
         docker_paths_note="",
         task="t",
         task_file_note="",
+        dbt_rule="",
     )
     assert "Do not edit `profiles.yml`." not in text
     assert "Do not edit an existing `profiles.yml`; create one when the task asks for it." in text

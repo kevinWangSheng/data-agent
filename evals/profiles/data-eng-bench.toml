@@ -52,6 +52,23 @@ claude_code_config = false
 dirs = []
 enabled = []
 
+# The prompts these runs had before ticket 148 (decisions.md Q2, Q8), also on jaffle's dbt cases.
+# data-eng-bench's tasks ask to print `DB_TYPE` (tickets 55, 100): one more sentence of the dbt
+# prompt. The task file note only with the verifier layer on (ticket 32), so runs without the
+# layer stay comparable with earlier ones. The answer rule, as dab.toml (a query run's only).
+[prompts]
+dbt_rule = """\
+When the task asks you to print `DB_TYPE`, run `echo $DB_TYPE` as a sandbox_exec call of its \
+own."""
+task_file_note = "with_verifiers"
+answer_rule = """\
+End with a final message that gives the answer first. The answer holds only what the task asks \
+for: no rows, columns or entities it did not ask about. Put each value right after its name, with \
+no other column between them. Write names and text exactly as they appear in the data; do not \
+shorten them or add an ellipsis. After the answer, state your assumptions in short sentences: no \
+tables, no alternative answers or alternative methods.
+"""
+
 # An evaluation stays offline (AGENTS.md: no --network on any evaluation entry).
 [policy]
 network = false

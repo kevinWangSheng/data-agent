@@ -55,7 +55,7 @@ from claude_agent_sdk.types import HookEvent, McpStdioServerConfig
 
 from data_agent import sandbox as sandboxes
 from data_agent import tracing, verifier_v2
-from data_agent.config import EffectiveConfig, default_config
+from data_agent.config import EffectiveConfig, Key, default_config
 from data_agent.context_tools import (
     Dictionary,
     DictionaryBuild,
@@ -83,6 +83,7 @@ from data_agent.sandbox import (
     Backend,
     SandboxRun,
     docker_lifecycle,
+    docs_mounts,
     reaches_local_commands,
 )
 from data_agent.tool_annotations import CHAT_ENV
@@ -216,16 +217,15 @@ The text answer must be complete without the charts: they only add to it, so nev
 the chart" in place of a result.
 """
 
-# The final-answer rule of query tasks, shared with the DAB runner's task prompt (ticket 68):
-# correct answers were hard to read when another column sat between a name and its value, a name
-# was cut short, or a table of other candidates stood beside the answer (ADR-0005 Update
-# 2026-11-14). Both prompts go through `str.format`, so the rule holds no braces.
-ANSWER_RULE = """\
-End with a final message that gives the answer first. The answer holds only what the task asks \
-for: no rows, columns or entities it did not ask about. Put each value right after its name, with \
-no other column between them. Write names and text exactly as they appear in the data; do not \
-shorten them or add an ellipsis. After the answer, state your assumptions in short sentences: no \
-tables, no alternative answers or alternative methods.
+# The product's final-answer rule of query tasks (ticket 148, decisions.md Q8), the end of the
+# query prompt unless `[prompts].answer_rule` gives another. The evaluations' config files give
+# theirs (`evals/profiles/*.toml`): the rule of ticket 68, written for DAB's grader (no tables, no
+# alternatives; ADR-0005 Update 2026-11-14), which a user reading an answer does not need.
+PRODUCT_ANSWER_RULE = """\
+End with a final message that gives the answer first. Write names and values exactly as they \
+appear in the data. Show several rows or values as a table when that is easier to read. After the \
+answer, state the assumptions you made, such as how you read the question, which rows you \
+counted, or which period you used.
 """
 
 # The query prompts' line on code (ticket 100), shared with the DAB runner's task prompt.
@@ -270,8 +270,7 @@ Workspace (your working directory): {workspace}
 {task}
 </task>
 
-"""
-    + ANSWER_RULE
+{answer_rule}"""
 )
 # The query prompt of a run with `--charts`.
 CHARTS_QUERY_PROMPT = QUERY_PROMPT.replace(SANDBOX_RULE, CHARTS_SANDBOX_RULE)
@@ -302,9 +301,8 @@ Run dbt against the database with `dbt_execute`, which finds the project in the 
 it with `project_dir` when the workspace holds several). Run \
 every other command (Python, scripts, `dbt parse`, `dbt ls`, `dbt deps`) with `sandbox_exec`, \
 which starts in the workspace. Do not edit an existing `profiles.yml`; create one when the task \
-asks for it. When the task asks you to print `DB_TYPE`, run `echo $DB_TYPE` as a sandbox_exec \
-call of its own. List, read and search files with the Glob, Read and Grep tools, and change them \
-with Write and Edit, not with shell commands.
+asks for it. {dbt_rule}List, read and search files with the Glob, Read and Grep tools, and change \
+them with Write and Edit, not with shell commands.
 
 <task>
 {task}
@@ -315,13 +313,26 @@ then the assumptions you made.
 """
 
 
-# Added to DBT_PROMPT only when the verifier layer is on (ticket 32); otherwise the prompt is the
-# same as before, so runs without the layer stay comparable with earlier ones.
+# Added to DBT_PROMPT on every product dbt run (ticket 148); an evaluation's config file
+# (`[prompts].task_file_note = "with_verifiers"`) adds it only when the verifier layer is on, as
+# before (ticket 32), so its runs without the layer stay comparable with earlier ones.
 TASK_FILE_NOTE = """
 The task above is also saved, read-only, at {path}. Open it with the Read tool (Glob cannot \
 reach it), and re-read it there whenever you need its exact wording, for example after \
 your context is compacted.
 """
+
+# The system prompt's sections for the business context a config gives (ticket 148), each only
+# when there is some: the data sources' `description` and `docs` (spec "分节" `[sources.<名字>]`),
+# then the text of the `[instructions].files`. The user's text is added as it is, never through
+# `str.format`.
+SOURCES_HEADING = "## Data sources"
+SOURCES_INTRO = (
+    "What the user says about the data sources. A docs directory is read-only: read it with the "
+    "Read, Glob and Grep tools at the path given."
+)
+INSTRUCTIONS_HEADING = "## Instructions"
+INSTRUCTIONS_INTRO = "The user's instructions for this work. Follow them."
 
 
 @contextmanager
@@ -1600,21 +1611,112 @@ def database_line(task: Task) -> str:
     return f"one of {', '.join(named)}"
 
 
+def answer_rule(config: RunConfig) -> str:
+    """`[prompts].answer_rule`, else the product's; ending in one newline, as the prompt's last
+    line."""
+    given = config_value(config, "prompts.answer_rule")
+    return (PRODUCT_ANSWER_RULE if given is None else given).strip() + "\n"
+
+
+def dbt_rule(config: RunConfig) -> str:
+    """`[prompts].dbt_rule` as a sentence of the dbt prompt's command paragraph (the space after
+    it the code's), empty when unset."""
+    given = config_value(config, "prompts.dbt_rule")
+    return f"{given.strip()} " if given and given.strip() else ""
+
+
+def saves_task_file(task_type: str, config: RunConfig) -> bool:
+    """Whether the run saves its task to a file of its own and names it in the task prompt: a dbt
+    run, always, unless `[prompts].task_file_note = "with_verifiers"` (the evaluations') and the
+    verifier layer is off."""
+    if task_type != "dbt":
+        return False
+    if config_value(config, "prompts.task_file_note") == "with_verifiers":
+        return uses_verifiers(task_type, config)
+    return True
+
+
+def config_value(config: RunConfig, key: str) -> Any:
+    """A key of the run's effective config (the code defaults for a run config built in code)."""
+    return (config.effective or default_config()).value(key)
+
+
+class SourceContext(NamedTuple):
+    """What the config says about one of the run's data sources (`[sources.<name>]`)."""
+
+    name: str
+    description: str | None
+    docs: Path | None
+    # Where sandbox_exec sees `docs` in a docker sandbox (`sandbox.docs_mounts`).
+    mount: str | None = None
+
+
+def source_contexts(task: Task, config: RunConfig) -> list[SourceContext]:
+    """The run's data sources that have a `description` or `docs`, in the task's order; looked
+    up by name in the effective config (a source given only as `--duckdb` has none)."""
+    effective = config.effective or default_config()
+    found: list[SourceContext] = []
+    for source in task.databases:
+        entry = effective.value(Key(("sources", source.name))) or {}
+        description = entry.get("description") or None
+        docs = entry.get("docs")
+        if description or docs:
+            resolved = None if docs is None else Path(docs).resolve()
+            found.append(SourceContext(source.name, description, resolved))
+    mounts = docs_mounts({c.name: c.docs for c in found if c.docs is not None})
+    return [c._replace(mount=mounts.get(c.name)) for c in found]
+
+
+def instruction_texts(config: RunConfig) -> list[str]:
+    """The text of each `[instructions].files` entry, in order (`config.check_context` has
+    checked that each is a file)."""
+    files = config_value(config, "instructions.files") or []
+    return [Path(path).read_text(encoding="utf-8").strip() for path in files]
+
+
+def context_prompt(task: Task, config: RunConfig, docker: bool) -> str:
+    """The system prompt's data source and instructions sections; empty without either.
+    `docker`: sandbox_exec runs in a container, which sees each docs directory at its mount."""
+    sections: list[str] = []
+    contexts = source_contexts(task, config)
+    if contexts:
+        lines = [f"\n{SOURCES_HEADING}\n", SOURCES_INTRO, ""]
+        for context in contexts:
+            lines.append(
+                f"- `{context.name}`" + (f": {context.description}" if context.description else "")
+            )
+            if context.docs is not None:
+                where = f"  Docs: {context.docs}"
+                if docker and context.mount:
+                    where += f" (in `sandbox_exec`: {context.mount})"
+                lines.append(where)
+        sections.append("\n".join(lines) + "\n")
+    texts = [text for text in instruction_texts(config) if text]
+    if texts:
+        sections.append(
+            f"\n{INSTRUCTIONS_HEADING}\n\n{INSTRUCTIONS_INTRO}\n\n" + "\n\n".join(texts) + "\n"
+        )
+    return "".join(sections)
+
+
 def system_prompt(
     task: Task,
     config: RunConfig,
     chat: bool = False,
     skills_root: str | None = None,
     charts: bool = False,
+    docker: bool = False,
 ) -> str:
     """`chat`: a conversation turn, which may ask the user (`CLARIFICATION_PROMPT`).
     `skills_root`: where sandbox commands see the Skill directory (`load_skills`). `charts`: a
-    run with display_chart (`CHARTS_PROMPT`)."""
+    run with display_chart (`CHARTS_PROMPT`). `docker`: sandbox_exec runs in a container
+    (`context_prompt`)."""
     base = DBT_SYSTEM_PROMPT if task.type == "dbt" else SYSTEM_PROMPT
     names = injected_skills(task.type, config, task.dialects)
     prompt = base.format(server=MCP_SERVER)
     if task.several:
         prompt += DATABASES_PROMPT.format(server=MCP_SERVER, databases=database_list(task))
+    prompt += context_prompt(task, config, docker)
     if names:
         prompt += SKILLS_PROMPT.format(skills=load_skills(names, config.skills_dir, skills_root))
     if uses_verifiers(task.type, config):
@@ -1856,6 +1958,8 @@ def build_options(
     else:
         budget = turn_budget or TurnBudget(config.max_turns[task.type])
         max_turns = budget.max_turns
+    docker = sandbox is not None and sandbox.backend == "docker"
+    contexts = source_contexts(task, config)
     server: McpStdioServerConfig = {
         "type": "stdio",
         "command": sys.executable,
@@ -1875,11 +1979,23 @@ def build_options(
             *(sandbox.server_args() if sandbox else ()),
             *(dbt.server_args() if dbt else ()),
             *(("--charts",) if charts else ()),
+            # The docs directories a docker sandbox mounts read-only (ticket 148).
+            *(
+                arg
+                for context in (contexts if docker else ())
+                if context.docs is not None and context.mount is not None
+                for arg in ("--docs", context.mount, str(context.docs))
+            ),
         ],
     }
     tools = BUILTIN_TOOLS
     guard = guard_recorder(
-        workspace_guard(task.workspace, readable=(task_file,) if task_file else ()), guarded
+        workspace_guard(
+            task.workspace,
+            readable=(task_file,) if task_file else (),
+            read_dirs=[context.docs for context in contexts if context.docs is not None],
+        ),
+        guarded,
     )
     hooks = [HookMatcher(matcher="|".join(FILE_TOOLS), hooks=[guard])]
     all_hooks: dict[HookEvent, list[HookMatcher]] = {"PreToolUse": hooks}
@@ -1943,8 +2059,9 @@ def build_options(
             task,
             config,
             chat=turn is not None,
-            skills_root=SKILLS_MOUNT if sandbox and sandbox.backend == "docker" else None,
+            skills_root=SKILLS_MOUNT if docker else None,
             charts=charts,
+            docker=docker,
         ),
         cwd=str(task.workspace.resolve()),
         tools=tools,
@@ -2365,6 +2482,57 @@ def check_no_credentials(task: Task) -> None:
         )
 
 
+def check_docs_outside(task: Task, contexts: Sequence[SourceContext]) -> None:
+    """ConfigError when a data source's docs directory and the workspace contain one another
+    (ticket 148): docs inside the workspace could be changed there, by the file tools and the
+    sandbox, though the agent is told they are read-only."""
+    workspace = task.workspace.resolve()
+    for context in contexts:
+        if context.docs is not None and (
+            context.docs.is_relative_to(workspace) or workspace.is_relative_to(context.docs)
+        ):
+            raise ConfigError(
+                f"[sources.{context.name}].docs {context.docs} and the workspace {workspace} "
+                "contain one another; the docs stay read-only only outside the workspace, so "
+                "move them out of it"
+            )
+
+
+def check_docs(task: Task, contexts: Sequence[SourceContext]) -> None:
+    """ConfigError when a data source's docs directory, which the docker sandbox mounts
+    read-only (ticket 148), holds a credential file, a DuckDB file by name or one of the run's
+    own DuckDB files under any name (the sandbox holds no credentials and no database,
+    ADR-0010), or has a comma in its path (docker's `--mount` would split it)."""
+    declared = [source.duckdb.resolve() for source in task.databases if source.duckdb]
+    for context in contexts:
+        docs = context.docs
+        if docs is None:
+            continue
+        where = f"[sources.{context.name}].docs {docs}"
+        held = [path for path in declared if path.is_relative_to(docs)]
+        if held:
+            raise ConfigError(
+                f"{where} holds the run's DuckDB file {held[0]}, which the docker sandbox would "
+                "mount; keep database files out of the docs directory"
+            )
+        if "," in str(docs):
+            raise ConfigError(f"{where}: the docker sandbox cannot mount a path with a comma")
+        found = credential_files(docs)
+        if found:
+            shown = ", ".join(str(path) for path in found[:5]) + (", ..." if len(found) > 5 else "")
+            raise ConfigError(
+                f"{where} holds credential files ({shown}), which the docker sandbox would mount; "
+                "move them out of the docs directory"
+            )
+        for directory, _, names in docs.walk():
+            for name in names:
+                if named_or_linked(directory / name, is_duckdb_name):
+                    raise ConfigError(
+                        f"{where} holds the DuckDB file {directory / name}, which the docker "
+                        "sandbox would mount; keep database files out of the docs directory"
+                    )
+
+
 async def run(
     task: Task,
     config: RunConfig,
@@ -2414,6 +2582,8 @@ async def run(
         raise ConfigError("dbt is not on PATH; dbt tasks run the dbt the environment provides")
     settings = ModelSettings.from_env(env)
     langfuse = LangfuseSettings.from_env(env)
+    contexts = source_contexts(task, config)
+    check_docs_outside(task, contexts)
     if sandbox == "docker":
         # Looked up on the module, so a test can stand in for the docker CLI (fake_docker.py).
         if not sandboxes.docker_on_path():
@@ -2422,6 +2592,7 @@ async def run(
             )
         check_databases_outside(task)
         check_no_credentials(task)
+        check_docs(task, contexts)
     database_env: dict[str, str] = {}
     for variable in task.postgres_envs:
         # The URL variable goes into the SDK env on top of `sdk_env()`: a name a local sandbox
@@ -2480,7 +2651,11 @@ async def run(
         if sandbox_run is not None and sandbox_run.backend == "docker"
         else nullcontext()
     )
-    saving = saved_task(task.text, task.workspace) if verified else nullcontext()
+    saving = (
+        saved_task(task.text, task.workspace)
+        if saves_task_file(task.type, config)
+        else nullcontext()
+    )
     snapshotting = taken_snapshot(task.workspace) if verified else nullcontext()
     exporting = (
         nullcontext() if langfuse is None else RunExport(langfuse, trace_tier, secrets, names)
@@ -2554,6 +2729,8 @@ async def run(
             docker_paths_note=docker_paths_note(sandbox),
             task=task.text,
             task_file_note=TASK_FILE_NOTE.format(path=task_file) if task_file else "",
+            answer_rule=answer_rule(config),
+            dbt_rule=dbt_rule(config),
         )
         tools: dict[str, str] = {}
         guarded: set[str] = set()
