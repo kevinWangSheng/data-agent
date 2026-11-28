@@ -713,9 +713,11 @@ class Spend:
     when it stops, from the transcript the CLI wrote (`hooks`). The CLI's own subagents
     (activity summaries, compaction) are not counted here: a run the SDK ends prices them from
     `model_usage`, and its result says what this cap missed (`unmetered`). A transcript that
-    cannot be read is recorded as an error event and turns this cap off: what is left to count
-    would understate the spend, so the run ends through the SDK, under the SDK's cap, and its
-    result prices the SDK's `model_usage` (`result_fields`), as every run the SDK ends does.
+    cannot be read is recorded as an error event. With an SDK backstop (`backstop`) it turns this
+    cap off: what is left to count would understate the spend, so the run ends through the SDK,
+    under the SDK's cap, and its result prices the SDK's `model_usage` (`result_fields`), as
+    every run the SDK ends does. Without one (a free rate) this cap stays on, counting what it
+    can read, so a run always has a cap (ticket 165).
 
     The cap is checked only between two main-thread calls, after a call that used tools or hit
     its output limit, and not while a subagent runs: a run may pass it by its last main call and
@@ -796,7 +798,10 @@ class Spend:
                     "error",
                     source="spend",
                     error=f"{exc}; the price-table cap is off for the rest of the run, which "
-                    "ends through the SDK (its cap still on) and is priced from its model_usage",
+                    "ends through the SDK (its cap still on) and is priced from its model_usage"
+                    if self.backstop() is not None
+                    else f"{exc}; the run has no SDK cap (a free rate), so the price-table cap "
+                    "stays on, counting the spend it can read: this verifier's is not counted",
                 )
             finally:
                 self.running.discard(str(fields.get("agent_id")))
@@ -861,9 +866,17 @@ class Spend:
             return fields
         return fields | tools | {"cost_usd": fields["cost_usd"] + tools["tool_cost_usd"]}
 
+    def backstop(self) -> float | None:
+        """The cap handed to the SDK (`backstop_usd`), None for none."""
+        return backstop_usd(self.budget, self.price)
+
+    def capping(self) -> bool:
+        """Whether this cap is on: always, but after a failed transcript with an SDK cap."""
+        return not self.transcript_failed or self.backstop() is None
+
     def passed(self) -> bool:
         """Whether spend is over the budget, the cap being on."""
-        return not self.transcript_failed and self.cost_usd() > self.budget
+        return self.capping() and self.cost_usd() > self.budget
 
     def check(self) -> bool:
         """Whether the run is to stop now: the cap may be checked and spend is over it."""
@@ -2305,9 +2318,7 @@ def build_options(
         max_turns=max_turns,
         # Without a price there is no cap at all (decisions.md Q8): the SDK's own would price
         # the model at its fallback rates and stop the run at about 1/30 of the budget.
-        max_budget_usd=(
-            None if spend is None else backstop_usd(config.max_budget_usd, spend.price)
-        ),
+        max_budget_usd=None if spend is None else spend.backstop(),
         include_partial_messages=spend is not None,
         stderr=stderr.append,
     )

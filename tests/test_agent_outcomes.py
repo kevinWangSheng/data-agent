@@ -30,6 +30,7 @@ from run_configs import load_config
 
 from data_agent import agent
 from data_agent.agent import Outcome, Task
+from data_agent.config import load_effective_config
 from data_agent.run_config import RunConfig
 
 ENV = {"DATA_AGENT_API_KEY": "sk-test-secret", "DATA_AGENT_BASE_URL": "https://llm.example/x"}
@@ -633,6 +634,54 @@ async def test_transcript_failure_falls_back_to_the_sdks_model_usage(
     assert outcome.finished
     assert events[-1]["subtype"] == "success"
     assert events[-1]["cost_usd"] == pytest.approx((100_000 * 0.30 + 10_000 * 1.2) / 1e6)
+
+
+async def test_transcript_failure_without_an_sdk_backstop_keeps_the_price_table_cap(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A model with a free rate gets no SDK backstop (decisions.md "145 实测后定" 2), so a
+    verifier transcript that cannot be read leaves the price-table cap on, counting what it can
+    read (ticket 165): a run is never without a cap. The run stops once that passes the budget."""
+    monkeypatch.setattr(agent, "TRANSCRIPT_WAIT_S", 0.05)
+    path = tmp_path / "config.toml"
+    path.write_text(
+        "[models.free-cache]\ninput_price = 0.30\ncache_read_price = 0.0\noutput_price = 1.2\n"
+        '[roles]\nmain = "free-cache"\n'
+    )
+    models = agent.ModelSettings.from_config(load_effective_config([path], ENV, {}), ENV)
+    seen: list[ClaudeAgentOptions] = []
+    script = capped_script(
+        *call("m1", 1_000),
+        SubagentStart(),
+        SubagentStop(tmp_path / "missing.jsonl"),
+        TOOL_RESULT,
+        *call("m2", 1_000_000),
+        TOOL_RESULT,
+        *call("m3", 1, text="never reached"),
+        result(),
+    )
+
+    async def fake(*, prompt: str, options: ClaudeAgentOptions) -> AsyncIterator[Any]:
+        seen.append(options)
+        async for message in script(prompt=prompt, options=options):
+            yield message
+
+    monkeypatch.setattr(agent, "query", fake)
+    db = tmp_path / "x.duckdb"
+    duckdb.connect(str(db)).close()
+    task = Task(text="q", type="query", workspace=tmp_path, duckdb=db)
+    outcome = await agent.run(task, budget(0.005), tmp_path / "events", ENV, models=models)
+    events = [json.loads(line) for line in outcome.events_path.read_text().splitlines()]
+
+    assert seen[0].max_budget_usd is None
+    errors = [e for e in events if e["type"] == "error"]
+    assert [e["source"] for e in errors] == ["spend"]
+    assert "price-table cap stays on" in errors[0]["error"]
+    assert "never reached" not in outcome.events_path.read_text()
+    assert (events[-1]["subtype"], events[-1]["terminal_reason"]) == (
+        "error_max_budget_usd",
+        "budget_exhausted",
+    )
 
 
 async def test_unpriced_model_is_not_stopped_by_the_price_table(
