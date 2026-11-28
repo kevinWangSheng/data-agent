@@ -60,6 +60,7 @@ Branch: —
 - **网页运行的生效配置文件**：写进运行目录、交给子进程的那份不带 `[server].db_path`，否则子进程按第 11 条会在已解析好的频道或个人值上再叠一次组织层。
 - **迁移**：照常见做法用 `PRAGMA user_version` 或一张版本表，迁移按版本号顺序执行，启动时自动升级；备份即复制文件（S9）。
 - 只用 uv。每个 worktree 用自己的 `runs/` 目录和库文件。
+- **157 复核补的范围**：本工单的键还包括 `chat.sources`、`chat.mcp`、`instructions.text`、`[policy].max_budget_usd`（157 的测试要），May edit 照此放宽到 `config.py` 里这几个键的定义。**生效设置真的作用到运行**归本工单：`web/launcher.py` 的 `config_args` 和 `cli.py` 的 `run` 路径只把 `chat.sources` 开放的数据源、`chat.mcp` 开放的 MCP 服务器交给运行，`instructions.text` 进提示词（经 148 的 `## Instructions`，本工单可为此改 `agent.py` 里读说明文本的那一处）。个人层写访问类键：存储接受、解析时不算（spec"个人层只影响私聊里的行为类"）。存储在 `cli.py` 里 `uvicorn.run` 之前打开并播种，不依赖应用的 lifespan。
 
 ## Acceptance
 
@@ -70,6 +71,8 @@ Branch: —
 - [ ] 单元测试：库里组织层改了一个键（如 `[limits].max_turns.query`），网页表单一次运行、对话一轮、IM 一轮经替身 `start_run` 拿到的生效配置文件里是库里的值
 - [ ] `docs/setup.md` 写了 `db_path`、`org_admins`、两类键的划分、`config show` 的来源列
 - [ ] `make check` 通过
+- [ ] 一次频道运行的会话里只有 `chat.sources`、`chat.mcp` 开放的数据源和 MCP 服务器，`instructions.text` 在提示词里（157 的验收测试钉住；本工单的单元测试覆盖 CLI `run` 路径）。
+- [ ] 个人层的访问类键（如 `limits.max_budget_usd`）存得进、解析时不算（单元测试）。
 
 ## Evidence required
 
@@ -108,3 +111,4 @@ Branch: —
 - 2026-11-27（主会话）：按"建 settings 工单时主会话定的细节"第 3、5、6、11 条改票：会话索引只建表、由 161 写；网页运行用 组织 + 本人工作区 + 个人；161 前用默认工作区；单独 `run` 读组织层、`config show` 选作用域。去掉"`run` 读库""作用域没定"两条停止条件。
 - 2026-11-27（主会话）：**派工前要定**：141 的 `test_config_cli.py` 已钉 `config show --workspace DIR` = 找项目级配置的目录（143 同义），和本工单"`--workspace` 选 Slack 工作区作用域"冲突；验收测试合入后不改，本工单要换一个旗标名。派 158 前由人定。
 - 2026-11-28（主会话）：`config show` 选看工作区作用域的参数定为 `--im-workspace`（`--workspace DIR` 保留 143 的意思）；`--channel`、`--user` 不变（`decisions.md`"主会话定"第 2 条）。正文里写 `--workspace` 作用域的地方都按这个读。
+- 2026-11-28（主会话）：按 157 合并前契约复核补（键的范围、设置作用到运行、个人层访问类键、存储不靠 lifespan）。
