@@ -50,7 +50,6 @@ from claude_agent_sdk.types import McpStdioServerConfig
 
 from data_agent import sandbox
 from data_agent.agent import (
-    ANSWER_RULE,
     DOCKER_PATHS_RULE,
     EFFORTS,
     MCP_SERVER,
@@ -63,6 +62,7 @@ from data_agent.agent import (
     ModelSettings,
     Task,
     TurnBudget,
+    answer_rule,
     build_options,
     capped,
     config_event,
@@ -124,8 +124,7 @@ Workspace (your working directory): {workspace}
 {description}
 </database_description>
 
-"""
-    + ANSWER_RULE
+{answer_rule}"""
 )
 
 
@@ -324,9 +323,12 @@ def system_prompt(dab_query: DabQuery, config: RunConfig) -> str:
     return prompt
 
 
-def task_prompt(dab_query: DabQuery, workspace: Path, max_turns: int) -> str:
+def task_prompt(dab_query: DabQuery, workspace: Path, max_turns: int, rule: str) -> str:
+    """The task prompt, ending with `rule`: the answer rule of the run's config
+    (`evals/profiles/dab.toml`'s `[prompts].answer_rule`, `agent.answer_rule`)."""
     databases = "\n".join(f"- {name} ({kind})" for name, kind in dab_query.databases.items())
     return TASK_PROMPT.format(
+        answer_rule=rule,
         server=MCP_SERVER,
         turn_limit=TURN_LIMIT.format(max_turns=max_turns),
         databases=databases,
@@ -555,7 +557,8 @@ async def run_once(
         # The parent span is current while the SDK starts the CLI (`agent.run`).
         with nullcontext() if export is None else export.active():
             try:
-                stream = query(prompt=task_prompt(dab_query, workspace, turns), options=options)
+                prompt = task_prompt(dab_query, workspace, turns, answer_rule(config))
+                stream = query(prompt=prompt, options=options)
                 async with aclosing(capped(stream, cap)) as messages:
                     async for message in messages:
                         if isinstance(message, ResultMessage):

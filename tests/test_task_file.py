@@ -15,6 +15,7 @@ from run_configs import load_config
 
 from data_agent import agent
 from data_agent.agent import Task
+from data_agent.run_config import profile_config
 
 # Quotes, a trailing space and no final newline: the file must keep the text byte for byte.
 TASK_TEXT = 'Build `fct_orders`:\n  - "net" = gross - refunds \nKeep cancelled orders. ünïcode'
@@ -83,9 +84,15 @@ RESULT = ResultMessage(
 
 
 async def run_capturing(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, task_type: str, config: str
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    task_type: str,
+    config: str,
+    benchmark: str | None = None,
 ) -> dict[str, Any]:
-    """Run against a scripted SDK and keep what it was given, and the task file as seen mid-run."""
+    """Run against a scripted SDK and keep what it was given, and the task file as seen mid-run.
+    `config` is an ablation's layer file, read alone (the product's prompts) or, with `benchmark`,
+    after that evaluation's base config (`run_config.profile_config`: its prompts, ticket 148)."""
     seen: dict[str, Any] = {}
 
     async def fake_query(*, prompt: str, options: Any) -> AsyncIterator[Any]:
@@ -109,7 +116,10 @@ async def run_capturing(
     duckdb.connect(str(db)).close()
     task = Task(text=TASK_TEXT, type=task_type, workspace=workspace, duckdb=db)  # pyright: ignore[reportArgumentType]
     outcome = await agent.run(
-        task, load_config(config), tmp_path / "events", {"DATA_AGENT_API_KEY": "k"}
+        task,
+        load_config(config if benchmark is None else profile_config(benchmark, config)),
+        tmp_path / "events",
+        {"DATA_AGENT_API_KEY": "k"},
     )
     seen["events"] = [json.loads(line) for line in outcome.events_path.read_text().splitlines()]
     seen["workspace"] = workspace
@@ -162,7 +172,9 @@ async def test_the_runs_guard_lets_the_task_file_be_read_but_not_written(
 async def test_runs_without_the_verifier_layer_keep_the_prompt_and_write_no_file(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, task_type: str, config: str
 ) -> None:
-    seen = await run_capturing(monkeypatch, tmp_path, task_type, config)
+    """An evaluation's runs (their base config's `[prompts]`, ticket 148)."""
+    benchmark = "data-eng-bench" if task_type == "dbt" else "dab"
+    seen = await run_capturing(monkeypatch, tmp_path, task_type, config, benchmark)
     # The dictionary file of a context run (ticket 42) is the only other file a run writes there.
     assert [name for name in seen["temp_files"] if "task" in name] == []
     before = DBT_PROMPT_BEFORE if task_type == "dbt" else QUERY_PROMPT_BEFORE
@@ -208,13 +220,40 @@ def test_a_workspace_inside_the_temp_dir_still_gets_a_task_file_outside_it(
 
 # Ticket 55: in t47-screen every trial began with denials: `echo $DB_TYPE` joined to other
 # commands, `ls`/`cat` for files, and Glob or `cat` on the task file, which only Read may open.
-# Ticket 100: the shell is sandbox_exec and dbt runs through dbt_execute.
+# Ticket 100: the shell is sandbox_exec and dbt runs through dbt_execute. Ticket 148: the
+# `DB_TYPE` sentence is data-eng-bench's (its base config's `[prompts].dbt_rule`), not the
+# product's.
 def test_the_dbt_prompt_teaches_a_lone_echo_and_the_file_tools() -> None:
     text = " ".join(agent.DBT_PROMPT.split())
-    assert "`echo $DB_TYPE` as a sandbox_exec call of its own" in text
+    assert "DB_TYPE" not in text
     assert "with the Glob, Read and Grep tools, and change them with Write and Edit" in text
     assert "Run dbt against the database with `dbt_execute`" in text
     assert "Bash" not in text
+    rule = agent.dbt_rule(load_config(profile_config("data-eng-bench", "full")))
+    assert "`echo $DB_TYPE` as a sandbox_exec call of its own" in rule
+
+
+@pytest.mark.parametrize("config", ["baseline", "no-verifiers", "full"])
+async def test_a_product_dbt_run_always_saves_and_names_the_task_file(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, config: str
+) -> None:
+    """Ticket 148: a product run (no evaluation's `[prompts].task_file_note`) has the task file
+    note whatever its layers, the file holds the task, and the prompt has no `DB_TYPE` sentence."""
+    seen = await run_capturing(monkeypatch, tmp_path, "dbt", config)
+    task_file: Path = seen["task_file"]
+    assert task_file is not None, seen["prompt"]
+    assert seen["content"] == TASK_TEXT.encode()
+    assert agent.TASK_FILE_NOTE.format(path=task_file) in seen["prompt"]
+    assert "DB_TYPE" not in seen["prompt"]
+    assert not task_file.exists(), "the task file outlived the run"
+
+
+async def test_a_product_query_run_ends_with_the_product_answer_rule(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    seen = await run_capturing(monkeypatch, tmp_path, "query", "full")
+    assert seen["prompt"].endswith("</task>\n\n" + agent.PRODUCT_ANSWER_RULE)
+    assert [name for name in seen["temp_files"] if "task" in name] == []
 
 
 def test_the_task_file_note_says_to_open_it_with_read() -> None:
