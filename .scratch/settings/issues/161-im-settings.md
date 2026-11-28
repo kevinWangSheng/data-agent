@@ -112,3 +112,4 @@ Branch: —
 - 2026-11-28（主会话）：按 151 契约复核补：保持 151 钉住的 IM 接缝。
 - 2026-11-28（主会话）：加 Blocked by product-config 146（覆盖记进 `config` 事件，`decisions.md`"主会话定"第 3 条）。
 - 2026-11-28（主会话）：按 157 合并前契约复核补（`chat.require_mention`、Blocked by 159、`Adapter.threads` 键形状、`/configure` 注册）。
+- 2026-11-28（主会话）：157 第 2 轮复核补：IM 回合的运行文件（`--config`、工作区）在测试的 teardown 之后仍要在磁盘上，157 的重跑会读。
