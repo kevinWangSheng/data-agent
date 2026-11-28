@@ -327,7 +327,8 @@ async def test_a_thread_s_overrides_are_in_its_runs_config_events(
 ) -> None:
     """What the run records, beside what it is started with (the test above): each turn of the
     thread, the one with the overrides and the next, records them in its `config` event; a turn
-    of another thread does not."""
+    of another thread does not. A turn is given its settings through its arguments only
+    (`StartRun` takes `args` and `cwd`), which is what the replay starts from."""
     with product(tmp_path, monkeypatch, capsys) as p:
         fake = FakePlatform("slack")
         await product_bot(p, fake)

@@ -425,19 +425,23 @@ def test_config_show_with_im_workspace_prints_that_workspace_s_chain(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """org < workspace: the workspace's value over the org's, the channel's (3) and another
-    workspace's left out; `--workspace DIR` beside it still names a directory."""
+    workspace's left out. `--workspace DIR` beside it is still the directory whose project
+    config is read (ticket 143): the config naming the store is only there."""
     stop_sessions(monkeypatch, tmp_path / "home")
     config, db = run_config_with_store(tmp_path, db_path=True, make_db=True)
     store = open_store(db, load_config([config], {}))
     store.set(workspace(), "limits.max_turns.query", 5, by=BY)
     store.set(workspace("T0GLOBEX2"), "limits.effort", "high", by=BY)
     project = tmp_path / "project"
-    project.mkdir()
+    project_file = project / ".data-agent" / "config.toml"
+    project_file.parent.mkdir(parents=True)
+    project_file.write_text(config.read_text(encoding="utf-8"), encoding="utf-8")
 
-    argv = ["config", "show", "--config", str(config), "--workspace", str(project)]
+    argv = ["config", "show", "--workspace", str(project)]
     run = run_cli(capsys, [*argv, "--im-workspace", workspace()])
     assert run.code == 0, run.stderr
     lines = shown(run.stdout)
+    assert lines.get("sources.shop.kind") == ('"duckdb"', "file"), lines.get("sources.shop.kind")
     assert lines.get("limits.max_turns.query") == ("5", "workspace"), lines.get(
         "limits.max_turns.query"
     )
