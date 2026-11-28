@@ -495,8 +495,16 @@ def prepare_workspace(
     # The source's docs stay where they are, read-only outside the workspace (ticket 148).
     docs = None if source.docs is None else source.docs.resolve()
 
+    if docs is not None and project.resolve().is_relative_to(docs):
+        raise Refused(
+            400,
+            f"data source {source.name!r}: dbt_project is inside its docs directory, which a dbt "
+            "run's copy of the project would copy into the workspace; keep the docs apart",
+        )
+
     def is_docs(entry: Path) -> bool:
-        return docs is not None and entry.is_dir() and entry.resolve().is_relative_to(docs)
+        # The directory itself (or a link to it): copytree then goes into none of it.
+        return docs is not None and entry.is_dir() and entry.resolve() == docs
 
     def ignore(directory: str, names: list[str]) -> list[str]:
         skipped: list[str] = list(NOT_COPIED) if Path(directory) == project else []

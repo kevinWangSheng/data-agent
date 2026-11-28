@@ -367,3 +367,19 @@ def test_a_web_source_carries_its_description_and_docs_as_written(tmp_path: Path
     leaves = source_leaves([source])
     assert leaves["sources.shop.description"] == "Orders of ${SHOP_REGION}"
     assert leaves["sources.shop.docs"] == str(docs.resolve())
+
+
+@pytest.mark.parametrize("where", ["docs-is-the-project", "docs-holds-the-project"])
+def test_a_web_dbt_run_refuses_a_project_inside_its_docs(tmp_path: Path, where: str) -> None:
+    """Spec review on ticket 148: with the project inside the docs directory, the copy would
+    either hold the docs or (skipping them) be empty; the run is refused instead."""
+    docs = docs_dir(tmp_path)
+    project = docs if where == "docs-is-the-project" else docs / "dbt"
+    (project / "models").mkdir(parents=True)
+    (project / "models" / "orders.sql").write_text("select 1")
+    source = DataSource("shop", postgres_env="SHOP_URL", dbt_project=project, docs=docs)
+    runs = tmp_path / "runs"
+    (runs / "r1").mkdir(parents=True)
+    with pytest.raises(launcher.Refused, match="inside its docs directory"):
+        launcher.prepare_workspace(runs / "r1" / "workspace", source, "dbt", runs)
+    assert not (runs / "r1" / "workspace").exists()

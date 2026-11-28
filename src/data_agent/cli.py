@@ -226,8 +226,10 @@ def server_sandbox(
     for target, directory in args.docs or ():
         if not is_docs_target(target):
             parser.error(f"--docs {target}: the mount point is {DOCS_MOUNT}/<name>")
-        if not Path(directory).is_dir() or "," in directory:
+        if not Path(directory).is_dir():
             parser.error(f"--docs {target}: no docs directory {directory} to mount")
+        if "," in directory:
+            parser.error(f"--docs {target}: docker cannot mount {directory}, a path with a comma")
         docs.append((target, Path(directory).resolve()))
     cpus = settings.value("sandbox.cpus")
     return DockerSandbox(

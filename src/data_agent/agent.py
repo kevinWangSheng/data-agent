@@ -1614,14 +1614,14 @@ def database_line(task: Task) -> str:
 def answer_rule(config: RunConfig) -> str:
     """`[prompts].answer_rule`, else the product's; ending in one newline, as the prompt's last
     line."""
-    given = prompt_value(config, "prompts.answer_rule")
+    given = config_value(config, "prompts.answer_rule")
     return (PRODUCT_ANSWER_RULE if given is None else given).strip() + "\n"
 
 
 def dbt_rule(config: RunConfig) -> str:
     """`[prompts].dbt_rule` as a sentence of the dbt prompt's command paragraph (the space after
     it the code's), empty when unset."""
-    given = prompt_value(config, "prompts.dbt_rule")
+    given = config_value(config, "prompts.dbt_rule")
     return f"{given.strip()} " if given and given.strip() else ""
 
 
@@ -1631,12 +1631,12 @@ def saves_task_file(task_type: str, config: RunConfig) -> bool:
     verifier layer is off."""
     if task_type != "dbt":
         return False
-    if prompt_value(config, "prompts.task_file_note") == "with_verifiers":
+    if config_value(config, "prompts.task_file_note") == "with_verifiers":
         return uses_verifiers(task_type, config)
     return True
 
 
-def prompt_value(config: RunConfig, key: str) -> Any:
+def config_value(config: RunConfig, key: str) -> Any:
     """A key of the run's effective config (the code defaults for a run config built in code)."""
     return (config.effective or default_config()).value(key)
 
@@ -1661,7 +1661,8 @@ def source_contexts(task: Task, config: RunConfig) -> list[SourceContext]:
         description = entry.get("description") or None
         docs = entry.get("docs")
         if description or docs:
-            found.append(SourceContext(source.name, description, docs and Path(docs).resolve()))
+            resolved = None if docs is None else Path(docs).resolve()
+            found.append(SourceContext(source.name, description, resolved))
     mounts = docs_mounts({c.name: c.docs for c in found if c.docs is not None})
     return [c._replace(mount=mounts.get(c.name)) for c in found]
 
@@ -1669,7 +1670,7 @@ def source_contexts(task: Task, config: RunConfig) -> list[SourceContext]:
 def instruction_texts(config: RunConfig) -> list[str]:
     """The text of each `[instructions].files` entry, in order (`config.check_context` has
     checked that each is a file)."""
-    files = prompt_value(config, "instructions.files") or []
+    files = config_value(config, "instructions.files") or []
     return [Path(path).read_text(encoding="utf-8").strip() for path in files]
 
 
@@ -2581,7 +2582,8 @@ async def run(
         raise ConfigError("dbt is not on PATH; dbt tasks run the dbt the environment provides")
     settings = ModelSettings.from_env(env)
     langfuse = LangfuseSettings.from_env(env)
-    check_docs_outside(task, source_contexts(task, config))
+    contexts = source_contexts(task, config)
+    check_docs_outside(task, contexts)
     if sandbox == "docker":
         # Looked up on the module, so a test can stand in for the docker CLI (fake_docker.py).
         if not sandboxes.docker_on_path():
@@ -2590,7 +2592,7 @@ async def run(
             )
         check_databases_outside(task)
         check_no_credentials(task)
-        check_docs(task, source_contexts(task, config))
+        check_docs(task, contexts)
     database_env: dict[str, str] = {}
     for variable in task.postgres_envs:
         # The URL variable goes into the SDK env on top of `sdk_env()`: a name a local sandbox
