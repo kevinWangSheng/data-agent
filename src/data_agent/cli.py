@@ -477,15 +477,25 @@ def check_policy(parser: argparse.ArgumentParser, config: EffectiveConfig) -> No
             )
 
 
-def check_mode(parser: argparse.ArgumentParser, config: EffectiveConfig) -> None:
+def check_mode(
+    parser: argparse.ArgumentParser, config: EffectiveConfig, sandbox: str | None = None
+) -> None:
     """Exit 2 when cloud mode (`[server].mode`, or `DATA_AGENT_MODE`) has the local sandbox
-    backend, which runs the agent's commands on the server itself (cloud-deploy spec Q7)."""
-    if config.value("server.mode") == CLOUD and config.value("sandbox.backend") == "local":
-        parser.error(
-            f'{config.source("sandbox.backend")}: sandbox.backend = "local" is refused in cloud '
-            f"mode (server.mode from {config.source('server.mode')}): cloud runs the sandbox in "
-            "docker only"
-        )
+    backend, which runs the agent's commands on the server itself (cloud-deploy spec Q7): the
+    config's `sandbox.backend`, or `mcp-server`'s own `--sandbox` (`sandbox`), which sets no
+    config key."""
+    if config.value("server.mode") != CLOUD:
+        return
+    if config.value("sandbox.backend") == "local":
+        where = f"{config.source('sandbox.backend')}: sandbox.backend"
+    elif sandbox == "local":
+        where = "--sandbox"
+    else:
+        return
+    parser.error(
+        f'{where} = "local" is refused in cloud mode (server.mode from '
+        f"{config.source('server.mode')}): cloud runs the sandbox backend in docker only"
+    )
 
 
 def server_overrides(args: argparse.Namespace) -> dict[str, Any]:
@@ -819,6 +829,7 @@ def main(argv: list[str] | None = None) -> None:
     config, settings = run_config(command, args.config, args.workspace, overrides)
     check_database(command, args)
     if args.command == "mcp-server":
+        check_mode(serve, settings, args.sandbox)
         if args.workspace is not None and not args.workspace.is_dir():
             serve.error(f"workspace directory not found: {args.workspace}")
         sandbox = server_sandbox(serve, args, config, settings)

@@ -478,3 +478,19 @@ def test_a_cloud_server_logs_no_token(
         assert "--no-network" in refused.json()["detail"]
     assert TOKEN not in caplog.text
     assert TOKEN not in refused.text
+
+
+def test_cloud_mcp_server_refuses_the_local_sandbox(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = write(tmp_path / "c.toml", CLOUD)
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    shop = tmp_path / "shop.duckdb"
+    shop.write_bytes(b"")
+    argv = ["mcp-server", "--duckdb", str(shop), "--config", str(config)]
+    argv += ["--workspace", str(workspace), "--sandbox", "local"]
+    with pytest.raises(SystemExit) as stopped:
+        cli.main(argv)
+    assert stopped.value.code == 2
+    assert "backend" in cli_reason(capsys.readouterr().err)
