@@ -672,7 +672,8 @@ def linked_plugin(tmp_path: Path) -> tuple[Path, Path]:
     plugin = tmp_path / "acme"
     shutil.copytree(PLUGIN, plugin)
     outside = tmp_path / "shared" / "acme-report"
-    shutil.move(plugin / "skills" / "acme-report", outside.parent.mkdir() or outside)
+    outside.parent.mkdir()
+    shutil.move(plugin / "skills" / "acme-report", outside)
     (plugin / "skills" / "acme-report").symlink_to(outside, target_is_directory=True)
     return plugin, outside
 
@@ -727,3 +728,23 @@ async def test_the_file_tools_may_read_but_not_write_a_loaded_skills_files(
     assert not await denied("Read", builtin)
     assert await denied("Write", skill_file)
     assert await denied("Read", PLUGIN / ".env")
+
+
+def test_a_relative_link_through_a_linked_plugin_path_is_mounted_where_the_sandbox_follows_it(
+    tmp_path: Path,
+) -> None:
+    """eng:code-review: the plugin is mounted at the path given (`plugins/acme`, `plugins` a
+    link), so in the sandbox a relative link resolves from there, not from the real path."""
+    real = tmp_path / "real-plugins"
+    real.mkdir()
+    shutil.copytree(PLUGIN, real / "acme")
+    (real / "shared").mkdir()
+    shutil.move(real / "acme" / "skills" / "acme-report", real / "shared" / "acme-report")
+    (real / "acme" / "skills" / "acme-report").symlink_to(Path("../../shared/acme-report"))
+    (tmp_path / "plugins").symlink_to(real, target_is_directory=True)
+    plugin = tmp_path / "plugins" / "acme"
+    config = config_of(tmp_path, f"[plugins]\ndirs = [{json.dumps(str(plugin))}]\n")
+    plugins = agent.run_plugins(config, None)
+    assert plugins is not None
+    source = str((real / "shared" / "acme-report").resolve())
+    assert (source, str(tmp_path / "plugins" / "shared" / "acme-report")) in plugins.mounts

@@ -1816,9 +1816,9 @@ def injected_skills(task_type: str, config: RunConfig, dialects: Sequence[str]) 
     off = [name for name in names if disabled_skill(f"{PLUGIN_NAME}:{name}", disabled)]
     if off:
         raise ConfigError(
-            f"skills.preload: {', '.join(off)} (the run's dialect Skill for "
-            f"{', '.join(dialects)}, in place of the preload's) is also in skills.disabled; "
-            "take it out of one of them"
+            f"skills.preload: {', '.join(off)} (with its dialect Skills swapped for those of "
+            f"the run's databases: {', '.join(dialects)}) is also in skills.disabled; take it "
+            "out of one of them"
         )
     return names
 
@@ -1900,14 +1900,29 @@ def plugin_skill_dirs(root: Path) -> list[Path]:
     return found
 
 
-def linked_skill_dirs(root: Path) -> list[Path]:
-    """The real directories of the plugin's Skills that lie outside it (a Skill directory that
-    links out, or a manifest `skills` entry outside the plugin): mounting the plugin alone does
-    not reach them, so the docker sandbox mounts each at its own real path, where the links
-    point (ticket 147)."""
+def linked_skill_dirs(root: Path) -> list[tuple[Path, Path]]:
+    """The plugin's Skills that lie outside it (a Skill directory that links out, or a manifest
+    `skills` entry outside the plugin), as `(real directory, where the sandbox looks)`: mounting
+    the plugin alone at its given path does not reach them (ticket 147). The sandbox follows a
+    link from the given path, so a link's target is taken from there as written, not resolved
+    (a relative link under `~/plugins`, itself a link, points under `~/plugins`)."""
     real_root = root.resolve()
-    real = (directory.resolve() for directory in plugin_skill_dirs(root))
-    return list(dict.fromkeys(path for path in real if not path.is_relative_to(real_root)))
+    found: dict[Path, Path] = {}
+    for directory in plugin_skill_dirs(root):
+        real = directory.resolve()
+        if real.is_relative_to(real_root):
+            continue
+        seen = directory.parent / os.readlink(directory) if directory.is_symlink() else directory
+        found.setdefault(real, Path(os.path.normpath(seen)))
+    return list(found.items())
+
+
+def loaded_plugin_dirs(config: RunConfig) -> list[Path]:
+    """The `[plugins].dirs` directories the run loads: those `[plugins].enabled` names, every
+    one when it names none."""
+    enabled = setting_list(config, "plugins.enabled")
+    dirs = [Path(item) for item in setting_list(config, "plugins.dirs")]
+    return [path for path in dirs if not enabled or plugin_name(path) in enabled]
 
 
 def plugin_manifest(root: Path) -> dict[str, Any]:
@@ -1975,18 +1990,13 @@ def check_plugin_servers(config: RunConfig) -> None:
     each `[plugins].dirs` directory `[plugins].enabled` keeps, whatever the Skill tool) declares
     MCP servers (`plugin_servers`). Not supported yet (decisions.md 主会话定 10): the CLI could
     start such a stdio server with its whole environment, and its tools are in no allow list."""
-    enabled = setting_list(config, "plugins.enabled")
-    for item in setting_list(config, "plugins.dirs"):
-        directory = Path(item)
-        name = plugin_name(directory)
-        if enabled and name not in enabled:
-            continue
+    for directory in loaded_plugin_dirs(config):
         declared = plugin_servers(directory)
         if declared is not None:
             raise ConfigError(
-                f"plugins.dirs: the plugin {name!r} declares MCP servers ({declared}), which "
-                "a run does not support yet; remove them from the plugin, or leave it out "
-                "(plugins.enabled), and add the servers under [mcp]"
+                f"plugins.dirs: the plugin {plugin_name(directory)!r} declares MCP servers "
+                f"({declared}), which a run does not support yet; remove them from the plugin, "
+                "or leave it out (plugins.enabled), and add the servers under [mcp]"
             )
 
 
@@ -2030,7 +2040,7 @@ def run_plugins(config: RunConfig, root: Path | None) -> RunPlugins | None:
         if tool:
             skills += [f"{name}:{skill}" for skill in plugin_skills(directory)]
             mounts.append((str(directory.resolve()), str(directory)))
-            mounts += [(str(path), str(path)) for path in linked_skill_dirs(directory)]
+            mounts += [(str(real), str(seen)) for real, seen in linked_skill_dirs(directory)]
     if not tool:
         return RunPlugins(False, tuple(paths), (), ()) if paths else None
     skill_dirs = [Path(item) for item in setting_list(config, "skills.dirs")]
@@ -3052,12 +3062,10 @@ def check_skill_mounts(task: Task, config: RunConfig) -> None:
     check_mounted(task, config.skills_dir, f"the Skills {config.skills_dir}", "the Skill directory")
     if not skill_tool(config):
         return
-    enabled = setting_list(config, "plugins.enabled")
-    for item in setting_list(config, "plugins.dirs"):
-        if not enabled or plugin_name(Path(item)) in enabled:
-            check_mounted(task, Path(item), f"plugins.dirs {item}", "the plugin directory")
-            for linked in linked_skill_dirs(Path(item)):
-                check_mounted(task, linked, f"plugins.dirs {item}: {linked}", "the Skill directory")
+    for item in loaded_plugin_dirs(config):
+        check_mounted(task, item, f"plugins.dirs {item}", "the plugin directory")
+        for linked, _ in linked_skill_dirs(item):
+            check_mounted(task, linked, f"plugins.dirs {item}: {linked}", "the Skill directory")
     for item in setting_list(config, "skills.dirs"):
         for skill in sorted(path.parent for path in Path(item).glob("*/SKILL.md")):
             check_mounted(task, skill, f"skills.dirs {skill}", "the Skill directory")
