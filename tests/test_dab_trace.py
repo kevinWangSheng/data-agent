@@ -1,7 +1,8 @@
 """A traced DAB run whose export fails (ticket 112): the version header is still the first event
 (CODING_STANDARDS.md), the failure one `error` event, and the run goes on to its result. A traced
 run's export takes the session's events, an untraced run records into its event log (ticket 134).
-One whose export works records the run's end before the export waits (ticket 122).
+One whose export works records the run's end before the export waits (ticket 122). The run's
+models come from its effective config (ticket 165).
 The DAB checkout is built as tests/acceptance/test_observability_evals.py builds it."""
 
 import json
@@ -24,7 +25,8 @@ from claude_agent_sdk import (
 )
 from run_configs import load_config
 
-from data_agent import trace_relay, tracing
+from data_agent import run_config, trace_relay, tracing
+from data_agent.config import load_effective_config
 from data_agent.events import EventLog
 from data_agent.trace_relay import RelayReport
 from data_agent.tracing import LANGFUSE_ENV, CliTrace, ObservedLog, RunExport
@@ -255,3 +257,34 @@ async def test_the_result_records_the_runs_end_before_the_export_waits(
     assert (trace["type"], result["type"]) == ("trace", "result")
     ended = datetime.fromisoformat(result["ended_ts"])
     assert ended < datetime.fromisoformat(trace["ts"]) < datetime.fromisoformat(result["ts"])
+
+
+async def test_the_run_takes_its_models_from_the_effective_config(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """As `data-agent run`'s (ticket 165): a model the files DAB merges set is the session's,
+    not the code default's."""
+    seen: list[ClaudeAgentOptions] = []
+    session = one_step_session()
+
+    async def fake_query(*, prompt: str, options: ClaudeAgentOptions) -> AsyncIterator[Any]:
+        seen.append(options)
+        async for message in session(prompt=prompt, options=options):
+            yield message
+
+    monkeypatch.setattr(dab, "query", fake_query)
+    monkeypatch.setattr(dab, "git_commit", lambda: "c0ffee")
+    models = tmp_path / "models.toml"
+    models.write_text(
+        '[models.acme-large]\nbase_url = "https://llm.example/a"\n'
+        "input_price = 2.0\ncache_read_price = 0.2\noutput_price = 8.0\n"
+        '[roles]\nmain = "acme-large"\n'
+    )
+    env = {"DATA_AGENT_API_KEY": "k"}
+    files = [*run_config.profile_files("dab", "no-context"), models]
+    config = run_config.load_config(load_effective_config(files, env, {}))
+    root = make_dab(tmp_path / "dab")
+    query = dab.load_query(root, "toyset", "1", hints=False)
+    await dab.run_query(root, query, config, tmp_path / "out", 1, env)
+    assert seen[0].model == "acme-large"
+    assert seen[0].env["ANTHROPIC_BASE_URL"] == "https://llm.example/a"

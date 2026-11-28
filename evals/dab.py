@@ -432,7 +432,12 @@ async def run_once(
     variables in `env`, the session is exported as `data-agent run` exports one, on the dev tier:
     DAB has no held-out split, and its trajectories may be read (ADR-0005).
     """
-    settings = ModelSettings.from_env(env)
+    # From the effective config, as `data-agent run`'s (dab.toml, `DATA_AGENT_MODEL` over it).
+    settings = (
+        ModelSettings.from_env(env)
+        if config.effective is None
+        else ModelSettings.from_config(config.effective, env)
+    )
     langfuse = LangfuseSettings.from_env(env) if trace else None
     secrets = secrets_of(env)
     directory = run_dir(out, dab_query.dataset, dab_query.query_id, run)
