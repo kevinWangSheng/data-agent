@@ -60,6 +60,7 @@ from data_agent.agent import (
     ConfigError,
     Effort,
     ModelSettings,
+    Spend,
     Task,
     TurnBudget,
     answer_rule,
@@ -74,6 +75,7 @@ from data_agent.agent import (
     skill_version,
     spend_cap,
     tool_ledger,
+    unknown_cost,
     with_dialects,
 )
 from data_agent.config import load_effective_config
@@ -545,7 +547,7 @@ async def run_once(
         except Exception as exc:
             # No session: without its databases the agent could only say the data is unreachable.
             log.emit("error", source="dab_load", error=f"loading DAB's databases failed: {exc}")
-            log.emit("result", **ended_by_sdk(None, settings.model, cap))
+            log.emit("result", **sdk_result(None, settings.model, cap))
             return "", "infra_error"
         finally:  # also when the load is interrupted
             mask_dab_logs(directory, secrets)
@@ -587,7 +589,7 @@ async def run_once(
                 drop_databases(dab_root, dab_query, tool_log, secrets)
                 mask_dab_logs(directory, secrets)
         stopped = cap.result_fields() if cap is not None and cap.stopped else None
-        fields = stopped or ended_by_sdk(final, settings.model, cap)
+        fields = stopped or sdk_result(final, settings.model, cap)
         # The run's end, before the export waits for the relay to drain (as in agent.py).
         ended_ts = datetime.now(UTC).isoformat()
         if export is not None:
@@ -715,6 +717,13 @@ def check_finished_run(directory: Path, expected: dict[str, Any]) -> None:
             f"{directory} was run under other conditions ({'; '.join(changed)}); "
             "use another --out for these"
         )
+
+
+def sdk_result(final: ResultMessage | None, model: str, cap: Spend | None) -> dict[str, Any]:
+    """The result event of a run the SDK ended (`ended_by_sdk`); without a cap (a model of the
+    run has no price) its cost is unknown, as `data-agent run` records it (decisions.md Q8)."""
+    fields = ended_by_sdk(final, model, cap)
+    return fields if cap is not None else unknown_cost(fields)
 
 
 def spent(out: Path) -> Decimal:

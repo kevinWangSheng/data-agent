@@ -260,6 +260,40 @@ async def test_the_result_records_the_runs_end_before_the_export_waits(
     assert ended < datetime.fromisoformat(trace["ts"]) < datetime.fromisoformat(result["ts"])
 
 
+@pytest.mark.parametrize("load_fails", [False, True], ids=["ran", "load-failed"])
+async def test_a_run_with_an_unpriced_role_records_its_cost_as_unknown(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, load_fails: bool
+) -> None:
+    """As `data-agent run`'s (decisions.md Q8, ticket 165): a priced main model with an unpriced
+    verifier has no cap, and its cost is unknown, not the main model's price applied to every
+    model's tokens; the batch's spend check then refuses it instead of counting a guess."""
+
+    async def fake_query(*, prompt: str, options: ClaudeAgentOptions) -> AsyncIterator[Any]:
+        del prompt, options
+        yield result_message()
+
+    def failing_load(*args: Any) -> float:
+        del args
+        raise RuntimeError("no database")
+
+    monkeypatch.setattr(dab, "query", fake_query)
+    monkeypatch.setattr(dab, "git_commit", lambda: "c0ffee")
+    if load_fails:
+        monkeypatch.setattr(dab, "load_databases", failing_load)
+    env = {"DATA_AGENT_API_KEY": "placeholder-" + "Kq73"}  # masked in the events: no short key
+    overrides = {"roles.verifier": "unpriced-verifier"}
+    files = run_config.profile_files("dab", "no-context")
+    config = run_config.load_config(load_effective_config(files, env, overrides))
+    root = make_dab(tmp_path / "dab")
+    query = dab.load_query(root, "toyset", "1", hints=False)
+    out = tmp_path / "out"
+    await dab.run_query(root, query, config, out, 1, env)
+    [events_file] = out.rglob("events.jsonl")
+    last = json.loads(events_file.read_text().splitlines()[-1])
+    assert last["type"] == "result"
+    assert (last["cost_usd"], last["cost_basis"]) == (None, "unknown")
+
+
 async def test_the_run_takes_its_models_from_the_effective_config(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
