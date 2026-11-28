@@ -73,6 +73,13 @@ describe('a run with a config event', () => {
     container.remove()
   })
 
+  test('the full-config toggle shows a caret, and the copy button names the hash', () => {
+    const page = parse(renderToStaticMarkup(side([version, configEvent])))
+    const summary = page.querySelector('[data-testid="effective-config"] > summary')
+    expect(summary?.querySelector('svg.caret')).not.toBeNull()
+    expect(page.querySelector('button[aria-label="Copy hash"]')).not.toBeNull()
+  })
+
   test('a run on the code defaults (no files) says so', () => {
     const page = parse(renderToStaticMarkup(side([version, { ...configEvent, files: [] }])))
     expect(configRows(page).get('config files')).toBe('none (code defaults)')

@@ -597,6 +597,15 @@ describe('the effective config (ticket 149)', () => {
     expect(buildRunView([configEvent({ files: ['a.toml', 7] })]).effectiveConfig?.files).toBeNull()
   })
 
+  test('more than one config event: the first is the config the run started with', () => {
+    const view = buildRunView([
+      version({}),
+      configEvent({ config: TOML, sha256: SHA, files: ['/w/first.toml'] }),
+      configEvent({ seq: 2, config: 'x = 1\n', sha256: 'b'.repeat(64), files: ['/w/second.toml'] }),
+    ])
+    expect(view.effectiveConfig).toEqual({ text: TOML, sha256: SHA, files: ['/w/first.toml'] })
+  })
+
   test('a recorded run from before the config event shows none', () => {
     const text = readFileSync(join(import.meta.dirname, '../../../tests/fixtures/web/real/query-shop/events.jsonl'), 'utf8')
     const events = text
