@@ -59,6 +59,7 @@ from data_agent import tracing, verifier_v2
 from data_agent.config import (
     BASE_URL_ENV,
     DEFAULT_MODELS,
+    DEFAULT_SOURCE,
     MODEL_ENV,
     PRICE_KEYS,
     ConfigFileError,
@@ -1529,26 +1530,24 @@ class ModelSettings:
 
         # The CLI sends every call to one endpoint with one key: a `small` or `verifier` model
         # whose table gives another would be sent to main's, so it is refused, not ignored. Only
-        # what the user wrote counts: a code default (the default models' `base_url`) does not,
-        # nor the same value written out (the file a web run gets writes every key,
-        # `Launcher.config_args`).
+        # what the user wrote counts, by its source: a code default (the default models'
+        # `base_url`) does not, the same value written out does (ticket 165; the file a web run
+        # gets leaves the code defaults out, `Launcher.config_args`).
         base_url, api_key = endpoint(main)
         for role in ("small", "verifier"):
             name = roles[role]
-            defaults = DEFAULT_MODELS.get(name, {})
-            written = {
-                key: tables[name].get(key)
+            mains = {"base_url": base_url, "api_key": api_key}
+            other = [
+                key
                 for key in ("base_url", "api_key")
-                if config.source(Key(("models", name, key))) not in (None, "default")
-                and tables[name].get(key) != defaults.get(key)
-            }
-            if name != main and (
-                written.get("base_url") not in (None, base_url)
-                or written.get("api_key") not in (None, api_key)
-            ):
+                if config.source(Key(("models", name, key))) not in (None, DEFAULT_SOURCE)
+                and tables[name].get(key) != mains[key]
+            ]
+            if name != main and other:
                 raise ConfigError(
-                    f"[roles].{role} = {name!r}: [models.{name}] gives a base_url or api_key "
-                    f"other than the main model's ({main}); the Claude Code CLI sends every "
+                    f"[roles].{role} = {name!r}: "
+                    + ", ".join(f"[models.{name}].{key}" for key in other)
+                    + f" is not the main model's ({main}); the Claude Code CLI sends every "
                     "call to the main model's endpoint with its key, so give it the same ones "
                     "or leave them out"
                 )

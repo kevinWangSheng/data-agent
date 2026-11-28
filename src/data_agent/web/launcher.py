@@ -179,8 +179,10 @@ class Launcher:
         place every web run's config is made: the run form's, a conversation's and the IM
         bot's. A file's value the environment overrides (`roles.main` under `DATA_AGENT_MODEL`)
         is written as the file has it: the run inherits the server's environment, so it applies
-        the override again and warns of it (ticket 145)."""
-        raw = {**self.config.raw}
+        the override again and warns of it (ticket 145). The code defaults are left out: the run
+        has the same ones, and a value in the file is one the user wrote (ticket 165,
+        `ModelSettings.from_config`)."""
+        raw = self.config.written()
         raw |= {key: value for key, (value, _) in self.config.overridden.items()}
         leaves = {
             key: value for key, value in raw.items() if not key.startswith(("sources.", "im."))
