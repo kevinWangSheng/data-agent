@@ -11,7 +11,6 @@ text, tools and events are all left out.
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
 
 from data_agent.config import EffectiveConfig, load_effective_config
 
@@ -141,7 +140,9 @@ def from_effective(config: EffectiveConfig) -> RunConfig:
     )
 
 
-def number(config: EffectiveConfig, key: str) -> Any:
+def number(config: EffectiveConfig, key: str) -> float:
+    """A `[limits]` number; every one has a code default (`config.SCHEMA`), so it is set."""
     found = config.value(key)
-    assert found is not None, f"{key} has a code default"
+    if not isinstance(found, int | float):
+        raise ValueError(f"{key}: no number in the effective config")
     return found
