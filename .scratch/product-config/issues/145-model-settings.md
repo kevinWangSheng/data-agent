@@ -1,6 +1,6 @@
 # 145 — 模型：`[models.*]`、`[roles]`、价格可省、上下文窗口、effort 取值、小模型/分类/验证器模型
 
-Status: in-review
+Status: in-progress
 Blocked by: 143
 Spec: ../spec.md（"分节（Q2）"的 `[models.<名字>]`、`[roles]`）
 Claimed by: claude (opus-5-5) 2026-11-28
@@ -216,3 +216,4 @@ Branch: worktree-145-model-settings
      - `uv run pytest tests/test_model_settings.py tests/acceptance/test_config_models.py -q`: `30 passed`.
      - `git diff origin/main...HEAD -- tests/acceptance tests/fixtures | grep '^[-+]' | grep -v '^[-+][-+]'`: only the 5 lines of `TICKET_145 = pytest.mark.xfail(...)`, `pytestmark = TICKET_145` and one blank line are deleted.
      - No real run this round: the fix is in concurrency and cap arithmetic, which the unit tests cover. If you want to confirm the speedup, run classify with an unpriced model and check the timing of concurrent requests to the endpoint.
+- 2026-11-28（主会话）：退回第 2 轮核查：CI 绿、Codex 当前 head 无意见（`c127e01`）。备用上限算法和验收第 4 条字面不同，主会话按本意接受（`decisions.md`"主会话定"第 1 条）。146 已合入（PR #155），本分支又在 `docs/setup.md`、`agent.py`、`cli.py` 冲突：**接着做：合并 origin/main、解冲突**（146 的 `config` 事件、`[skills].preload`、评测入口的 `--config` 两个文件和 `--no-dictionary-cache` 都保留；注意本工单的 `DATA_AGENT_MODEL` 警告事件不能把 `config` 挤出第二个事件的位置）。不算退回轮次。
