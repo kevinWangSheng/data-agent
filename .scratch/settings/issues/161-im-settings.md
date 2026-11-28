@@ -1,7 +1,7 @@
 # 161 — IM 里的设置：`!configure`、频道改动公告、临时覆盖、"在网页打开"链接、作用域映射
 
 Status: ready-for-agent
-Blocked by: 158, product-config 146
+Blocked by: 158, product-config 146, 159
 Spec: ../spec.md（Implementation Decisions"IM（S4、S8、S1）""临时覆盖（S4）""作用域与权限"的作用域部分）
 Claimed by: —
 Branch: —
@@ -61,6 +61,7 @@ Branch: —
 - **取证**：`docs/research/2026-11-27-chatbot-agent-config.md` 第 3 条结论（Dust `+Agent`、Cursor `repo=`/`model=`、Devin `!org` 的消息内覆盖）；线程内换模型照 Claude in Slack（`decisions.md` S4 原文）；`docs/research/2026-11-23-im-gateway-designs.md`（Hermes、OpenClaw 的命令与权限）。
 - 只用 uv。
 - **151 钉住的接缝**（151 契约复核 N4）：`tests/acceptance/test_cloud_locks.py:172-182` 用了 `app.state.conversations`、`Conversations.create()`、`send(conversation, text)`（不带 `network` 参数）和 `data_agent.web.launcher.Refused`；本工单改 IM 时保持 `send(conversation, text)` 用默认值可调用。
+- **157 复核补**：`chat.require_mention` 是本工单的键（May edit 照此放宽）；`[server].public_url` 归 159，所以加 Blocked by 159。`Adapter.threads` 的键形状保持今天的 `(平台, 频道, 线程)`（`test_settings_sessions.py:117` 直接读它，改了 162 的测试会报 KeyError 而不是断言失败）；多工作区时另存，不改这个键。Discord、Telegram 注册 `/configure` 由本工单的单元测试覆盖（157 只测了适配器的文本路径）。
 
 ## Acceptance
 
@@ -110,3 +111,4 @@ Branch: —
 - 2026-11-27（主会话）：按"建 settings 工单时主会话定的细节"第 3、6–10、14 条改票：本工单写会话索引；`[im.slack.workspaces.<名字>]`；"是否要 @"归本工单；覆盖都对整个线程生效、记进 `config` 事件；链接用 `[server].public_url`；Telegram 私信回退。去掉"公开地址没定""多工作区形状没定""记覆盖要改 `agent.py`"三条停止条件（最后一条改成"进不了 `config` 事件"）。
 - 2026-11-28（主会话）：按 151 契约复核补：保持 151 钉住的 IM 接缝。
 - 2026-11-28（主会话）：加 Blocked by product-config 146（覆盖记进 `config` 事件，`decisions.md`"主会话定"第 3 条）。
+- 2026-11-28（主会话）：按 157 合并前契约复核补（`chat.require_mention`、Blocked by 159、`Adapter.threads` 键形状、`/configure` 注册）。

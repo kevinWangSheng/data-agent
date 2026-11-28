@@ -55,10 +55,10 @@ Branch: —
 
 ## Ledger
 
-- Attempts: 1
-- Review rounds: 1
+- Attempts: 2
+- Review rounds: 2 (one round-1 return from the PR review, plus `eng:code-review` after the fixes)
 - Model spend: $0
-- Outcome: implemented; `make check` passed on `158ae8b`; web typecheck and vitest passed on `180e606`; review fixed in one round
+- Outcome: round-1 return fixed in `e579c23`; `make check` passed on `e579c23`; screenshots now come from a real 146 run
 - Human review minutes: —
 
 ## Comments
@@ -108,3 +108,39 @@ Branch: —
   - **Notes for later:**
     - Online replay: `evals/export.py` scrubs every exported file with `evals scrub`'s rules (`--home`, `--user`, `--hostname`). The absolute paths in `config.files` and `file_hashes` get the same scrub. This ticket did not change the export.
     - `git diff HEAD...main --stat -- web/src/run-view web/src/run-page` is empty: main has not touched these two directories, so the merge should not conflict there.
+- 2026-11-28（主会话）：前端工单，PR #159 由上下文干净的 Opus 子 agent 审（不走 Codex）：无 must-fix，字段映射、旧运行、多个 `config` 事件、在线回放、Authority 都对。**退回（第 1 轮）：在原分支 `worktree-149-web-config-display` 上接着修**：
+  1. **should-fix**：`web/src/run-page/EffectiveConfig.tsx:54` 的 "effective config (TOML)" 默认收起却看不出能点开（`index.css:697-703` 隐藏了原生箭头，这里没有 `<Caret />`）。照 `Detail.tsx:445` 加 `<Caret />` 和 `flex items-center gap-1`；配测试。
+  2. nit（顺手）：复制按钮的可访问名称只有 "Copy"（`CopyButton` 的 `label` 同时是 `aria-label`），改成 `label="Copy hash"`。
+  3. nit（顺手）：`model.test.ts` 加一条：有多个 `config` 事件时取第一个（`model.ts:382-386`）。
+  4. 截图换成真实运行：146 的冒烟运行事件文件在主会话 scratchpad（路径见派工提示），挑一个带 `config` 事件的（如 DAB 那个），复制到临时 runs 目录用 `data-agent web` 打开截图；截图里不出现密钥（事件里的密钥已打码）。
+- 2026-11-28 (ticket agent, branch `worktree-149-web-config-display`, commits `870fcdb` (merged `origin/main`) and `e579c23`)
+  - **The four return items:**
+    1. The "effective config (TOML)" toggle now has `<Caret />` and `flex items-center gap-1`, the same pattern as `Detail.tsx:445` (`web/src/run-page/EffectiveConfig.tsx:54-56`).
+       - Test: `config-record.test.ts` "the full-config toggle shows a caret, and the copy button names the hash" checks for `svg.caret` inside the summary. It failed before the fix and passes after.
+    2. The copy button is now `label="Copy hash"`, tested by the same test (`button[aria-label="Copy hash"]`).
+       - `CopyButton` also uses `label` as the button's visible text, so the button now reads "Copy hash". Changing only the accessible name would need a new prop on `web/src/code/chat-code.tsx`, which is outside Authority; I left it as is.
+    3. `model.test.ts` has a new test, "more than one config event: the first is the config the run started with". It covers `configEvent ??= e` and passed straight away, since the behaviour already existed.
+    4. The screenshots now use a real ticket-146 run:
+       - **Input:** I copied `s146-new-dab/stockindex/query1/run0/events.jsonl` from the main session's scratchpad (read-only) into `/tmp/149-real-ypyd/s146-new-dab-stockindex-query1/`.
+       - **Secret check:** scanning the file for IPs and keys found only `127.0.0.1`. Inside the config, secrets show as `${DATA_AGENT_BASE_URL}` and `[REDACTED]`.
+       - **Command:** `pnpm build:local`, then `uv run data-agent web --runs-dir /tmp/149-real-ypyd --port 8792`, then opened `/runs/s146-new-dab-stockindex-query1` in Playwright.
+       - **Config block text, closed:** `config no-context / config hash 5d83e01301c6 Copy hash / config files dab.toml → no-context.toml / model deepseek-flash / … / effective config (TOML)`. Clicking the toggle shows the full TOML (`[layers] … [models.deepseek-flash] base_url = "${DATA_AGENT_BASE_URL}" …`).
+       - **Screenshots** in `runs/149-evidence/` under the worktree:
+         - `real-1-config-collapsed.png` and `real-2-page-collapsed.png`: closed.
+         - `real-3-config-expanded.png` and `real-4-page-expanded.png`: open.
+         - In the closed shots the caret points right; in the open shots it points down.
+       - The old `1-…5-…png` screenshots from the hand-written fixture are still in the folder.
+  - **Checks:** `make check` on `e579c23` (run once):
+    - ruff: "All checks passed!"
+    - basedpyright: "0 errors, 0 warnings, 0 notes"
+    - pytest: "3789 passed, 3 skipped, 81 deselected, 48 xfailed"
+    - vitest: "Test Files 32 passed (32) / Tests 465 passed (465)", including the 2 new tests.
+    - `acceptance/` directories unchanged.
+  - **Review (front-end ticket, so no `da-review`):** `eng:code-review main`.
+    - **Standards:** no hard violations; `e579c23` matches existing patterns (the caret as in `Detail.tsx:445`, "Copy hash" like "Copy link" in `Detail.tsx:55`). Judgement calls I did not fix:
+      - `NOT_RECORDED` is a constant in the new component while `Side.tsx` still writes the text inline. Already explained in round 1: sharing it means refactoring existing rows in Side, which is outside this ticket.
+      - The function `effectiveConfig` shares its name with the `RunView` field. It reads fine in context, and renaming it is churn the return did not ask for.
+      - The `files` guard is stricter than how `skills` is decoded. That is deliberate (a list with non-strings never shows "code defaults") and tested.
+      - The two components take the same prop. The layout forces the split (rows inside the `dl`, the toggle after it).
+    - **Spec:** all four return items and the original acceptance criteria are covered, with no edits outside Authority. The only nit is "Copy hash" now being the visible text too, explained in item 2 above.
+- 2026-11-28（主会话）：看过 `real-1-config-collapsed.png`：146 真实运行（DAB stockindex q1）的 hash `5d83e01301c6` 加 "Copy hash"、`dab.toml → no-context.toml`、收起的 TOML 前有箭头。这一轮改动小（箭头、标签、一条测试），不另派审查，等 CI。

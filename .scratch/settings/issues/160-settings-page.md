@@ -62,6 +62,7 @@ Branch: —
   - 前端文件（`web/src/`）：照 AGENTS.md 前端工单，不用 Codex；第 5 步的 `eng:code-review main` 覆盖它，第 7 步由主会话派一个上下文干净的 Opus 5.5 子 agent（只读）审 PR 里 `web/src/` 的 diff。
   - 最终回复分开列出后端和前端的改动，以及两半各自的审查结果。
 - 只用 pnpm、uv。
+- **157 复核补**：`GET /api/me` 的返回被 157 钉成恰好 `{user, workspace, org_admin}` 三个字段（`test_settings_login.py:196`），不要加字段；测试不跑 lifespan，设置 API 不能靠 lifespan 初始化。
 
 ## Acceptance
 
@@ -115,3 +116,4 @@ Branch: —
 
 - 2026-11-27（主会话建票）：设置页，前端为主。等 158、159 合入。审查见 Context"审查分两半"。原 cloud-deploy 156 的"联网勾选跟随服务器配置"并入本工单（156 作废）。设置的 HTTP API（带权限检查）归本工单。
 - 2026-11-27（主会话）：按"建 settings 工单时主会话定的细节"第 2 条改票：设置的 HTTP API 归本工单；审查分两半（后端文件 `da-review` + `eng:code-review` + Codex GitHub app，前端文件 Opus）。
+- 2026-11-28（主会话）：按 157 合并前契约复核补（`/api/me` 形状、lifespan）。

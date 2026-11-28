@@ -1,6 +1,6 @@
 # 157 — 设置界面：验收测试（生效设置解析、权限、登录、播种与不一致、IM、会话查看、评测隔离）
 
-Status: in-review
+Status: ready-for-agent
 Blocked by: product-config 143
 Spec: ../spec.md（Testing Decisions"验收测试接缝"）；决定：`docs/adr/0012-settings-ui-and-platform-identity.md`、`.scratch/product-config/decisions.md`"设置界面 + Slack 权限"S1–S9 与 Q8
 Claimed by: claude-opus-5-5 (eng:implement, 2026-11-28)
@@ -347,3 +347,7 @@ spec"验收测试接缝"的七组行为都有验收测试，写在约定的接�
     - 不修，理由：
       - "重跑的准备步骤（`--chat`、`--conversation-dir`、`--resume`）今天跑不到"：反向检查已经用真实会话的两个回合实际跑过这条路径，第 2 回合带 `--resume`。
       - "另一个线程只有不等于的断言"：同一个测试里第 1、2 回合对同一事件结构做了正向断言，不会恒真。
+- 2026-11-28（主会话）：PR #158 上下文干净的 Opus 子 agent 复核契约：2 个阻塞项（第 1 条主会话对照 `test_config_cli.py:113-114` 核实属实），9 条非阻塞已写进 153、158–161。**退回（第 2 轮，最后一轮）：在原分支 `worktree-157-settings-acceptance-tests` 上接着修**：
+  1. **阻塞：`test_settings_resolve.py:444` 和 141 的 `config show` 契约冲突**：断言 `sources.shop.kind` 的来源是 `"file"`，141 钉的是文件的路径（`test_config_cli.py:12-15`、`:113-114` 的 `# {project}`）。改成断言来源等于 `str(project_file)`，同时更强地证明 DIR 按项目目录读。
+  2. **阻塞：没有断言运行真的只用 `chat.sources`、`chat.mcp`、`instructions.text`**（`test_settings_im.py:401-425`、`:429-449`、`:456-530`，`test_settings_resolve.py:461-498`，`test_settings_login.py:361-389` 只查这些键出现在回合的 `--config` 文件或 `config` 事件里）：今天一个回合拿到全部 `[sources.*]`、`[mcp.servers.*]`，只写键不改行为的实现也能通过。用 `config_event_of` 那条已有的重跑接缝，对重跑运行的会话加断言：`options.mcp_servers` 只有开放的 MCP 服务器、数据服务器只拿到开放的数据源、说明文本在提示词或系统提示词里。标给 158（158 已加"设置作用到运行"的范围）；在 IM 回合里的那条照旧 `TICKET_161`。配反向检查（参考实现故意把全部数据源交给运行时新断言失败）。
+  - 其余非阻塞（键的归属、`/api/me` 形状、`Adapter.threads`、lifespan、回环 cloud 不要令牌）已写进下游工单，本工单不改。
