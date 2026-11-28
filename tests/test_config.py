@@ -122,6 +122,8 @@ def test_relative_paths_count_from_the_file_that_sets_them(tmp_path: Path) -> No
         '[sources.shop]\nkind = "duckdb"\npath = "data/shop.duckdb"\n\n'
         '[skills]\ndirs = ["../skills"]\n\n[mcp]\nfile = "mcp.json"\n',
     )
+    # A Skill directory must be there (ticket 147).
+    (tmp_path / "skills").mkdir()
     loaded = load(path)
 
     base = path.resolve().parent

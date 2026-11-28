@@ -13,7 +13,7 @@ import pytest
 from claude_agent_sdk import AssistantMessage, ClaudeAgentOptions, ToolUseBlock
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
-from run_configs import load_config
+from run_configs import tool_off_config
 from test_agent_outcomes import ENV, result
 
 from data_agent import agent, cli
@@ -61,7 +61,8 @@ async def run_task(
         yield result()
 
     monkeypatch.setattr(agent, "query", fake_query)
-    outcome = await agent.run(task, load_config(config), tmp_path / "events", env, turn=turn)
+    # The Skill tool off (the evaluations'): both dialects' Skills are preloaded.
+    outcome = await agent.run(task, tool_off_config(config), tmp_path / "events", env, turn=turn)
     [(options, prompt)] = seen
     events = [json.loads(line) for line in outcome.events_path.read_text().splitlines()]
     return options, prompt, events

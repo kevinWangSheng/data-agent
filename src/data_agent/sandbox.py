@@ -11,6 +11,7 @@ import contextlib
 import csv
 import io
 import itertools
+import json
 import os
 import re
 import shutil
@@ -40,6 +41,11 @@ SANDBOX_IMAGE = "data-agent-sandbox"
 # Where the container sees the workspace and the run's Skill directory (read-only).
 WORKDIR = "/workspace"
 SKILLS_MOUNT = "/skills"
+# With the Skill tool on (ticket 147) the Skills name their scripts by the host path the SDK
+# fills in `${CLAUDE_SKILL_DIR}`, so the docker backend also mounts each Skill directory there
+# (docs/research/2026-11-27-skill-tool-spike.md 3.3, plan A). The run hands the server the pairs
+# through its environment: a JSON list of `[source, target]`, source the real directory.
+SKILL_MOUNTS_ENV = "DATA_AGENT_SKILL_MOUNTS"
 # Limits on each container, after a data-eng-bench task's 2 cores (plan §5); memory is a cap.
 CPUS = "2"
 MEMORY = "4g"
@@ -263,6 +269,9 @@ class DockerSandbox:
     cpus: str = CPUS
     memory: str = MEMORY
     max_seconds: float = MAX_TIMEOUT_S
+    # `(source, target)`: a Skill directory mounted read-only at the path the Skills name it by
+    # (`skill_mounts`); none with the Skill tool off, every evaluation's runs.
+    skill_mounts: tuple[tuple[str, str], ...] = ()
     container: str | None = field(default=None, init=False)
     lock: threading.Lock = field(default_factory=threading.Lock, init=False, repr=False)
 
@@ -286,6 +295,11 @@ class DockerSandbox:
             *("--cpus", self.cpus, "--memory", self.memory),
             *("--mount", f"type=bind,source={self.workspace.resolve()},target={WORKDIR}"),
             *("--mount", f"type=bind,source={self.skills_dir},target={SKILLS_MOUNT},readonly"),
+            *(
+                arg
+                for source, target in self.skill_mounts
+                for arg in ("--mount", f"type=bind,source={source},target={target},readonly")
+            ),
             *("-w", WORKDIR, self.image, "sleep", "infinity"),
         ]
         done = run_docker(argv)
@@ -323,6 +337,15 @@ class Sandbox(Protocol):
     def skills_root(self) -> str: ...
 
     def execute(self, command: str, timeout: float) -> Execution: ...
+
+
+def skill_mounts(env: Mapping[str, str]) -> tuple[tuple[str, str], ...]:
+    """The Skill directories the run has the docker backend mount (`SKILL_MOUNTS_ENV`)."""
+    value = env.get(SKILL_MOUNTS_ENV)
+    if not value:
+        return ()
+    pairs = json.loads(value)
+    return tuple((str(source), str(target)) for source, target in pairs)
 
 
 def skill_text(sandbox: Sandbox, name: str, text: str) -> str:
@@ -698,13 +721,15 @@ def tool_description(sandbox: Sandbox) -> str:
     else:
         where, net = "this machine, itself an isolated container", ""
     default = default_timeout(sandbox)
+    mounted = isinstance(sandbox, DockerSandbox) and sandbox.skill_mounts
+    skill_paths = ", and at the paths the Skills name them by" if mounted else ""
     return f"""\
 Run a shell command (`bash -c`) in this run's sandbox and return its exit code, stdout and stderr.
 
 The sandbox is {where}: files, installed packages and running processes stay between calls. Its \
 working directory is the workspace ({sandbox.workdir}), so the files it writes are the run's \
 files; put the files you make for the user under `{OUTPUTS_DIR}/`. The Skill directories are \
-under {sandbox.skills_root} (read-only).{net}
+under {sandbox.skills_root}{skill_paths} (read-only).{net}
 
 The sandbox holds no database connection or credentials. To work on query results, list their \
 ids (query_database gives each successful result one) in `data_files`: each is written to \

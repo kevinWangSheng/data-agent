@@ -284,7 +284,11 @@ async def test_full_run_loads_skills_and_records_their_version(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     options, events = await run_scripted(monkeypatch, tmp_path, "full")
-    assert agent.load_skills(QUERY_SKILLS, SKILLS_DIR) in options.system_prompt
+    # A layer file alone has the Skill tool on (ticket 147): only the workflow Skill is preloaded,
+    # the others are the Skill tool's.
+    assert agent.load_skills(("sql-workflow",), SKILLS_DIR) in options.system_prompt
+    assert agent.load_skills(("duckdb-sql",), SKILLS_DIR) not in options.system_prompt
+    assert "data-agent:duckdb-sql" in (options.skills or [])
     header = events[0]
     assert header["type"] == "version"
     assert header["config"] == "full"
@@ -341,7 +345,10 @@ async def test_full_dbt_run_loads_the_dbt_skills_from_the_config(
 ) -> None:
     options, events = await run_scripted(monkeypatch, tmp_path, "full", "dbt")
     config = load_config("full")
-    assert agent.load_skills(DBT_SKILLS, config.skills_dir) in options.system_prompt
+    assert agent.load_skills(("dbt-workflow",), config.skills_dir) in options.system_prompt
+    for name in DBT_SKILLS[1:]:
+        assert f"data-agent:{name}" in (options.skills or []), name
+        assert agent.load_skills((name,), config.skills_dir) not in options.system_prompt
     assert options.max_turns == 200
     assert events[0]["skill_version"] == agent.skill_version(config.skills_dir)
 

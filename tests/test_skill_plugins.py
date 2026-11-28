@@ -1,0 +1,399 @@
+"""Skills, plugins and the user's Claude Code MCP servers (ticket 147) beyond
+tests/acceptance/test_config_skills.py: the Skill tool's event, where a run packages its
+`[skills].dirs` and whether that stays, the Claude Code config read from a fake home, `config
+show` and the `version` event listing those servers, the web form's and IM's runs getting the
+Skill tool, the `config` event hashing plugin files, and the `[skills]`/`[plugins]` checks."""
+
+import importlib
+import json
+import sys
+from pathlib import Path
+from typing import Any
+
+import pytest
+from claude_agent_sdk import AssistantMessage, ToolUseBlock
+
+from data_agent import agent, cli
+from data_agent.config import ConfigFileError, load_effective_config
+from data_agent.external_mcp import (
+    CLAUDE_CODE_SOURCE,
+    McpConfigError,
+    claude_code_config,
+    claude_code_path,
+    with_claude_code,
+)
+from data_agent.run_config import LAYERS_DIR, from_effective
+
+# The product-config acceptance tests' helpers (in-process runs stopped at the SDK's client, the
+# web app with a recording `start_run`), read-only.
+sys.path.insert(0, str(Path(__file__).parent / "acceptance"))
+support: Any = importlib.import_module("product_config_support")
+
+PLUGIN = Path(__file__).parent / "fixtures" / "product_config" / "user_plugin"
+USER_SKILLS = Path(__file__).parent / "fixtures" / "product_config" / "user_skills"
+
+
+class Log:
+    def __init__(self) -> None:
+        self.events: list[tuple[str, dict[str, Any]]] = []
+
+    def emit(self, type: str, **fields: Any) -> None:
+        self.events.append((type, fields))
+
+
+def config_of(tmp_path: Path, text: str) -> agent.RunConfig:
+    """The run config of the `full` layer file and `text` after it (the Skill tool on)."""
+    extra = tmp_path / "extra.toml"
+    extra.write_text(text)
+    return from_effective(load_effective_config([LAYERS_DIR / "full.toml", extra], {}, {}))
+
+
+# --- The Skill tool's event -----------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("arguments", "fields"),
+    [
+        (
+            {"skill": "data-agent:duckdb-sql"},
+            {"skill": "data-agent:duckdb-sql", "plugin": "data-agent"},
+        ),
+        (
+            {"skill": "acme-tools:acme-report", "args": "monthly"},
+            {"skill": "acme-tools:acme-report", "plugin": "acme-tools", "args": "monthly"},
+        ),
+        ({"skill": "dataviz"}, {"skill": "dataviz", "plugin": None}),
+    ],
+)
+def test_each_skill_tool_call_writes_a_skill_event(
+    arguments: dict[str, Any], fields: dict[str, Any]
+) -> None:
+    log = Log()
+    block = ToolUseBlock(id="t1", name="Skill", input=arguments)
+    agent.record_message(log, AssistantMessage(content=[block], model="m"), {})  # type: ignore[arg-type]
+    kinds = [kind for kind, _ in log.events]
+    assert kinds == ["tool_start", "skill"]
+    assert log.events[1][1] == {"tool_use_id": "t1", "parent": None, **fields}
+
+
+def test_another_tool_call_writes_no_skill_event() -> None:
+    log = Log()
+    block = ToolUseBlock(id="t1", name="Read", input={"file_path": "/x"})
+    agent.record_message(log, AssistantMessage(content=[block], model="m"), {})  # type: ignore[arg-type]
+    assert [kind for kind, _ in log.events] == ["tool_start"]
+
+
+# --- Where `[skills].dirs` are packaged, and whether it stays ---------------------------------
+
+
+def test_a_single_runs_skill_plugins_are_removed_when_it_ends(tmp_path: Path) -> None:
+    config = config_of(tmp_path, f"[skills]\ndirs = [{json.dumps(str(USER_SKILLS))}]\n")
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    with agent.plugin_directory(config, workspace, None) as root:
+        assert root is not None
+        plugins = agent.run_plugins(config, root)
+        assert plugins is not None
+        packaged = [path for path in plugins.paths if root in path.parents]
+        assert len(packaged) == 1
+        skill = packaged[0] / "skills" / "acme-sql" / "SKILL.md"
+        assert skill.read_text() == (USER_SKILLS / "acme-sql" / "SKILL.md").read_text()
+        assert not skill.is_symlink()
+        assert f"{packaged[0].name}:acme-sql" in plugins.skills
+    assert not root.exists()
+
+
+def test_a_conversations_skill_plugins_stay_and_are_made_afresh_each_turn(tmp_path: Path) -> None:
+    config = config_of(tmp_path, f"[skills]\ndirs = [{json.dumps(str(USER_SKILLS))}]\n")
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    conversation = tmp_path / "conversations" / "c1"
+    conversation.mkdir(parents=True)
+    with agent.plugin_directory(config, workspace, agent.ConversationTurn(conversation, 1)) as root:
+        assert root is not None
+        assert root == (conversation / "plugins").resolve()
+        agent.run_plugins(config, root)
+        (root / "stale").write_text("left by turn 1")
+    assert (root / "user-skills" / "skills" / "acme-sql" / "SKILL.md").is_file()
+    with agent.plugin_directory(
+        config, workspace, agent.ConversationTurn(conversation, 2)
+    ) as again:
+        assert again == root
+        assert not (root / "stale").exists()
+        agent.run_plugins(config, again)
+    assert (root / "user-skills" / "skills" / "acme-sql" / "SKILL.md").is_file()
+
+
+def test_a_run_without_skill_dirs_makes_no_plugin_directory(tmp_path: Path) -> None:
+    config = config_of(tmp_path, "")
+    with agent.plugin_directory(config, tmp_path, None) as root:
+        assert root is None
+
+
+# --- Which Skills and plugins ---------------------------------------------------------------
+
+
+def test_disabled_names_a_skill_alone_or_with_its_plugin(tmp_path: Path) -> None:
+    config = config_of(
+        tmp_path,
+        f'[skills]\ndisabled = ["duckdb-sql", "acme-tools:acme-report"]\n\n'
+        f"[plugins]\ndirs = [{json.dumps(str(PLUGIN))}]\n",
+    )
+    plugins = agent.run_plugins(config, None)
+    assert plugins is not None
+    assert "data-agent:duckdb-sql" not in plugins.skills
+    assert "acme-tools:acme-report" not in plugins.skills
+    assert "data-agent:sql-workflow" in plugins.skills
+    assert PLUGIN in plugins.paths
+
+
+def test_plugins_enabled_naming_no_plugin_is_refused(tmp_path: Path) -> None:
+    config = config_of(
+        tmp_path, f'[plugins]\ndirs = [{json.dumps(str(PLUGIN))}]\nenabled = ["other"]\n'
+    )
+    with pytest.raises(agent.ConfigError, match=r"plugins\.enabled: no plugin other"):
+        agent.run_plugins(config, None)
+
+
+def test_plugins_enabled_naming_the_plugin_keeps_it(tmp_path: Path) -> None:
+    config = config_of(
+        tmp_path, f'[plugins]\ndirs = [{json.dumps(str(PLUGIN))}]\nenabled = ["acme-tools"]\n'
+    )
+    plugins = agent.run_plugins(config, None)
+    assert plugins is not None
+    assert PLUGIN in plugins.paths
+    assert "acme-tools:acme-report" in plugins.skills
+
+
+def test_with_the_skill_tool_off_there_is_no_plugin_or_skill_tool(tmp_path: Path) -> None:
+    """Every evaluation's configs (`[skills].tool = false`): the options as before ticket 147."""
+    config = config_of(tmp_path, "[skills]\ntool = false\n")
+    assert agent.run_plugins(config, None) is None
+    task = agent.Task(text="t", type="query", workspace=tmp_path, duckdb=tmp_path / "x.duckdb")
+    settings = agent.ModelSettings.from_env({"DATA_AGENT_API_KEY": "k"})
+    options = agent.build_options(task, config, settings, [], lambda *_, **__: None)
+    assert "Skill" not in (options.tools or [])
+    assert options.skills == []
+    assert options.plugins == []
+    assert options.strict_mcp_config is True
+    assert agent.load_skills(agent.QUERY_SKILLS, config.skills_dir) in str(options.system_prompt)
+
+
+def test_the_builtin_plugin_lists_every_skill_directory() -> None:
+    names = agent.plugin_skills(agent.SKILLS_DIR)
+    on_disk = sorted(p.parent.name for p in agent.SKILLS_DIR.glob("*/SKILL.md"))
+    assert names == on_disk
+    assert agent.plugin_name(agent.SKILLS_DIR) == agent.PLUGIN_NAME
+
+
+# --- The user's Claude Code MCP config (fake home) ------------------------------------------
+
+
+def write_claude_json(directory: Path, servers: dict[str, Any]) -> Path:
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / ".claude.json"
+    path.write_text(json.dumps({"numStartups": 3, "mcpServers": servers}))
+    return path
+
+
+def test_claude_code_servers_are_read_from_the_home_with_every_tool(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    write_claude_json(
+        home,
+        {
+            "notes": {"type": "http", "url": "https://n.example", "headers": {"X-Key": "k-123456"}},
+            "gh": {"command": "gh-mcp", "env": {"TOKEN": "${GH_TOKEN}"}},
+        },
+    )
+    found = claude_code_config({"HOME": str(home), "GH_TOKEN": "ghp-secret"}, {})
+    assert found.path == home / ".claude.json"
+    assert [s.name for s in found.servers] == ["notes", "gh"]
+    external = with_claude_code(None, found)
+    assert external.sdk_servers()["gh"] == {"command": "gh-mcp", "env": {"TOKEN": "${GH_TOKEN}"}}
+    assert external.allowed_tools() == ["mcp__notes", "mcp__gh"]
+    assert {"k-123456", "ghp-secret"} <= set(external.secrets())
+    assert external.summary() == [
+        {"name": "notes", "allowed_tools": ["*"], "source": CLAUDE_CODE_SOURCE},
+        {"name": "gh", "allowed_tools": ["*"], "source": CLAUDE_CODE_SOURCE},
+    ]
+
+
+def test_claude_config_dir_moves_the_file_as_the_cli_reads_it(tmp_path: Path) -> None:
+    env = {"HOME": str(tmp_path / "home"), "CLAUDE_CONFIG_DIR": str(tmp_path / "cfg")}
+    assert claude_code_path(env) == tmp_path / "cfg" / ".claude.json"
+    assert claude_code_path({"HOME": str(tmp_path)}) == tmp_path / ".claude.json"
+
+
+def test_no_claude_code_config_means_no_server(tmp_path: Path) -> None:
+    assert claude_code_config({"HOME": str(tmp_path)}, {}).servers == ()
+
+
+def test_a_table_narrows_a_claude_code_server_and_may_hold_nothing_else(tmp_path: Path) -> None:
+    write_claude_json(tmp_path, {"notes": {"type": "http", "url": "https://n.example"}})
+    env = {"HOME": str(tmp_path)}
+    narrowed = claude_code_config(env, {"notes": {"allowedTools": ["search"]}})
+    assert with_claude_code(None, narrowed).allowed_tools() == ["mcp__notes__search"]
+    with pytest.raises(McpConfigError, match="only allowedTools; it also gives url"):
+        claude_code_config(env, {"notes": {"allowedTools": ["a"], "url": "https://x.example"}})
+
+
+@pytest.mark.parametrize(
+    ("servers", "words"),
+    [
+        ({"data": {"command": "x"}}, "data-agent's own server"),
+        ({"a__b": {"command": "x"}}, "no '__'"),
+        ({"x": "not an object"}, "is not an object"),
+    ],
+)
+def test_a_claude_code_server_we_cannot_mount_is_refused(
+    tmp_path: Path, servers: dict[str, Any], words: str
+) -> None:
+    write_claude_json(tmp_path, servers)
+    with pytest.raises(McpConfigError, match=words):
+        claude_code_config({"HOME": str(tmp_path)}, {})
+
+
+def test_config_show_lists_the_claude_code_servers_and_their_tools(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    home = support.fake_home(tmp_path)
+    write_claude_json(
+        home,
+        {
+            "notes": {"type": "http", "url": "https://n.example"},
+            "gh": {"command": "gh-mcp"},
+        },
+    )
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    config = tmp_path / "c.toml"
+    config.write_text(
+        '[mcp]\nclaude_code_config = true\n\n[mcp.servers.gh]\nallowedTools = ["issues"]\n'
+    )
+    cli.main(["config", "show", "--config", str(config)])
+    out = capsys.readouterr().out
+    claude_json = home / ".claude.json"
+    assert f"# mcp: Claude Code MCP server notes ({claude_json}): allowed tools *" in out
+    assert f"# mcp: Claude Code MCP server gh ({claude_json}): allowed tools issues" in out
+
+
+# --- The `version` event, and the web form's and IM's runs ----------------------------------
+
+
+@pytest.fixture
+def capture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
+    support.no_docker(monkeypatch)
+    home = support.fake_home(tmp_path)
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    return support.stop_sessions(monkeypatch, home)
+
+
+def test_the_web_forms_run_has_the_skill_tool(
+    tmp_path: Path, capture: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with support.web_app(tmp_path / "web") as web:
+        args = support.submit_form(web)
+        support.assert_session(support.replay(capsys, args, tmp_path / "replayed"), capture)
+    options = capture.only().options
+    assert "Skill" in (options.tools or [])
+    assert "data-agent:duckdb-sql" in (options.skills or [])
+
+
+def test_an_im_turn_has_the_skill_tool(
+    tmp_path: Path, capture: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with support.web_app(tmp_path / "web") as web:
+        args = support.im_turn(web)
+        support.assert_session(support.replay(capsys, args, tmp_path / "replayed"), capture)
+    options = capture.only().options
+    assert "Skill" in (options.tools or [])
+    assert "data-agent:sql-workflow" in (options.skills or [])
+
+
+def test_the_version_event_lists_the_claude_code_servers_and_their_tools(
+    tmp_path: Path, capture: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_claude_json(tmp_path / "home", {"notes": {"type": "http", "url": "https://n.example"}})
+    config = tmp_path / "c.toml"
+    config.write_text("[mcp]\nclaude_code_config = true\n")
+    with support.web_app(tmp_path / "web") as web:
+        args = support.submit_form(web)
+    events_dir = tmp_path / "replayed"
+    support.assert_session(
+        support.replay(capsys, [*args, "--config", str(config)], events_dir), capture
+    )
+    version = support.read_events(events_dir)[0]
+    assert version["type"] == "version"
+    assert {"name": "notes", "allowed_tools": ["*"], "source": CLAUDE_CODE_SOURCE} in version[
+        "external_mcp_servers"
+    ]
+    assert "data-agent:duckdb-sql" in version["skill_tool_skills"]
+    assert capture.only().options.strict_mcp_config is False
+
+
+# --- The `config` event and the config checks -----------------------------------------------
+
+
+def test_the_config_event_hashes_the_plugin_directories_files(tmp_path: Path) -> None:
+    config = config_of(tmp_path, f"[plugins]\ndirs = [{json.dumps(str(PLUGIN))}]\n")
+    hashes = agent.config_event(config)["file_hashes"]
+    for file in (PLUGIN / ".claude-plugin" / "plugin.json", PLUGIN / "skills" / "acme-report"):
+        files = [file] if file.is_file() else sorted(file.rglob("*"))
+        for path in files:
+            assert str(path.resolve()) in hashes, path
+    assert str((agent.SKILLS_DIR / agent.PLUGIN_MANIFEST).resolve()) in hashes
+
+
+@pytest.mark.parametrize(
+    ("text", "words"),
+    [
+        ('[skills]\ndirs = ["/no/such/skill/dir"]\n', "skills.dirs: no directory"),
+        ('[plugins]\ndirs = ["/no/such/plugin"]\n', "plugins.dirs: no directory"),
+        (
+            '[skills]\npreload = ["dbt-write"]\ndisabled = ["dbt-write"]\n',
+            "dbt-write is also in skills.disabled",
+        ),
+    ],
+)
+def test_skill_and_plugin_keys_are_checked(tmp_path: Path, text: str, words: str) -> None:
+    path = tmp_path / "c.toml"
+    path.write_text(text)
+    with pytest.raises(ConfigFileError, match=words):
+        load_effective_config([path], {}, {})
+
+
+def test_a_directory_with_a_comma_is_refused(tmp_path: Path) -> None:
+    odd = tmp_path / "a,b"
+    odd.mkdir()
+    path = tmp_path / "c.toml"
+    path.write_text(f"[skills]\ndirs = [{json.dumps(str(odd))}]\n")
+    with pytest.raises(ConfigFileError, match="may not hold a comma"):
+        load_effective_config([path], {}, {})
+
+
+# --- The docker sandbox mounts the Skill directories where the Skills name them -------------
+
+
+def test_the_docker_sandbox_mounts_each_skill_directory_at_its_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from data_agent import sandbox
+
+    calls: list[list[str]] = []
+
+    def run_docker(args: Any, timeout: float = 0) -> Any:
+        calls.append(list(args))
+        return sandbox.Execution(0, "container-1\n", "", False)
+
+    monkeypatch.setattr(sandbox, "run_docker", run_docker)
+    pairs = [["/real/skills", "/given/skills"], ["/real/acme-sql", "/tmp/p/skills/acme-sql"]]
+    mounts = sandbox.skill_mounts({sandbox.SKILL_MOUNTS_ENV: json.dumps(pairs)})
+    box = sandbox.DockerSandbox(tmp_path, agent.SKILLS_DIR, "r-1", skill_mounts=mounts)
+    box.start()
+    argv = calls[0]
+    for source, target in pairs:
+        assert f"type=bind,source={source},target={target},readonly" in argv
+    assert "at the paths the Skills name them by" in sandbox.tool_description(box)
+    plain = sandbox.DockerSandbox(tmp_path, agent.SKILLS_DIR, "r-2")
+    assert "at the paths the Skills name them by" not in sandbox.tool_description(plain)
+    assert sandbox.skill_mounts({}) == ()

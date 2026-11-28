@@ -51,7 +51,7 @@ from claude_agent_sdk import (
 
 # Not re-exported by the SDK; the pinned SDK version fixes where they live.
 from claude_agent_sdk._cli_version import __cli_version__
-from claude_agent_sdk.types import HookEvent, McpStdioServerConfig
+from claude_agent_sdk.types import HookEvent, McpStdioServerConfig, SdkPluginConfig
 
 from data_agent import sandbox as sandboxes
 from data_agent import tracing, verifier_v2
@@ -119,9 +119,18 @@ DEFAULT_MODEL = "deepseek-flash"
 
 # The current Skills; a run config may name another version (RunConfig.skills_dir).
 SKILLS_DIR = skills_path("skills")
+# The Skills a run with the Skill tool off preloads (an evaluation's configs name them too).
 QUERY_SKILLS = ("sql-workflow", "duckdb-sql")
-# dbt-workflow first (plan §3); its Step 2 Skills are preloaded with it, as there is no Skill tool.
+# dbt-workflow first (plan §3); with the Skill tool off its Step 2 Skills are preloaded with it.
 DBT_SKILLS = ("dbt-workflow", "dbt-write", "dbt-debugging", "duckdb-sql")
+# With the Skill tool on (the product default, ticket 147) only the task type's workflow Skill is
+# preloaded; the model loads the others through the Skill tool.
+WORKFLOW_SKILLS = {"query": "sql-workflow", "dbt": "dbt-workflow"}
+SKILL_TOOL = "Skill"
+# The built-in Skill directory is the local plugin of this name (`skills/.claude-plugin/`).
+PLUGIN_NAME = "data-agent"
+PLUGIN_MANIFEST_DIR = ".claude-plugin"
+PLUGIN_MANIFEST = f"{PLUGIN_MANIFEST_DIR}/plugin.json"
 # The lists above name DuckDB's dialect Skill; a run on another database swaps in its own.
 DIALECT_SKILLS = {"duckdb": "duckdb-sql", "postgres": "postgres-sql"}
 DATABASE_NAMES = {"duckdb": "DuckDB", "postgres": "PostgreSQL"}
@@ -1441,9 +1450,15 @@ class ModelSettings:
 
 
 def skill_version(skills_dir: Path) -> str:
-    """Hash of everything under a Skill directory: any Skill edit changes it."""
+    """Hash of everything under a Skill directory but its plugin manifest (decisions.md Q8): any
+    Skill edit changes it, packaging it as a plugin does not."""
     digest = hashlib.sha256()
-    for path in sorted(p for p in skills_dir.rglob("*") if p.is_file()):
+    files = (
+        p
+        for p in skills_dir.rglob("*")
+        if p.is_file() and p.relative_to(skills_dir).parts[0] != PLUGIN_MANIFEST_DIR
+    )
+    for path in sorted(files):
         digest.update(path.relative_to(skills_dir).as_posix().encode())
         digest.update(b"\0")
         digest.update(path.read_bytes())
@@ -1558,6 +1573,9 @@ def injected_skills(task_type: str, config: RunConfig, dialects: Sequence[str]) 
     those of `dialects`; unset, the task type's (`skill_names`)."""
     if not config.skill:
         return ()
+    if config.preload is None and skill_tool(config):
+        workflow = WORKFLOW_SKILLS[task_type]
+        return () if workflow in setting_list(config, "skills.disabled") else (workflow,)
     if config.preload is None:
         return skill_names(task_type, dialects)
     return with_dialects(
@@ -1582,6 +1600,170 @@ def with_dialects(
         elif name not in out:
             out.append(name)
     return tuple(out)
+
+
+# --- Skills as plugins, through the Skill tool (ticket 147) --------------------------------
+
+
+def setting_list(config: RunConfig, key: str) -> list[Any]:
+    """A list key of the run's effective config (the code defaults for one built in code)."""
+    effective: EffectiveConfig = config.effective or default_config()
+    return list(effective.value(key) or ())
+
+
+def skill_tool(config: RunConfig) -> bool:
+    """Whether the run has the Skill tool: the Skill layer on and `[skills].tool` not turned off
+    (every evaluation's configs turn it off, decisions.md Q8)."""
+    effective: EffectiveConfig = config.effective or default_config()
+    return config.skill and effective.value("skills.tool") is not False
+
+
+@dataclass(frozen=True)
+class RunPlugins:
+    """What the SDK is given for the run's Skills: the local plugins' paths, the Skills the
+    Skill tool may load (`<plugin>:<Skill>`), and the Skill directories the docker sandbox
+    mounts where the Skills name them (`(real directory, path given)`)."""
+
+    paths: tuple[Path, ...]
+    skills: tuple[str, ...]
+    mounts: tuple[tuple[str, str], ...]
+
+    def sdk_plugins(self) -> list[SdkPluginConfig]:
+        return [{"type": "local", "path": str(path)} for path in self.paths]
+
+
+def plugin_skills(root: Path) -> list[str]:
+    """The Skills of the plugin at `root` by directory name, as the CLI names them (measured on
+    CLI 2.1.330, ticket 147: the directory, not the frontmatter `name`): `skills/<name>/SKILL.md`
+    and each directory its manifest's `skills` names."""
+    scanned = [root / "skills"]
+    manifest = plugin_manifest(root)
+    extra = manifest.get("skills")
+    for item in [extra] if isinstance(extra, str) else extra if isinstance(extra, list) else []:
+        if isinstance(item, str):
+            scanned.append(root / item)
+    names: list[str] = []
+    for directory in scanned:
+        if (directory / "SKILL.md").is_file():
+            names.append(directory.name)
+        elif directory.is_dir():
+            names += sorted(p.parent.name for p in directory.glob("*/SKILL.md"))
+    return list(dict.fromkeys(names))
+
+
+def plugin_manifest(root: Path) -> dict[str, Any]:
+    """The plugin's `.claude-plugin/plugin.json`, `{}` without one. ConfigError when unreadable."""
+    path = root / PLUGIN_MANIFEST
+    if not path.is_file():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ConfigError(f"{path}: not a readable plugin manifest: {exc}") from None
+    if not isinstance(data, dict):
+        raise ConfigError(f"{path}: a plugin manifest is a JSON object")
+    return cast(dict[str, Any], data)
+
+
+def plugin_name(root: Path) -> str:
+    """The plugin's name, as the CLI gives it: its manifest's `name`, else its directory's."""
+    name = plugin_manifest(root).get("name")
+    return name if isinstance(name, str) and name else root.name
+
+
+def skills_plugin_name(directory: Path, taken: Container[str]) -> str:
+    """The plugin name a `[skills].dirs` directory is packaged under: its name in lower case,
+    letters, digits and `-` only, numbered when another plugin of the run has it."""
+    base = re.sub(r"[^a-z0-9]+", "-", directory.name.lower()).strip("-") or "skills"
+    name, number = base, 1
+    while name in taken:
+        number += 1
+        name = f"{base}-{number}"
+    return name
+
+
+def packaged_skills(directory: Path, root: Path, name: str) -> Path:
+    """`directory` (a directory of `<Skill>/SKILL.md`) copied into a local plugin `name` under
+    `root`: a manifest naming it, and each Skill under `skills/`. Copied, not linked: the plugin
+    is a snapshot of the Skills when the run starts. ConfigError when it holds no Skill."""
+    skills = sorted(p.parent for p in directory.glob("*/SKILL.md"))
+    if not skills:
+        raise ConfigError(f"skills.dirs: no Skill (<name>/SKILL.md) in {directory}")
+    plugin = root / name
+    (plugin / PLUGIN_MANIFEST_DIR).mkdir(parents=True)
+    (plugin / PLUGIN_MANIFEST).write_text(json.dumps({"name": name}), encoding="utf-8")
+    for skill in skills:
+        shutil.copytree(skill, plugin / "skills" / skill.name, symlinks=False)
+    return plugin
+
+
+def run_plugins(config: RunConfig, root: Path | None) -> RunPlugins | None:
+    """The run's plugins with the Skill tool on (`skill_tool`), None with it off: the built-in
+    Skill directory as the plugin `data-agent`, each `[skills].dirs` directory packaged as a
+    plugin under `root` (`packaged_skills`; the run's own directory), and each `[plugins].dirs`
+    directory as it is (only those `[plugins].enabled` names, when it names any). The SDK's
+    `skills` are every Skill found but those `[skills].disabled` names (`<Skill>` in any plugin,
+    or `<plugin>:<Skill>`). ConfigError on a plugin `enabled` names that is not there."""
+    if not skill_tool(config):
+        return None
+    paths: list[Path] = [config.skills_dir]
+    skills = [f"{PLUGIN_NAME}:{name}" for name in plugin_skills(config.skills_dir)]
+    mounts = [(str(config.skills_dir.resolve()), str(config.skills_dir))]
+    taken = {PLUGIN_NAME}
+    plugin_dirs = [Path(item) for item in setting_list(config, "plugins.dirs")]
+    named = {plugin_name(directory): directory for directory in plugin_dirs}
+    enabled = setting_list(config, "plugins.enabled")
+    missing = [name for name in enabled if name not in named]
+    if missing:
+        raise ConfigError(
+            f"plugins.enabled: no plugin {', '.join(missing)} in plugins.dirs "
+            f"(found: {', '.join(named) or 'none'})"
+        )
+    for name, directory in named.items():
+        if enabled and name not in enabled:
+            continue
+        if name in taken:
+            raise ConfigError(f"plugins.dirs: two plugins are named {name!r}")
+        taken.add(name)
+        paths.append(directory)
+        skills += [f"{name}:{skill}" for skill in plugin_skills(directory)]
+        mounts.append((str(directory.resolve()), str(directory)))
+    skill_dirs = [Path(item) for item in setting_list(config, "skills.dirs")]
+    if skill_dirs and root is None:
+        raise ConfigError("skills.dirs: the run has no directory to package them in")
+    for directory in skill_dirs:
+        assert root is not None
+        name = skills_plugin_name(directory, taken)
+        taken.add(name)
+        plugin = packaged_skills(directory, root, name)
+        paths.append(plugin)
+        for skill in plugin_skills(plugin):
+            skills.append(f"{name}:{skill}")
+            mounts.append((str((directory / skill).resolve()), str(plugin / "skills" / skill)))
+    disabled = set(setting_list(config, "skills.disabled"))
+    kept = tuple(s for s in skills if s not in disabled and s.split(":", 1)[1] not in disabled)
+    return RunPlugins(tuple(paths), kept, tuple(mounts))
+
+
+@contextmanager
+def plugin_directory(
+    config: RunConfig, workspace: Path, turn: ConversationTurn | None
+) -> Iterator[Path | None]:
+    """Where the run packages its `[skills].dirs` (`run_plugins`); None when it has none to.
+    A single run's is a directory of its own, removed when the run ends (`run_directory`). A
+    conversation's is `<conversation>/plugins/`, made afresh each turn and kept after it: an
+    earlier turn's Skill text, still in the resumed session, names its paths."""
+    if not skill_tool(config) or not setting_list(config, "skills.dirs"):
+        yield None
+        return
+    if turn is None:
+        with run_directory(workspace, "data-agent-plugins-") as directory:
+            yield directory
+        return
+    directory = (turn.directory / "plugins").resolve()
+    shutil.rmtree(directory, ignore_errors=True)
+    directory.mkdir(parents=True)
+    yield directory
 
 
 def database_list(task: Task) -> str:
@@ -1819,6 +2001,7 @@ def build_options(
     trace: CliTrace | None = None,
     external_mcp: ExternalServers | None = None,
     charts: bool = False,
+    plugins: RunPlugins | None = None,
 ) -> ClaudeAgentOptions:
     """`emit` records events from hooks (the verifiers' start and end). `guarded` collects the
     ids of the calls the workspace guard denies (`guard_recorder`). With `spend` (the
@@ -1850,7 +2033,15 @@ def build_options(
     `external_mcp` (ticket 116, `data-agent run --mcp-servers`) adds the user's servers and the
     tools their allow lists name; without it, as on every evaluation, the session has only ours.
     `charts` (ticket 119) has the server serve display_chart, which `mcp__data` allows, and adds
-    the charting rule to the system prompt."""
+    the charting rule to the system prompt. With the Skill tool on (`skill_tool`, ticket 147)
+    the session gets the Skill tool, the run's local plugins and the Skills it may load
+    (`plugins`, `run_plugins`; worked out here for a caller that gives none), the preloaded
+    Skills name their directories by host path, and the docker sandbox mounts them there
+    (`sandboxes.SKILL_MOUNTS_ENV`); with it off, as on every evaluation, none of it. The user's
+    Claude Code MCP servers (`external_mcp.claude_code`) are the one case `strict_mcp_config` is
+    off: the CLI then reads that config itself too, which it would otherwise do unasked."""
+    if plugins is None:
+        plugins = run_plugins(config, None)
     if task.type == "dbt":
         max_turns, budget = config.max_turns["dbt"], None
     else:
@@ -1877,7 +2068,7 @@ def build_options(
             *(("--charts",) if charts else ()),
         ],
     }
-    tools = BUILTIN_TOOLS
+    tools = [*BUILTIN_TOOLS, *((SKILL_TOOL,) if plugins is not None else ())]
     guard = guard_recorder(
         workspace_guard(task.workspace, readable=(task_file,) if task_file else ()), guarded
     )
@@ -1921,6 +2112,8 @@ def build_options(
     server_env = dict(database_env or {}) | {CHAT_ENV: "" if turn is None else "1"}
     if snapshot is not None:
         server_env[SNAPSHOT_ENV] = str(snapshot)
+    if plugins is not None and sandbox is not None and sandbox.backend == "docker":
+        server_env[sandboxes.SKILL_MOUNTS_ENV] = json.dumps([list(m) for m in plugins.mounts])
     if spend is not None and spend.ledger is not None:
         # Like the Postgres URL, through the SDK subprocess's environment: never argv or the MCP
         # config. The key is the one `sdk_env` already gives the CLI.
@@ -1943,7 +2136,11 @@ def build_options(
             task,
             config,
             chat=turn is not None,
-            skills_root=SKILLS_MOUNT if sandbox and sandbox.backend == "docker" else None,
+            skills_root=(
+                SKILLS_MOUNT
+                if plugins is None and sandbox and sandbox.backend == "docker"
+                else None
+            ),
             charts=charts,
         ),
         cwd=str(task.workspace.resolve()),
@@ -1955,14 +2152,18 @@ def build_options(
         hooks=all_hooks,
         agents=agents,
         mcp_servers={MCP_SERVER: server, **external_servers},
-        strict_mcp_config=True,
-        # ADR-0001: user settings only, never this repo's .claude/; Skills come from the prompt.
+        # Measured on CLI 2.1.330 (ticket 147): off, the CLI also loads the user's
+        # `~/.claude.json` servers (never the workspace's `.mcp.json` with the settings below).
+        strict_mcp_config=external_mcp is None or not external_mcp.claude_code,
+        # ADR-0001: user settings only, never this repo's .claude/; the Skills come from the
+        # prompt and the run's plugins.
         setting_sources=["user"],
         # Ticket 110: auto-compaction on, whatever the machine's user settings say (the eval
         # server's turn it off). `--settings` is the CLI's flagSettings, which it reads before
         # userSettings and ~/.claude.json; only managed policy settings come first.
         settings=json.dumps({"autoCompactEnabled": True}),
-        skills=[],
+        skills=[] if plugins is None else list(plugins.skills),
+        plugins=[] if plugins is None else plugins.sdk_plugins(),
         max_turns=max_turns,
         max_budget_usd=(
             config.max_budget_usd
@@ -2090,6 +2291,13 @@ def record_message(
                     parent=message.parent_tool_use_id,
                     input=block.input,
                 )
+                if block.name == SKILL_TOOL:
+                    log.emit(
+                        "skill",
+                        tool_use_id=block.id,
+                        parent=message.parent_tool_use_id,
+                        **skill_fields(block.input),
+                    )
                 if block.name == QUERY_TOOL:
                     queried = sources[0] if len(sources) == 1 else block.input.get("database")
                     log.emit(
@@ -2112,6 +2320,18 @@ def record_message(
                     content=block.content,
                     **({"rejected_by": rejected} if rejected else {}),
                 )
+
+
+def skill_fields(arguments: Mapping[str, Any]) -> dict[str, Any]:
+    """A `skill` event's fields for a Skill tool call (spec "Skill 工具每次调用写一条事件"): the
+    Skill's name as called (`<plugin>:<Skill>`), the plugin it comes from (None for a name with
+    no plugin, a Skill of the CLI's own or the user's `~/.claude`), and its `args` when given.
+    Whether it loaded is the call's `tool_end` (`is_error` when the allowlist refused it)."""
+    name = arguments.get("skill")
+    skill = name if isinstance(name, str) else None
+    plugin = skill.split(":", 1)[0] if skill and ":" in skill else None
+    args = arguments.get("args")
+    return {"skill": skill, "plugin": plugin, **({"args": args} if args is not None else {})}
 
 
 def message_session(message: Any) -> str | None:
@@ -2488,6 +2708,7 @@ async def run(
     commit = git_commit()
     skills = skill_version(config.skills_dir) if config.skill else "none"
     with (
+        plugin_directory(config, task.workspace, turn) as plugin_root,
         containers,
         saving as task_file,
         snapshotting as snapshot,
@@ -2495,6 +2716,7 @@ async def run(
         EventLog(path, secrets=secrets, names=names) as log,
         exporting as export,
     ):
+        plugins = run_plugins(config, plugin_root)
         log.emit(
             "version",
             git_commit=commit,
@@ -2509,6 +2731,15 @@ async def run(
             **({} if effort is None else {"effort": effort}),
             # Likewise only with --mcp-servers (ticket 116): names and allow lists, no values.
             **({} if external_mcp is None else {"external_mcp_servers": external_mcp.summary()}),
+            # Only with the Skill tool on (ticket 147): the plugins and the Skills it may load.
+            **(
+                {}
+                if plugins is None
+                else {
+                    "plugins": [str(path) for path in plugins.paths],
+                    "skill_tool_skills": list(plugins.skills),
+                }
+            ),
         )
         # Second, after `version` (decisions.md Q8).
         log.emit("config", **config_event(config, secrets, names))
@@ -2612,6 +2843,7 @@ async def run(
                 trace=cli_trace,
                 external_mcp=external_mcp,
                 charts=charts,
+                plugins=plugins,
             )
             if export is not None:
                 options = dataclasses.replace(options, env=options.env | export.context_env())

@@ -736,6 +736,7 @@ def load_effective_config(
     for key, (value, _, _) in locked.items():
         raw[key], sources[key] = value, POLICY
     values = {key: expand(key, value, environ) for key, value in raw.items()}
+    check_skill_keys(values, sources)
     text = toml_text(raw)
     return EffectiveConfig(
         files=tuple(files),
@@ -745,6 +746,29 @@ def load_effective_config(
         sources=sources,
         raw=raw,
     )
+
+
+def check_skill_keys(values: Mapping[str, Any], sources: Mapping[str, str]) -> None:
+    """`[skills]` and `[plugins]` beyond their types (ticket 147): each directory is there (a
+    comma in its path is refused: the docker sandbox mounts it with `--mount`, whose fields
+    commas separate), and no Skill is both preloaded and disabled."""
+
+    def error(key: str, reason: str) -> ConfigFileError:
+        source = sources.get(key, DEFAULT_SOURCE)
+        path = None if source in (DEFAULT_SOURCE, CLI) or source.startswith("env:") else source
+        return ConfigFileError(f"{source}: {key}: {reason}", Path(path) if path else None, key)
+
+    for key in ("skills.dirs", "plugins.dirs"):
+        for item in values.get(key) or ():
+            if "," in str(item):
+                raise error(key, f"a directory's path may not hold a comma: {item}")
+            if not Path(item).is_dir():
+                raise error(key, f"no directory {item}")
+    both = sorted(
+        set(values.get("skills.preload") or ()) & set(values.get("skills.disabled") or ())
+    )
+    if both:
+        raise error("skills.preload", f"{', '.join(both)} is also in skills.disabled")
 
 
 def locks(policy: Mapping[str, tuple[Any, Path]]) -> dict[str, tuple[Any, str, Path]]:

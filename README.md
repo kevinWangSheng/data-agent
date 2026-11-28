@@ -359,6 +359,13 @@ not both. One addition to the usual format: each server lists the tools the agen
 
 Complete MongoDB and GitHub setups are in [`docs/setup.md`](docs/setup.md#外部-mcp-server工单-116).
 
+With `[mcp] claude_code_config = true`, the servers of your own Claude Code MCP config (the
+top-level `mcpServers` of `~/.claude.json`, or of `$CLAUDE_CONFIG_DIR/.claude.json`) join too,
+handed to the Claude Code CLI as written: every tool allowed unless a `[mcp.servers.<same name>]`
+table gives `allowedTools`, `${VAR}` expanded by the CLI from its whole environment, as Claude Code
+does. `data-agent config show` and the `version` event list them and their allowed tools. They
+are outside the rules above and outside the read-only guarantee: see Limitations.
+
 Risks you take on with `[mcp]` servers:
 
 - A write tool on the allow list (MongoDB's `insert-many`, say) runs without asking. Leave write
@@ -379,7 +386,12 @@ each can be turned off and measured:
   to explore, when to start writing, what to check before delivering. A dbt task loads an eight-step
   dbt workflow with its writing and debugging guides; a query task loads a SQL workflow. Both get a
   guide for the database's dialect. They are adapted from SignalPilot's plugin and then revised from
-  failures on a development set (30 benchmark tasks set aside for that purpose).
+  failures on a development set (30 benchmark tasks set aside for that purpose). A product run
+  loads them on demand: `skills/` is the local plugin `data-agent`, the system prompt holds only
+  the task type's workflow Skill, and the model reads the others through Claude Code's Skill tool.
+  Your own Skill directories (`[skills].dirs`) and plugins (`[plugins].dirs`) load the same way
+  ([`docs/setup.md`](docs/setup.md)). The evaluations turn the Skill tool off and preload every
+  Skill of the task type, as before.
 - **Context tools.** `discover` returns references and short summaries, `hydrate` expands one
   reference, and `dictionary_search` looks up real column values from an index built at the start of
   the run. The agent never gets the whole schema pushed into its context.
@@ -471,6 +483,10 @@ in [`docs/adr/0008-change-acceptance.md`](docs/adr/0008-change-acceptance.md).
   labels exactly; they failed in every run.
 - Data sources are DuckDB, Postgres and dbt projects. There is no memory across runs yet. The web UI
   is for one user on one machine: it has no login.
+- Your Claude Code MCP servers (`claude_code_config = true`) and your own plugins are not covered
+  by the read-only guarantee: they can write wherever their tools reach, every tool of a Claude
+  Code server is allowed unless you narrow it, and its stdio processes start with the CLI's whole
+  environment, model key included (no `mcp-launch` wrapper).
 - External MCP servers (`[mcp]`) have no confirmation before a write tool runs. Their stdio
   processes run on the host, with network access that `--network` does not control. An http
   server's expanded headers reach the Claude Code CLI as part of its `--mcp-config` argument, so

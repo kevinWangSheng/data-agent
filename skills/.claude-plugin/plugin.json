@@ -1,0 +1,6 @@
+{
+  "name": "data-agent",
+  "version": "0.1.0",
+  "description": "data-agent's built-in Skills: the SQL and dbt workflows and their helpers.",
+  "skills": "./"
+}

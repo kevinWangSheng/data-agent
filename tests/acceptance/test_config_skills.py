@@ -74,13 +74,6 @@ from seam_support import REPO_ROOT
 
 from data_agent import agent
 
-TICKET_147 = pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="ticket 147: Skills, MCP and plugins are not loaded from the config yet",
-)
-pytestmark = TICKET_147
-
 SKILLS = REPO_ROOT / "skills"
 PLUGIN = "data-agent"
 

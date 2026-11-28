@@ -26,7 +26,7 @@ from claude_agent_sdk import (
     ToolUseBlock,
     UserMessage,
 )
-from run_configs import load_config
+from run_configs import load_config, tool_off_config
 
 from data_agent import agent
 from data_agent.agent import Outcome, Task
@@ -772,7 +772,8 @@ async def system_prompt_and_version(
         duckdb.connect(str(db)).close()
         task = Task(text="q", type=task_type, workspace=tmp_path, duckdb=db)
         env = ENV
-    outcome = await agent.run(task, load_config(config), tmp_path / "events", env)
+    # The preloaded Skills, as an evaluation has them (the Skill tool off).
+    outcome = await agent.run(task, tool_off_config(config), tmp_path / "events", env)
     version = json.loads(outcome.events_path.read_text().splitlines()[0])
     assert version["type"] == "version"
     return prompts[0], version

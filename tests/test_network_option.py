@@ -13,7 +13,7 @@ import duckdb
 import pytest
 from claude_agent_sdk import ClaudeAgentOptions, CLIConnectionError
 from claude_agent_sdk._internal.transport.subprocess_cli import SubprocessCLITransport
-from run_configs import CONFIG_NAMES, layer_path, load_config
+from run_configs import CONFIG_NAMES, layer_path, tool_off_config
 
 from data_agent import agent, cli
 from data_agent.agent import Task
@@ -43,7 +43,8 @@ def options(
 ) -> ClaudeAgentOptions:
     """`build_options` for a task; `network` None leaves it to the default."""
     task = Task(text="t", type=task_type, workspace=tmp_path, duckdb=tmp_path / "x.duckdb")  # type: ignore[arg-type]
-    args = (task, load_config(config), SETTINGS, [], lambda *_, **__: None)
+    # The Skill tool off, as on every evaluation: the tools as they were before ticket 147.
+    args = (task, tool_off_config(config), SETTINGS, [], lambda *_, **__: None)
     if network is None:
         return agent.build_options(*args)
     return agent.build_options(*args, network=network)

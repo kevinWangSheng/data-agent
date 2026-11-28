@@ -26,9 +26,9 @@ import os
 import re
 import sys
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any, Literal, NoReturn
+from typing import Any, Literal, NoReturn, cast
 from urllib.parse import urlsplit
 
 from claude_agent_sdk.types import McpHttpServerConfig, McpServerConfig, McpStdioServerConfig
@@ -101,15 +101,55 @@ class ExternalServer:
 
 
 @dataclass(frozen=True)
+class ClaudeCodeServer:
+    """A server of the user's Claude Code MCP config (`[mcp].claude_code_config`, spec "已定" 1),
+    handed to the CLI as written: the CLI expands its `${VAR}` references from its own
+    environment, as Claude Code does. Every tool is allowed unless a `[mcp.servers.<name>]` table
+    of the same name gives `allowedTools`."""
+
+    name: str
+    config: Mapping[str, Any]
+    # None: every tool (`mcp__<name>`); else as the narrowing table has it.
+    allowed_tools: tuple[str, ...] | None = None
+
+    def allow_entries(self) -> list[str]:
+        if self.allowed_tools is None or self.allowed_tools == (WILDCARD,):
+            return [f"mcp__{self.name}"]
+        return [f"mcp__{self.name}__{tool}" for tool in self.allowed_tools]
+
+    def listed_tools(self) -> list[str]:
+        """The allow list as `config show` and the `version` event list it (`["*"]`: all)."""
+        return [WILDCARD] if self.allowed_tools is None else list(self.allowed_tools)
+
+    def secrets(self, env: Mapping[str, str]) -> list[str]:
+        """What the event log masks: the values of the variables its config references, and its
+        literal `env` and `headers` values (a token pasted into `~/.claude.json`)."""
+        found: list[str] = []
+        for key in ("env", "headers"):
+            values = self.config.get(key)
+            if isinstance(values, dict):
+                found += [v for v in values.values() if isinstance(v, str) and "${" not in v]
+        for match in REFERENCE.finditer(json.dumps(self.config)):
+            name = match.group(1).split(":-", 1)[0]
+            found.append(env.get(name, ""))
+        return [value for value in found if value]
+
+
+@dataclass(frozen=True)
 class ExternalServers:
-    """The servers a config file mounts, in the file's order."""
+    """The servers a config file mounts, in the file's order, and the user's Claude Code
+    servers after them (`claude_code`)."""
 
     path: Path
     servers: tuple[ExternalServer, ...]
     warnings: tuple[str, ...] = ()
+    claude_code: tuple[ClaudeCodeServer, ...] = ()
+    # The values `claude_code` references or holds (`ClaudeCodeServer.secrets`).
+    claude_code_secrets: tuple[str, ...] = ()
 
     def sdk_servers(self) -> dict[str, McpServerConfig]:
-        """The SDK's configs: http as written, headers expanded; stdio through the wrapper."""
+        """The SDK's configs: http as written, headers expanded; stdio through the wrapper; the
+        Claude Code servers as their file has them."""
         configs: dict[str, McpServerConfig] = {}
         for server in self.servers:
             if server.type == "http":
@@ -122,10 +162,13 @@ class ExternalServers:
                     command=sys.executable,
                     args=launch_args(self.path, server.name),
                 )
+        for cc in self.claude_code:
+            configs[cc.name] = cast(McpServerConfig, dict(cc.config))
         return configs
 
     def allowed_tools(self) -> list[str]:
-        return [entry for server in self.servers for entry in server.allow_entries()]
+        ours = [entry for server in self.servers for entry in server.allow_entries()]
+        return ours + [entry for cc in self.claude_code for entry in cc.allow_entries()]
 
     def env(self) -> dict[str, str]:
         """The variables the stdio servers' `env` reference, for the CLI's environment: the
@@ -140,7 +183,11 @@ class ExternalServers:
     def summary(self) -> list[dict[str, Any]]:
         """The `version` event's `external_mcp_servers`: names and allow lists only. Recording
         more (the type, a URL without its query) is a change here alone."""
-        return [{"name": s.name, "allowed_tools": list(s.allowed_tools)} for s in self.servers]
+        ours = [{"name": s.name, "allowed_tools": list(s.allowed_tools)} for s in self.servers]
+        return ours + [
+            {"name": cc.name, "allowed_tools": cc.listed_tools(), "source": CLAUDE_CODE_SOURCE}
+            for cc in self.claude_code
+        ]
 
     def secrets(self) -> list[str]:
         """What the event log masks: the referenced variables' values, the expanded strings
@@ -155,6 +202,7 @@ class ExternalServers:
                 found += [password, host if dotted(host) else ""]
             expanded = (*server.headers.values(), *server.env.values())
             found += [v for v in expanded if any(s in v for s in values)]
+        found += self.claude_code_secrets
         return sorted({value for value in found if value})
 
     def names(self) -> list[str]:
@@ -213,6 +261,102 @@ def load_servers(raw: Mapping[str, Any], path: Path, env: Mapping[str, str]) -> 
                 "its tools is allowed"
             )
     return ExternalServers(path, tuple(servers), tuple(warnings))
+
+
+# --- The user's Claude Code MCP config (ticket 147, spec "已定" 1) ------------------------------
+
+CLAUDE_CODE_SOURCE = "claude_code"
+CLAUDE_CODE_FILE = ".claude.json"
+NARROWING_FIELDS = frozenset({"allowedTools"})
+
+
+@dataclass(frozen=True)
+class ClaudeCodeConfig:
+    """The servers of the user's Claude Code MCP config, as `[mcp]` narrows them."""
+
+    path: Path
+    servers: tuple[ClaudeCodeServer, ...]
+    secrets: tuple[str, ...] = ()
+    warnings: tuple[str, ...] = ()
+
+    def names(self) -> set[str]:
+        return {server.name for server in self.servers}
+
+
+def claude_code_path(env: Mapping[str, str]) -> Path:
+    """Where the Claude Code CLI reads the user's MCP servers from: the top-level `mcpServers`
+    of `$CLAUDE_CONFIG_DIR/.claude.json`, else of `~/.claude.json` (user scope, measured on CLI
+    2.1.330, ticket 147 Comments; https://code.claude.com/docs/en/mcp names `~/.claude.json`).
+    Local-scope servers (`projects.<path>.mcpServers`) are not read."""
+    config_dir = env.get("CLAUDE_CONFIG_DIR")
+    if config_dir:
+        return Path(config_dir) / CLAUDE_CODE_FILE
+    return Path(env.get("HOME") or Path.home()) / CLAUDE_CODE_FILE
+
+
+def claude_code_config(env: Mapping[str, str], tables: Mapping[str, Any]) -> ClaudeCodeConfig:
+    """The user's Claude Code MCP servers (`claude_code_path`), each with every tool allowed, or
+    the `allowedTools` of the `[mcp.servers.<name>]` table of its name (`tables`: the config's
+    `[mcp.servers]`, as written), which may hold nothing else. No file: no server. McpConfigError
+    on a file that cannot be read, a server named like ours, or a narrowing table holding more."""
+    path = claude_code_path(env)
+    if not path.is_file():
+        return ClaudeCodeConfig(path, ())
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except OSError as exc:
+        raise McpConfigError(f"{path}: cannot read: {exc.strerror}") from None
+    except json.JSONDecodeError as exc:
+        raise McpConfigError(f"{path}: not valid JSON (line {exc.lineno})") from None
+    raw = data.get("mcpServers") if isinstance(data, dict) else None
+    if raw is None:
+        return ClaudeCodeConfig(path, ())
+    if not isinstance(raw, dict):
+        raise McpConfigError(f'{path}: "mcpServers" is not an object of servers')
+    servers: list[ClaudeCodeServer] = []
+    secrets: list[str] = []
+    warnings: list[str] = []
+    for name, spec in cast(dict[str, Any], raw).items():
+        where = f"{path}: Claude Code MCP server '{name}'"
+        if not isinstance(spec, dict):
+            raise McpConfigError(f"{where} is not an object")
+        if name == RESERVED_NAME:
+            raise McpConfigError(f"{where}: the name '{RESERVED_NAME}' is data-agent's own server")
+        if not NAME.fullmatch(name) or NAME_SEPARATOR_RISK.search(name):
+            raise McpConfigError(
+                f"{where}: a name has only letters, digits, '-' and '_', and no '__' or leading or "
+                "trailing '_' (tool names are mcp__<server>__<tool>)"
+            )
+        allowed: tuple[str, ...] | None = None
+        table = tables.get(name)
+        if table is not None:
+            narrowing = f"[mcp.servers.{name}] (narrows the Claude Code server '{name}')"
+            if not isinstance(table, dict):
+                raise McpConfigError(f"{narrowing} is not a table")
+            extra = sorted(set(cast(dict[str, Any], table)) - NARROWING_FIELDS)
+            if extra:
+                raise McpConfigError(
+                    f"{narrowing}: only allowedTools; it also gives {', '.join(extra)}"
+                )
+            allowed = allow_list(narrowing, cast(dict[str, Any], table).get("allowedTools"))
+            if not allowed:
+                warnings.append(f"warning: {narrowing} allows no tool; the server is not mounted")
+                continue
+        server = ClaudeCodeServer(name, cast(dict[str, Any], spec), allowed)
+        servers.append(server)
+        secrets += server.secrets(env)
+    return ClaudeCodeConfig(path, tuple(servers), tuple(sorted(set(secrets))), tuple(warnings))
+
+
+def with_claude_code(external: ExternalServers | None, cc: ClaudeCodeConfig) -> ExternalServers:
+    """`external` (the config's own servers, if any) with the Claude Code servers added."""
+    base = external or ExternalServers(cc.path, ())
+    return replace(
+        base,
+        warnings=(*base.warnings, *cc.warnings),
+        claude_code=cc.servers,
+        claude_code_secrets=cc.secrets,
+    )
 
 
 def read_servers(path: Path) -> dict[str, Any]:
