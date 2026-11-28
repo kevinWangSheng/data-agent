@@ -564,3 +564,43 @@ describe('export events', () => {
     expect(rowOf('traced', { notes: {}, events: events() }).duration_ms).toBe(25_000)
   })
 })
+
+describe('the effective config (ticket 149)', () => {
+  const TOML = '[model]\nname = "claude-opus-5-5"\napi_key = "${ANTHROPIC_API_KEY}"\n'
+  const SHA = 'a'.repeat(64)
+  function configEvent(fields: Record<string, unknown>): RunEvent {
+    return { seq: 1, type: 'config', ts: '2026-11-15T09:00:00+00:00', ...fields }
+  }
+
+  test('the config event: its text, hash and files in merge order; version.config stays the name', () => {
+    const files = ['/home/u/.config/data-agent/config.toml', '/w/shop.toml']
+    const view = buildRunView([
+      version({ config: 'shop' }),
+      configEvent({ config: TOML, sha256: SHA, files, file_hashes: { '/w/skills/x/SKILL.md': 'b'.repeat(64) } }),
+    ])
+    expect(view.config).toEqual({ text: TOML, sha256: SHA, files })
+    expect(view.summary.config).toBe('shop')
+  })
+
+  test('no config event (an old run, a replay sample): not recorded', () => {
+    expect(buildRunView([version({})]).config).toBeNull()
+    expect(buildRunView([]).config).toBeNull()
+  })
+
+  test('missing or wrong-typed fields read as not recorded, one by one, without throwing', () => {
+    const none = { text: null, sha256: null, files: null }
+    expect(buildRunView([configEvent({})]).config).toEqual(none)
+    expect(buildRunView([configEvent({ config: 3, sha256: null, files: 'a.toml' })]).config).toEqual(none)
+    expect(buildRunView([configEvent({ files: ['a.toml', 7] })]).config?.files).toEqual(['a.toml'])
+  })
+
+  test('a recorded run from before the config event shows none', () => {
+    const text = readFileSync(join(import.meta.dirname, '../../../tests/fixtures/web/real/query-shop/events.jsonl'), 'utf8')
+    const events = text
+      .split('\n')
+      .filter(Boolean)
+      .map((line) => JSON.parse(line) as RunEvent)
+    expect(events.some((e) => e.type === 'config')).toBe(false)
+    expect(buildRunView(events).config).toBeNull()
+  })
+})

@@ -159,8 +159,22 @@ export type Narration = {
   text: string
 }
 
+/** The run's `config` event (src/data_agent/agent.py `config_event`, ticket 146): the effective
+ *  config as the run saw it. Each field is null when the event lacks it or it has the wrong type
+ *  (a redacted replay file may drop some). */
+export type EffectiveConfig = {
+  /** The effective config as TOML, `${VAR}` references as written, masked as the event log masks. */
+  text: string | null
+  /** sha256 of `text` as recorded. */
+  sha256: string | null
+  /** The config files merged, in merge order; `[]` when the run used the code defaults. */
+  files: string[] | null
+}
+
 export type RunView = {
   summary: RunSummary
+  /** The `config` event; null: not recorded (a run from before ticket 146). */
+  config: EffectiveConfig | null
   /** Every tool call, main agent and verifiers, in `tool_start` order. */
   steps: Step[]
   dispatches: VerifierDispatch[]
@@ -352,6 +366,7 @@ export function buildRunView(events: readonly RunEvent[], notes?: RunNotes): Run
   const narration: Narration[] = []
   const timeOf = clockOf(events)
   let version: RunEvent | undefined
+  let config: RunEvent | undefined
   let task: RunEvent | undefined
   let status: RunEvent | undefined
   let result: RunEvent | undefined
@@ -363,6 +378,9 @@ export function buildRunView(events: readonly RunEvent[], notes?: RunNotes): Run
     switch (e.type) {
       case 'version':
         version = e
+        break
+      case 'config':
+        config ??= e
         break
       case 'task':
         task = e
@@ -508,6 +526,7 @@ export function buildRunView(events: readonly RunEvent[], notes?: RunNotes): Run
 
   return {
     summary: summarize(events, notes, kind, { version, task, status, result }),
+    config: config ? effectiveConfig(config) : null,
     steps,
     dispatches: dispatches.map(({ seq: _seq, agentId: _agentId, ...d }) => d),
     phases: phasesOf(steps, dispatches, dispatchByAgentCall, answer, kind),
@@ -516,6 +535,14 @@ export function buildRunView(events: readonly RunEvent[], notes?: RunNotes): Run
     skills: Array.isArray(version?.skills) ? version.skills.map(String) : null,
     contextToolUses: countContextTools(steps),
     narration,
+  }
+}
+
+function effectiveConfig(e: RunEvent): EffectiveConfig {
+  return {
+    text: asString(e.config),
+    sha256: asString(e.sha256),
+    files: Array.isArray(e.files) ? e.files.filter((f): f is string => typeof f === 'string') : null,
   }
 }
 
