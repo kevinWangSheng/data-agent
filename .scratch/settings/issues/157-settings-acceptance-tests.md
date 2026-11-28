@@ -1,6 +1,6 @@
 # 157 — 设置界面：验收测试（生效设置解析、权限、登录、播种与不一致、IM、会话查看、评测隔离）
 
-Status: ready-for-human
+Status: in-review
 Blocked by: product-config 143
 Spec: ../spec.md（Testing Decisions"验收测试接缝"）；决定：`docs/adr/0012-settings-ui-and-platform-identity.md`、`.scratch/product-config/decisions.md`"设置界面 + Slack 权限"S1–S9 与 Q8
 Claimed by: claude-opus-5-5 (eng:implement, 2026-11-28)
@@ -182,10 +182,10 @@ spec"验收测试接缝"的七组行为都有验收测试，写在约定的接�
 
 ## Ledger
 
-- Attempts: 3（中断两次后第三次完成）
-- Review rounds: 2
+- Attempts: 4（第 4 次：退回第 1 轮后续做）
+- Review rounds: 3（本轮 da-review 1 次、eng:code-review 1 次，结果都处理完）
 - Model spend: $0
-- Outcome: —
+- Outcome: 退回第 1 轮的 3 条都做完；两道审查共 4 条意见修了，2 条写了不修的理由
 
 ## Comments
 
@@ -284,3 +284,66 @@ spec"验收测试接缝"的七组行为都有验收测试，写在约定的接�
     - 覆盖语法：消息开头写 `model= / effort= / source= / mcp=a,b`，空格分隔，`=default` 撤销；只有覆盖、没有正文的消息只确认，不起回合。
     - 看不到的运行回 403；会话索引里没有的运行只有组织管理员能看（同第 18 条）。
   - 新提议的键：`chat.sources`、`chat.mcp`、`chat.require_mention`、`instructions.text`、`[server].db_path`、`[server].org_admins`、`[server].public_url`、`[policy].max_budget_usd`、`[policy].behavior_admins_only`、`[im.slack].team_id`。
+- 2026-11-28（主会话）：交回的两条按 `decisions.md`"主会话定"第 2–5 条处理。**退回（第 1 轮）：在原分支 `worktree-157-settings-acceptance-tests` 上接着做**：
+  1. `test_settings_resolve.py`：工作区作用域用 `config show --im-workspace`（`--workspace DIR` 是 143 的意思，不动），补上这条测试，改文件说明里的冲突说明。
+  2. `test_settings_im.py`：补一条读真实 `config` 事件的测试（146 已合入，事件格式照 141 的 `test_config_event.py`），断言线程里的临时覆盖进了这次运行的 `config` 事件，标 `TICKET_161`（161 已加 Blocked by 146）；现有断言 `--config` 文件内容的测试保留。契约 9 的说明随之改。
+  3. 契约细节（第 17 条）照你提的定了，不用改；先 merge origin/main（146、144 已合入），确认 9 条守门照旧通过、无 XPASS。
+- 2026-11-28（工单 agent，退回第 1 轮续做；分支 `worktree-157-settings-acceptance-tests`，最后 `efa86b6`）：
+
+  **合并**：开工时 merge origin/main（`109710a`）；审查后 main 又前进了，再 merge 一次（`efa86b6`）。两次都没有冲突。`git diff origin/main...HEAD --name-only` 只有 9 个设置测试文件，`src/` 不在里面。
+
+  **退回的 3 条**
+  1. `test_settings_resolve.py`：
+     - 新增 `test_config_show_with_im_workspace_prints_that_workspace_s_chain`，标 `TICKET_158`。
+     - 断言 `--im-workspace` 显示"组织 < 工作区"这条链：工作区的 5 盖过组织的 7；频道层的 3 和另一个工作区的值都不进来。
+     - 同时传 `--workspace DIR`：存储由 DIR 下的项目配置 `.data-agent/config.toml` 指定，没有再用 `--config`，以此证明 DIR 仍按 143 的意思读成项目目录。
+     - 文件说明里的冲突说明改成按"主会话定"第 2 条写。
+  2. `test_settings_im.py`：
+     - 新增 `test_a_thread_s_overrides_are_in_its_runs_config_events`，标 `TICKET_161`。
+     - 做法：拿到每一回合真实的启动参数，只把 `--events-dir` 换到新目录；Docker 用替身，会话停在 SDK 客户端；在工作线程里进程内重跑 `data-agent run`，读出它真实的 `config` 事件。事件格式照 `test_config_event.py`。
+     - 断言：线程第 1、2 回合的事件里 `roles.main = "deepseek-v4-pro"`、`limits.effort = "high"`；另一个线程的回合里没有这两个值。
+     - 原来断言 `--config` 文件内容的测试一字未改。
+     - 文件说明改了两处：接缝那段写明新测试怎么读事件；契约 4 加上"覆盖进这次运行的 `config` 事件"。
+  3. 契约细节照定的不改。守门测试照旧通过，没有 XPASS，见下。
+
+  **检查**
+  - `make check`（在 `48a9193` 上，输出存在 `/tmp/ref157c/make_check.txt`），exit 0：
+    - ruff：`All checks passed!`
+    - basedpyright：`0 errors, 0 warnings, 0 notes`
+    - pytest：`3758 passed, 3 skipped, 81 deselected, 140 xfailed`
+    - web：`Test Files 31 passed`，`Tests 454 passed`
+  - 之后只改了 `tests/acceptance/` 下的文件。在最后的合并树上单独跑了：
+    - basedpyright `tests/acceptance`：`0 errors`
+    - ruff：通过
+    - `pytest tests/acceptance/test_settings_*.py`：`9 passed, 86 xfailed`（原来 84 条，加新的 2 条），没有 XPASS。通过的仍是原来那 9 条守门。
+    - 加 `--runxfail`：`86 failed`，每条最后都是 `AssertionError`。里面出现的 `ModuleNotFoundError`、`ConfigFileError` 都只是被包在 `AssertionError` 里的原因。
+
+  **反向检查**
+  - `--im-workspace`：临时装回之前备份的参考实现，加上 `--im-workspace`。不标记时 `config show` 的 2 条测试都通过。再对参考实现做一处改动，看新测试的结果：
+
+    | 改动 | 结果 |
+    |---|---|
+    | 只显示组织层 | 报 `('7','org')` |
+    | 把频道层也叠进来 | 报 `('3','channel')` |
+    | 不管传入的工作区 id | 报 `None` |
+    | 不读 `--workspace`，改读当前目录 | 报 `None` |
+
+    参考实现用完已移除，`git status src/` 干净。
+  - `config` 事件：用一个临时测试走同一个 `config_event_of`，对会话的两个真实回合（第 2 回合带 `--resume`）各跑一次：
+    - 服务配置里写了这两个值：第 1、2 回合都通过。
+    - 没写：报 `turn 1: ('deepseek-flash', None)`。
+
+    临时测试文件已删，没有提交。
+
+  **审查**
+  - `da-review main`（Codex），2 条，都修了：
+    - 测试自己的事件循环在跑时，在里面同步调 `cli.main` 会报 `asyncio.run() cannot be called from a running event loop`。已复现，改成 `asyncio.to_thread`。
+    - 替身 Slack 丢掉了客户端自带的 token，所以 `AsyncWebClient(token=t).openid_connect_userInfo()` 这种合法写法会拿到 `invalid_auth`。已复现：修前 `False`，修后 `True`；显式传 `token` 仍然优先。新增 `with_client_token`。
+  - `eng:code-review main`：
+    - 修了：
+      - `--workspace DIR` 原来只是传进去，没有验证被读到。改为把配置只放在项目目录，并断言 `sources.shop.kind` 的来源是 `file`。
+      - 文件说明写明：一个回合只通过启动参数拿到设置（`StartRun` 收的是 `args` 和 `cwd`），重跑就是从这些参数开始的。
+      - main 前进了，重新 merge。
+    - 不修，理由：
+      - "重跑的准备步骤（`--chat`、`--conversation-dir`、`--resume`）今天跑不到"：反向检查已经用真实会话的两个回合实际跑过这条路径，第 2 回合带 `--resume`。
+      - "另一个线程只有不等于的断言"：同一个测试里第 1、2 回合对同一事件结构做了正向断言，不会恒真。

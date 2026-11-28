@@ -45,6 +45,8 @@ from typing import Any
 TARGETS = ("scratch", "task")
 BACKENDS = ("docker", "local")
 TRACE_TIERS = ("full", "structure")
+# `[prompts].task_file_note`'s choices (`agent.saves_task_file`).
+TASK_FILE_NOTES = ("always", "with_verifiers")
 # `gateway.MAX_ROWS`, written out for the same reason: a data source's `max_rows` cannot pass it.
 MAX_ROWS = 10_000
 
@@ -276,7 +278,20 @@ SCHEMA = Table(
             }
         ),
         "plugins": Table({"dirs": Leaf("list[path]", []), "enabled": Leaf("list[str]", [])}),
-        "prompts": Table({"answer_rule": Leaf("str")}),
+        # The prompt fragments a config may replace (ticket 148, spec "分节" `[prompts]`). Unset,
+        # the product's own (`agent.PRODUCT_ANSWER_RULE`, no `dbt_rule`, the task file note on
+        # every dbt run); the evaluations' config files set what their runs had before.
+        "prompts": Table(
+            {
+                # The end of a query run's task prompt: how the final answer is written.
+                "answer_rule": Leaf("str"),
+                # One more sentence of a dbt run's command paragraph (data-eng-bench's `DB_TYPE`).
+                "dbt_rule": Leaf("str"),
+                # When a dbt run's task prompt names the saved task file: on every run, or only
+                # with the verifier layer on (the evaluations, as before ticket 148).
+                "task_file_note": Leaf("enum", choices=TASK_FILE_NOTES),
+            }
+        ),
         "im": Table(
             {
                 "slack": im_platform("bot_token_env", "app_token_env"),
@@ -787,6 +802,41 @@ def locks(policy: Mapping[str, tuple[Any, Path]]) -> dict[str, tuple[Any, str, P
 def default_config() -> EffectiveConfig:
     """The code defaults alone: no file, no environment."""
     return load_effective_config((), {}, {})
+
+
+# --- The context files a run reads -------------------------------------------------------
+
+
+def check_context(config: EffectiveConfig) -> None:
+    """ConfigFileError naming the file that sets it when an `[instructions].files` entry is not a
+    file or a `[sources.<name>].docs` is not a directory (ticket 148). Checked where a run reads
+    them, not on load: the MCP server, the web server and the evaluation hosts load the same
+    config without reading these files."""
+    key = "instructions.files"
+    for path in config.value(key) or ():
+        if not Path(path).is_file():
+            raise ConfigFileError(
+                f"{config.source(key)}: {key}: no instructions file {path}",
+                file_of(config.source(key)),
+                key,
+            )
+    for name in config.names("sources"):
+        docs_key = Key(("sources", name, "docs"))
+        docs = config.value(docs_key)
+        if docs is not None and not Path(docs).is_dir():
+            raise ConfigFileError(
+                f"{config.source(docs_key)}: {docs_key}: no docs directory {docs}",
+                file_of(config.source(docs_key)),
+                docs_key,
+            )
+
+
+def file_of(source: str | None) -> Path | None:
+    """The file a key's `source` names; None for the defaults, the environment and the command
+    line."""
+    if source is None or source in (DEFAULT_SOURCE, CLI, POLICY) or source.startswith("env:"):
+        return None
+    return Path(source)
 
 
 # --- TOML ---------------------------------------------------------------------------------

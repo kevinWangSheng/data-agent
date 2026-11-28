@@ -13,6 +13,10 @@ A few files outside the workspace may be named `readable` (the run's task file, 
 may open exactly those paths and nothing beside them; Write, Edit, Glob and Grep get no exception.
 Read and Grep may also open the files Claude Code saves an over-long tool output in, under
 `~/.claude/projects/<project>/tool-results/`: they hold our own tools' output.
+
+A few directories outside the workspace may be named `read_dirs` (the data sources' docs, ticket
+148): Read, Glob and Grep may reach inside them under the same credential rules as in the
+workspace; Write and Edit get no exception.
 """
 
 import fnmatch
@@ -346,24 +350,32 @@ def _saved_results_root(path: Path) -> Path:
     return home.joinpath(*path.relative_to(home).parts[: len(TOOL_RESULTS)])
 
 
+def read_root(path: Path, read_dirs: Sequence[Path]) -> Path | None:
+    """The `read_dirs` directory (already resolved) holding `path`, None when none does."""
+    return next((directory for directory in read_dirs if inside(path, directory)), None)
+
+
 def outside_paths(
     tool: str,
     tool_input: dict[str, object],
     workspace: Path,
     readable: Sequence[Path] = (),
+    read_dirs: Sequence[Path] = (),
 ) -> list[str]:
     """The path arguments of one tool call that reach outside `workspace` (already resolved) or
     that reach a credential file. Read may also open a `readable` file (already resolved); Read
-    and Grep a saved tool result."""
+    and Grep a saved tool result; Read, Glob and Grep what is inside a `read_dirs` directory
+    (already resolved), the credential files in it excepted, as in the workspace."""
     bad: list[str] = []
     match tool:
         case "Read":
             raw = str(tool_input.get("file_path", ""))
             path = resolve(workspace, raw)
+            root = workspace if inside(path, workspace) else read_root(path, read_dirs)
             if not raw or (
                 path not in readable
                 and not _is_saved_tool_result(path)
-                and (not inside(path, workspace) or _names_credential(workspace, raw))
+                and (root is None or _names_credential(workspace, raw))
             ):
                 bad.append(raw)
         case "Write" | "Edit":
@@ -378,8 +390,9 @@ def outside_paths(
             if tool == "Grep" and _is_saved_tool_result(base):
                 boundary = _saved_results_root(base)
             else:
-                boundary = workspace
-                if not inside(base, workspace):
+                root = workspace if inside(base, workspace) else read_root(base, read_dirs)
+                boundary = workspace if root is None else root
+                if root is None:
                     bad.append(str(raw_base))
                 elif tool == "Grep":
                     glob, file_type = tool_input.get("glob"), tool_input.get("type")
@@ -445,16 +458,25 @@ def _excluding_retry(
     return retry
 
 
-def workspace_guard(workspace: Path, readable: Sequence[Path] = ()) -> HookCallback:
+def workspace_guard(
+    workspace: Path, readable: Sequence[Path] = (), read_dirs: Sequence[Path] = ()
+) -> HookCallback:
+    """The file tools' `PreToolUse` hook (module docstring). `read_dirs` are directories outside
+    the workspace that Read, Glob and Grep may reach and Write and Edit may not (the data
+    sources' docs, ticket 148)."""
     root = workspace.resolve()
     readable_paths = [path.resolve() for path in readable]
+    read_roots = [path.resolve() for path in read_dirs]
+    also = " and, read-only, the data sources' docs directories" if read_roots else ""
 
     async def guard(
         hook_input: HookInput, tool_use_id: str | None, context: HookContext
     ) -> HookJSONOutput:
         if hook_input["hook_event_name"] != "PreToolUse":
             return {}
-        bad = outside_paths(hook_input["tool_name"], hook_input["tool_input"], root, readable_paths)
+        bad = outside_paths(
+            hook_input["tool_name"], hook_input["tool_input"], root, readable_paths, read_roots
+        )
         if not bad:
             return {}
         return {
@@ -464,8 +486,8 @@ def workspace_guard(workspace: Path, readable: Sequence[Path] = ()) -> HookCallb
                 # The workspace is the working directory, so the reason need not name its
                 # absolute path, which would carry the local user name into the event file.
                 "permissionDecisionReason": (
-                    "Only files inside the workspace (the working directory) can be used, not "
-                    "credential files such as .env (Grep: search a directory without them, or "
+                    f"Only files inside the workspace (the working directory){also} can be used, "
+                    "not credential files such as .env (Grep: search a directory without them, or "
                     f"pass a glob or type that skips them); denied: {', '.join(bad)}"
                 ),
             }

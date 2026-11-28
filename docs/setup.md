@@ -184,6 +184,38 @@ allowedTools = ["search"]
   - `config show` 在最后列出这些 server 和放行的工具（`# mcp: Claude Code MCP server <名字> (<文件>): allowed tools *`）；`version` 事件的 `external_mcp_servers` 里它们带 `"source": "claude_code"`。事件文件遮掉它们 `env`、`headers` 里的字面值和引用的变量的值。
   - 风险：这些 server 不经 `data-agent mcp-launch`，stdio server 拿到 CLI 的整个环境（含模型密钥）；写工具不经确认就跑。见 README "Limitations"。
 
+### 提示词与业务上下文（工单 148）
+
+产品提示词不带评测的东西；使用者可以放自己的答题规则、业务规则和数据源说明（spec "分节"，decisions.md Q2、Q8、"调研后定"第 3 条）。
+
+- **`[prompts]`**：可覆盖的提示词片段，只认这三个键，别的名字拒绝加载（报出文件和键）：
+  - `answer_rule`：查数任务提示的最后一段，写答案的规矩。不写时用产品版（`agent.PRODUCT_ANSWER_RULE`：先给答案、名字和值照数据原样写、几行几列的结果可以用表格、答案后写假设）。
+  - `dbt_rule`：dbt 任务提示里命令那一段多加的一句。不写时没有。
+  - `task_file_note`：`always`（不写时）或 `with_verifiers`。dbt 运行把任务原文另存成一个只读文件、在任务提示里给出路径；`always` 每次 dbt 运行都这样，`with_verifiers` 只在开验证器层时。
+- **评测配置文件的 `[prompts]`**：三份基础配置都写现在的评测答题规则（工单 68 那段，不要表格、不列备选，逐字不变）；`data-eng-bench.toml`（jaffle 的 dbt 题也用它）另写 `dbt_rule`（"要打印 `DB_TYPE` 时单独用一次 sandbox_exec 跑 `echo $DB_TYPE`"）和 `task_file_note = "with_verifiers"`。所以评测的任务提示词和迁移前逐字相同（快照守门）。DAB 的任务提示也取 `dab.toml` 的 `answer_rule`。评测答题规则写进评测配置文件、不进 Skill，不算违反 ADR-0005（decisions.md Q2）。
+- **`[instructions].files`**：说明文件的列表（相对路径从写它的配置文件所在目录算）。每个文件的全文按顺序放进系统提示词的 `## Instructions` 一节。`data-agent run` 开跑前检查每个文件都在，缺了就退出码 2，报出配置文件、键和缺的文件。
+- **`[sources.<名字>].description`**：一段话，进系统提示词的 `## Data sources` 一节（`` - `shop`: <描述> ``）。只对按名字用的数据源生效（配置里的数据源、`--data-source-name`、网页运行）；只给 `--duckdb` 文件、不给名字的运行没有。
+- **`[sources.<名字>].docs`**：一个文档目录，留在原地、不复制进工作区，agent 只读：
+  - 系统提示词写出它的绝对路径（`Docs: <路径>`）；
+  - 文件工具的守卫让 Read、Glob、Grep 进这个目录，Write、Edit 拒绝；目录里的凭据文件（`.env*`、密钥等，和工作区同一套规则）照样不能读，Grep 要带跳过它们的过滤；
+  - Docker 沙箱把它只读挂到 `/docs/<名字>`（名字里路径不能用的字符换成 `-`），提示词一并写出这个路径。目录里有凭据文件或 DuckDB 文件、或路径里有逗号时，Docker 运行拒绝开跑。local 沙箱直接用宿主路径（local 只用在本身就是隔离容器的地方）。
+  - Docker 运行还拒绝本次运行自己的 DuckDB 文件（不管叫什么名字）在 docs 目录里。
+  - docs 目录和工作区互相包含（含相同）时，任何沙箱后端都拒绝开跑：在工作区里的 docs 能被文件工具和沙箱改掉，就不再只读。CLI 在 dbt 项目里跑、docs 又是项目的 `docs/` 时，要把 docs 放到项目外。
+  - 网页 dbt 运行复制 `dbt_project` 时跳过 docs 目录（和指向它的链接），agent 读原处的；`dbt_project` 就是 docs 目录或在它里面时，提交返回 400。
+  - 开跑前检查它是一个目录，不是就退出码 2。
+  - 已知限制：小文件不自动放进提示词，要放进提示词的内容写进 `description` 或 `[instructions].files`。
+
+```toml
+[instructions]
+files = ["rules/shop.md"]          # 例如"订单金额不含运费"
+
+[sources.shop]
+kind = "duckdb"
+path = "shop.duckdb"
+description = "网店的订单，2019 年起，一行一单。"
+docs = "docs/shop"                 # 字段说明、口径文档
+```
+
 ### 上限、沙箱、数据源、策略、服务器与追踪（工单 144）
 
 产品入口（`data-agent run --config <文件>`、`data-agent web`、对话、IM）的这些值都从生效配置来；不写的键用代码默认值，等于工单 144 之前写死的常量。命令行参数（`--effort`、`--agent-timeout-sec`、`--sandbox`、`--network`、`--dbt-target`、`--trace-tier`）覆盖配置；和 `[policy]` 锁住的值冲突时退出 2 并点名键，不悄悄改成锁定值。

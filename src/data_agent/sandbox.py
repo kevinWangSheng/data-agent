@@ -46,6 +46,12 @@ SKILLS_MOUNT = "/skills"
 # (docs/research/2026-11-27-skill-tool-spike.md 3.3, plan A). The run hands the server the pairs
 # through its environment: a JSON list of `[source, target]`, source the real directory.
 SKILL_MOUNTS_ENV = "DATA_AGENT_SKILL_MOUNTS"
+
+# Where a docker sandbox has the data sources' docs directories, each read-only under a name of
+# its own (ticket 148, `docs_mounts`).
+DOCS_MOUNT = "/docs"
+# What a mount's name under DOCS_MOUNT may hold; anything else in a source's name becomes `-`.
+UNSAFE_NAME = re.compile(r"[^A-Za-z0-9_.-]")
 # Limits on each container, after a data-eng-bench task's 2 cores (plan §5); memory is a cap.
 CPUS = "2"
 MEMORY = "4g"
@@ -248,6 +254,28 @@ def docker_on_path() -> bool:
     return shutil.which("docker") is not None
 
 
+def docs_mounts(docs: Mapping[str, Path]) -> dict[str, str]:
+    """Where a docker sandbox mounts each data source's docs directory (`docs`, by source name, in
+    order): `DOCS_MOUNT/<name>`, the name with what a path segment cannot hold as `-`, and `-2`,
+    `-3`, ... after a name an earlier source already took."""
+    taken: set[str] = set()
+    mounts: dict[str, str] = {}
+    for name in docs:
+        base = UNSAFE_NAME.sub("-", name).strip(".") or "source"
+        safe, number = base, 2
+        while safe in taken:
+            safe, number = f"{base}-{number}", number + 1
+        taken.add(safe)
+        mounts[name] = f"{DOCS_MOUNT}/{safe}"
+    return mounts
+
+
+def is_docs_target(target: str) -> bool:
+    """A mount point `docs_mounts` gives: one safe name under DOCS_MOUNT."""
+    head, _, name = target.rpartition("/")
+    return head == DOCS_MOUNT and bool(name.strip(".")) and not UNSAFE_NAME.search(name)
+
+
 def container_name(run_id: str) -> str:
     """A container name allows only [a-zA-Z0-9_.-]; anything else in the run id becomes `-`."""
     return NAME_PREFIX + re.sub(r"[^a-zA-Z0-9_.-]", "-", run_id)
@@ -272,6 +300,9 @@ class DockerSandbox:
     # `(source, target)`: a Skill directory mounted read-only at the path the Skills name it by
     # (`skill_mounts`); none with the Skill tool off, every evaluation's runs.
     skill_mounts: tuple[tuple[str, str], ...] = ()
+    # The data sources' docs directories, each mounted read-only: (mount point, host directory)
+    # pairs, the mount points `docs_mounts`' (ticket 148).
+    docs: tuple[tuple[str, Path], ...] = ()
     container: str | None = field(default=None, init=False)
     lock: threading.Lock = field(default_factory=threading.Lock, init=False, repr=False)
 
@@ -298,6 +329,11 @@ class DockerSandbox:
             *(
                 arg
                 for source, target in self.skill_mounts
+                for arg in ("--mount", f"type=bind,source={source},target={target},readonly")
+            ),
+            *(
+                arg
+                for target, source in self.docs
                 for arg in ("--mount", f"type=bind,source={source},target={target},readonly")
             ),
             *("-w", WORKDIR, self.image, "sleep", "infinity"),

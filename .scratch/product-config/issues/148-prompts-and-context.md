@@ -1,10 +1,10 @@
 # 148 — 提示词与业务上下文：`[prompts]`（产品版答题规则）、`[instructions]`、`[sources.*].docs`/`description`、`DB_TYPE` 与任务文件提示挪进评测配置
 
-Status: ready-for-agent
+Status: done
 Blocked by: 143、146
 Spec: ../spec.md（"分节（Q2）"的 `[prompts]` 一条、`[instructions]`、`[sources.<名字>]` 的 `description`/`docs`）
-Claimed by: —
-Branch: —
+Claimed by: claude (148 worktree session, 2026-11-28)
+Branch: worktree-148-prompts-and-context
 
 ## Goal
 
@@ -72,10 +72,10 @@ Branch: —
 
 ## Ledger
 
-- Attempts: 0
-- Review rounds: 0
+- Attempts: 1
+- Review rounds: 2
 - Model spend: $0
-- Outcome: —
+- Outcome: 已实现，在 `worktree-148-prompts-and-context` 上提交 `3062e5a`、`ab8093b`、`7a93f8a`、`02fb00d`，等主会话 push、开 PR。
 - Human review minutes: —
 
 ## Comments
@@ -85,3 +85,63 @@ Branch: —
 - 2026-11-27（主会话）：按调研后的决定改 Authority 和 Context：`docs` 留在工作区外只读，Authority 加 `workspace_guard.py`、`sandbox.py`，去掉 `prepare_workspace` 复制。
 - 2026-11-27（主会话）：按 141 退回第 1 轮后的契约复核补 Context：Goal 和 Context 里"复制或只读挂进工作区"的旧写法改成"调研后定"第 3 条（留在工作区外、只读）。
 - 2026-11-28（主会话）：按 146 交回补 Context：jaffle 共用 data-eng-bench.toml 对 `DB_TYPE` 那句的影响。
+- **2026-11-28 实现**
+  - `[prompts]` 加了三个键：
+    - `answer_rule`：查数提示最后一段。不写时用 `agent.PRODUCT_ANSWER_RULE`：先给答案，名字和值照数据原样写，可以用表格，答案后写假设。
+    - `dbt_rule`：dbt 提示命令段里多加的一句。
+    - `task_file_note`：`always`（默认）或 `with_verifiers`。
+    - 其他键名照 143 的 schema 报 "unknown key"，并指出文件和键。
+  - 三份评测配置文件都写了现在的 `ANSWER_RULE`，逐字相同，有测试钉住。`data-eng-bench.toml` 另写了 `DB_TYPE` 那句（`dbt_rule`）和 `task_file_note = "with_verifiers"`。jaffle 的 dbt 题本来就用这份，所以不需要给它单独的配置。DAB 的 `TASK_PROMPT` 改从 `dab.toml` 取规则。
+  - `[instructions].files` 的全文进系统提示的 `## Instructions` 一节。数据源的 `description` 和 `docs` 绝对路径进 `## Data sources` 一节，Docker 沙箱时另写 `/docs/<名字>`。没有内容时两节都不出现，所以评测提示词不变。
+  - 文件是否存在由 `config.check_context` 检查，在 `data-agent run` 时调用，失败退出码 2 并指出文件。不放在加载阶段，是因为 154 以后可能把这两个键改成 git 地址。
+  - `workspace_guard` 加了 `read_dirs`：Read、Glob、Grep 能进 docs 目录，凭据文件规则和工作区相同；Write、Edit 拒绝。
+  - Docker 沙箱把 docs 只读挂到 `/docs/<名字>`，名字由 `sandbox.docs_mounts` 生成。新增 `mcp-server --docs MOUNT DIR` 参数，由 run 传入。
+  - 以下情况拒绝开跑：
+    - docs 里有凭据文件，或有名字像 DuckDB 的文件；
+    - docs 里有本次运行自己的库文件，不管叫什么名字；
+    - docs 路径里有逗号。
+  - `DataSource` 带上 `description`（取原文，不展开 `${VAR}`）和 `docs`。
+  - "凭据文件不进工作区"这一条，按现在的方案（docs 不复制）理解为：文件工具读不到 docs 里的凭据文件，Docker 运行遇到这类文件就拒绝挂载。
+- **第 3 步，$0 真实运行**
+  - 脚本 `/tmp/da148/evidence.py`：一次产品查数运行，带一个说明文件、一个数据源描述和一个 docs 目录。会话在 SDK 客户端处截停，不调模型，退出码 2 是截停造成的。截停前的提示词如下：
+    ```
+    ## Data sources
+    - `shop`: The web shop's orders since 2019, one row per order.
+      Docs: /private/tmp/da148/ev/docs
+    ## Instructions
+    The user's instructions for this work. Follow them.
+    Order amounts exclude shipping: use amount - shipping.
+    …（任务提示结尾）
+    End with a final message that gives the answer first. Write names and values exactly as they appear in the data. Show several rows or values as a table when that is easier to read. After the answer, state the assumptions you made, …
+    ```
+  - `make check`：exit 0；basedpyright 0 errors；3789 passed、48 xfailed；web 454 passed。输出存在 `/tmp/da148/check4.txt`。
+  - `pytest tests/acceptance/test_config_prompts.py -v`：6 个 PASSED，0 个 xfail。和快照守门组、评测隔离组一起跑是 35 passed。
+  - `git diff main -- tests/acceptance | grep '^[-+]' | grep -v '^[-+][-+]'`：只有 `TICKET_148 = pytest.mark.xfail(...)` 那 5 行和 `pytestmark = TICKET_148`。
+- **审查**
+  - `da-review` 第 1 轮提了 3 条，都属实，已修（`ab8093b`）：
+    - docs 里有本次运行的库文件时，即使文件不叫 `.duckdb` 也要拒绝；
+    - docs 和工作区互相包含时拒绝；
+    - 网页 dbt 复制项目时跳过 docs 目录。
+  - `eng:code-review` 第 2 轮，已修（`7a93f8a`）：
+    - Spec 审查发现 docs 是 `dbt_project` 的上级时，复制出来是空项目。改成只跳过 docs 目录本身；`dbt_project` 就是 docs 目录或在它里面时，提交返回 400。
+    - `source_contexts` 每次运行只算一次。
+    - `prompt_value` 改名为 `config_value`。
+    - `--docs` 的报错按原因分开写。
+    - 去掉了 `docs and …` 这种写法。
+  - 没修的，附理由：
+    - 三份配置文件里各有一份答题规则：配置文件之间不能共用一段，测试已经钉住三份都和旧规则逐字相同。
+    - `SourceContext` 和 `DataSource` 字段重复：前者是运行时展开后的值，后者是写进配置文件的原文，用途不同。
+    - `task_file_note` 没在 schema 里写默认值：写了会改变所有运行的默认配置全文和哈希，和 `answer_rule` 一样保持不写。
+    - 小文件不自动放进提示词："调研后定"第 3 条写的是"可"，作为已知限制写进了 setup.md。
+- **待人定**
+  - docs 和工作区互相包含时，任何后端都拒绝开跑。这会拒掉 `--workspace <dbt 项目>` 配 `docs = <项目>/docs`，可能是最常见的 CLI 用法。
+  - 另一种做法是守卫在工作区里也拒绝写 docs。但 Docker 工作区挂载是可写的，沙箱 shell 仍然能改，所以那样做 docs 就不再只读。
+- **已知限制**
+  - Glob 用指向 docs 的绝对 `pattern`、不带 `path` 时仍会被拒，只有 `path=<docs>` 的写法能用。
+- **对评测的影响**
+  - 评测配置文件的文字变了，`configs_sha256` 跟着变，`evals ablate` 会拒绝在已有的 `--out` 上续跑。下次跑要换新的 `--out`。
+- **并行工单**
+  - 写完时 main 上只多了一个工单状态提交（`3d65364`），没有代码冲突。145、147 后合入的一方要 rebase：`system_prompt`、`build_options`、`run` 都改了。
+- 2026-11-28（主会话）：交回的"待人定"由主会话定（`decisions.md`"主会话定"第 6 条）：docs 和工作区互相包含时照旧拒绝（"调研后定"第 3 条：docs 留在工作区外、只读；Docker 工作区挂载可写，包在里面就做不到只读）；报错要写明"把 docs 移到工作区外"，合并前核对报错文字。
+- 2026-11-28（主会话）：合并前真实运行（服务器 `02fb00d`，约 $0.028）：查数运行系统提示词有 `## Data sources`（描述、docs 路径和沙箱里的 `/docs/shop`）和 `## Instructions`（业务口径：只算 completed 订单），答案 1459.75 照口径算（全部订单 2139.25）；agent 在沙箱 `ls -R /docs/shop` 可读，Read/Glob(path=…) 可读 docs；另起 `DockerSandbox` 直接查：`touch /docs/shop/x`、追加写都报 Read-only file system，`/workspace` 可写。`--workspace` 包住 docs 时退出 2、不起会话，报错"…contain one another; the docs stay read-only only outside the workspace, so move them out of it"。dbt 运行提示词里 `DB_TYPE` 0 次，有"The task above is also saved, read-only, at …"，验证器 PASS，`customer_ltv` 12 行、合计与夹具一致。
+- 2026-11-28（主会话）：CI 绿、Codex 无意见（`02fb00d`）；真实运行见上一条。PR #156 squash 合并（`4e0f51281800c2b66b395be394ee506298fd2a90`）。Status done。

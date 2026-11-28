@@ -46,6 +46,18 @@ claude_code_config = false
 dirs = []
 enabled = []
 
+# The evaluations' answer rule (ticket 68, written for DAB's grader; ADR-0005 Update 2026-11-14),
+# as every query prompt had it before ticket 148; the product has its own (decisions.md Q2, Q8).
+# evals/dab.py's task prompt ends with it.
+[prompts]
+answer_rule = """\
+End with a final message that gives the answer first. The answer holds only what the task asks \
+for: no rows, columns or entities it did not ask about. Put each value right after its name, with \
+no other column between them. Write names and text exactly as they appear in the data; do not \
+shorten them or add an ellipsis. After the answer, state your assumptions in short sentences: no \
+tables, no alternative answers or alternative methods.
+"""
+
 # An evaluation stays offline (AGENTS.md: no --network on any evaluation entry).
 [policy]
 network = false

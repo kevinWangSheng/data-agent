@@ -178,7 +178,9 @@ def test_a_sources_query_timeout_and_dbt_timeout_are_read_by_name(tmp_path: Path
 def sandbox_of(tmp_path: Path, text: str) -> sandbox.Sandbox:
     workspace = tmp_path / "workspace"
     workspace.mkdir(exist_ok=True)
-    args = argparse.Namespace(sandbox="local", run_id=None, network=False, workspace=workspace)
+    args = argparse.Namespace(
+        sandbox="local", run_id=None, network=False, workspace=workspace, docs=None
+    )
     config = load(write(tmp_path / "config.toml", text))
     built = cli.server_sandbox(argparse.ArgumentParser(), args, load_config(config), config)
     assert built is not None
@@ -697,7 +699,9 @@ def test_a_hand_started_servers_docker_sandbox_takes_the_configs_network(
     `[sandbox].network`, as `run`'s is."""
     workspace = tmp_path / "workspace"
     workspace.mkdir()
-    args = argparse.Namespace(sandbox="docker", run_id="r1", network=False, workspace=workspace)
+    args = argparse.Namespace(
+        sandbox="docker", run_id="r1", network=False, workspace=workspace, docs=None
+    )
     config = load(write(tmp_path / "config.toml", text or "[layers]\nskill = true\n"))
     built = cli.server_sandbox(argparse.ArgumentParser(), args, load_config(config), config)
     assert isinstance(built, sandbox.DockerSandbox) and built.network is network
