@@ -35,6 +35,7 @@ from data_agent.config import (
     ConfigFileError,
     EffectiveConfig,
     Key,
+    check_context,
     in_section_order,
     load_effective_config,
     parts_of,
@@ -59,6 +60,7 @@ from data_agent.run_config import LAYER_NAMES, RunConfig, load_config
 from data_agent.sandbox import (
     BACKENDS,
     CPUS,
+    DOCS_MOUNT,
     MAX_TIMEOUT_S,
     MEMORY,
     SANDBOX_IMAGE,
@@ -66,6 +68,7 @@ from data_agent.sandbox import (
     DockerSandbox,
     LocalSandbox,
     Sandbox,
+    is_docs_target,
 )
 from data_agent.tracing import LANGFUSE_ENV, TRACE_TIERS, TraceTier
 from data_agent.web.sources import DataSource, config_sources
@@ -207,14 +210,27 @@ def server_sandbox(
             parser.error("--run-id goes with --sandbox")
         if args.network:
             parser.error("--network goes with --sandbox: it turns the sandbox's network on")
+        if args.docs:
+            parser.error("--docs goes with --sandbox docker: the container mounts them")
         return None
     if args.workspace is None:
         parser.error("--sandbox needs --workspace: the sandbox works in it")
     max_seconds = setting(settings, "sandbox.exec_max_seconds", MAX_TIMEOUT_S)
     if args.sandbox == "local":
+        if args.docs:
+            parser.error("--docs goes with --sandbox docker: a local sandbox reads the host's")
         return LocalSandbox(args.workspace, config.skills_dir, max_seconds=max_seconds)
     if args.run_id is None:
         parser.error("--sandbox docker needs --run-id, the id its container is named after")
+    docs: list[tuple[str, Path]] = []
+    for target, directory in args.docs or ():
+        if not is_docs_target(target):
+            parser.error(f"--docs {target}: the mount point is {DOCS_MOUNT}/<name>")
+        if not Path(directory).is_dir():
+            parser.error(f"--docs {target}: no docs directory {directory} to mount")
+        if "," in directory:
+            parser.error(f"--docs {target}: docker cannot mount {directory}, a path with a comma")
+        docs.append((target, Path(directory).resolve()))
     cpus = settings.value("sandbox.cpus")
     return DockerSandbox(
         args.workspace,
@@ -226,6 +242,7 @@ def server_sandbox(
         cpus=CPUS if cpus is None else f"{cpus:g}",
         memory=setting(settings, "sandbox.memory", MEMORY),
         max_seconds=max_seconds,
+        docs=tuple(docs),
     )
 
 
@@ -606,6 +623,14 @@ def main(argv: list[str] | None = None) -> None:
         help="with --dbt-target scratch: the directory outside the workspace its profile goes to",
     )
     serve.add_argument("--charts", action="store_true", help=SERVER_CHARTS_HELP)
+    serve.add_argument(
+        "--docs",
+        nargs=2,
+        action="append",
+        metavar=("MOUNT", "DIR"),
+        help=f"with --sandbox docker: mount a data source's docs directory DIR read-only at MOUNT "
+        f"({DOCS_MOUNT}/<name>; `data-agent run` passes these)",
+    )
 
     run_cmd = commands.add_parser("run", help="run the agent on one task")
     task_arg = run_cmd.add_mutually_exclusive_group(required=True)
@@ -823,6 +848,11 @@ def main(argv: list[str] | None = None) -> None:
         run_cmd.error(f"--agent-timeout-sec must be positive, got {args.agent_timeout_sec}")
     if not args.workspace.is_dir():
         run_cmd.error(f"workspace directory not found: {args.workspace}")
+    try:
+        # The instructions files and docs directories the run's prompt names (ticket 148).
+        check_context(settings)
+    except ConfigFileError as exc:
+        run_cmd.error(str(exc))
     text: str = args.task
     if args.task_file is not None:
         if not args.task_file.is_file():

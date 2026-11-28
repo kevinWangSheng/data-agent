@@ -469,7 +469,8 @@ def prepare_workspace(
 ) -> list[str]:
     """Creates the run's working directory; returns the database arguments for `data-agent run`.
     A dbt run's DuckDB file is copied to `db/` beside the workspace, not into it, and the
-    project's other DuckDB files and `profiles.yml` stay behind. The copy follows links and
+    project's other DuckDB files, `profiles.yml` and the source's docs directory stay behind
+    (ticket 148: the agent reads the docs where they are). The copy follows links and
     skips dangling ones.
     Refused when the dbt project holds a directory link reaching the runs directory, which the
     copy would copy into itself."""
@@ -494,6 +495,20 @@ def prepare_workspace(
     def is_database(entry: Path) -> bool:
         return entry.is_file() and any(os.path.samefile(entry, f) for f in database_files)
 
+    # The source's docs stay where they are, read-only outside the workspace (ticket 148).
+    docs = None if source.docs is None else source.docs.resolve()
+
+    if docs is not None and project.resolve().is_relative_to(docs):
+        raise Refused(
+            400,
+            f"data source {source.name!r}: dbt_project is inside its docs directory, which a dbt "
+            "run's copy of the project would copy into the workspace; keep the docs apart",
+        )
+
+    def is_docs(entry: Path) -> bool:
+        # The directory itself (or a link to it): copytree then goes into none of it.
+        return docs is not None and entry.is_dir() and entry.resolve() == docs
+
     def ignore(directory: str, names: list[str]) -> list[str]:
         skipped: list[str] = list(NOT_COPIED) if Path(directory) == project else []
         # A profile and a credential file by name, or a link to one under any name (the copy
@@ -507,6 +522,7 @@ def prepare_workspace(
                 or named_or_linked(Path(directory) / name, is_duckdb_name)
                 or is_database(Path(directory) / name)
                 or named_or_linked(Path(directory) / name, is_credential)
+                or is_docs(Path(directory) / name)
             )
         ]
         for name in set(names) - set(skipped):

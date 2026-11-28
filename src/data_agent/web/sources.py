@@ -24,7 +24,7 @@ of its own (ticket 99, `data_agent.web.launcher.prepare_workspace`).
 
 import re
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -45,10 +45,15 @@ class DataSource:
     postgres_env: str | None = None
     # dbt runs copy this project into their own working directory (spec Q39).
     dbt_project: Path | None = None
+    # What the agent is told about the source, and its docs directory, read-only outside the
+    # workspace (ticket 148; `agent.source_contexts`).
+    description: str | None = None
+    docs: Path | None = None
 
 
 # The `[sources.<name>]` keys a source is built from; the config's other keys of a source
-# (`description`, `query_timeout_seconds`, ...) act elsewhere (tickets 144, 148).
+# (`query_timeout_seconds`, ...) act elsewhere (ticket 144), `description` and `docs` go with it
+# (ticket 148).
 SOURCE_KEYS = {"kind", "path", "env", "dbt_project"}
 
 
@@ -59,13 +64,24 @@ def config_sources(config: EffectiveConfig) -> list[DataSource]:
     for name in config.names("sources"):
         entry = config.value(Key(("sources", name))) or {}
         known = {key: str(value) for key, value in entry.items() if key in SOURCE_KEYS}
-        sources.append(parse_source(name, known, Path("/")))
+        source = parse_source(name, known, Path("/"))
+        docs = entry.get("docs")
+        sources.append(
+            replace(
+                source,
+                # As written: `source_leaves` writes it into a run's config file, which holds no
+                # expanded ${VAR} (ticket 143).
+                description=config.raw_value(Key(("sources", name, "description"))) or None,
+                docs=None if docs is None else Path(docs),
+            )
+        )
     return sources
 
 
 def source_leaves(sources: Sequence[DataSource]) -> dict[str, str]:
     """The sources as the config's dotted keys (`sources.shop.kind`, ...), DuckDB paths absolute:
-    the file or the variable's name, never a connection string; `dbt_project` too when set."""
+    the file or the variable's name, never a connection string; `dbt_project`, `description`
+    and `docs` too when set."""
     leaves: dict[str, str] = {}
     for source in sources:
 
@@ -81,6 +97,10 @@ def source_leaves(sources: Sequence[DataSource]) -> dict[str, str]:
             leaves[key("env")] = source.postgres_env
         if source.dbt_project is not None:
             leaves[key("dbt_project")] = str(source.dbt_project.resolve())
+        if source.description is not None:
+            leaves[key("description")] = source.description
+        if source.docs is not None:
+            leaves[key("docs")] = str(source.docs.resolve())
     return leaves
 
 
