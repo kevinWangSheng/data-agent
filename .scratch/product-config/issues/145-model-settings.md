@@ -1,6 +1,6 @@
 # 145 — 模型：`[models.*]`、`[roles]`、价格可省、上下文窗口、effort 取值、小模型/分类/验证器模型
 
-Status: in-progress
+Status: in-review
 Blocked by: 143
 Spec: ../spec.md（"分节（Q2）"的 `[models.<名字>]`、`[roles]`）
 Claimed by: claude (opus-5-5) 2026-11-28
@@ -217,3 +217,32 @@ Branch: worktree-145-model-settings
      - `git diff origin/main...HEAD -- tests/acceptance tests/fixtures | grep '^[-+]' | grep -v '^[-+][-+]'`: only the 5 lines of `TICKET_145 = pytest.mark.xfail(...)`, `pytestmark = TICKET_145` and one blank line are deleted.
      - No real run this round: the fix is in concurrency and cap arithmetic, which the unit tests cover. If you want to confirm the speedup, run classify with an unpriced model and check the timing of concurrent requests to the endpoint.
 - 2026-11-28（主会话）：退回第 2 轮核查：CI 绿、Codex 当前 head 无意见（`c127e01`）。备用上限算法和验收第 4 条字面不同，主会话按本意接受（`decisions.md`"主会话定"第 1 条）。146 已合入（PR #155），本分支又在 `docs/setup.md`、`agent.py`、`cli.py` 冲突：**接着做：合并 origin/main、解冲突**（146 的 `config` 事件、`[skills].preload`、评测入口的 `--config` 两个文件和 `--no-dictionary-cache` 都保留；注意本工单的 `DATA_AGENT_MODEL` 警告事件不能把 `config` 挤出第二个事件的位置）。不算退回轮次。
+- 2026-11-28（工单 agent，opus-5-5，合并 146 后解冲突，不算退回轮次）：
+  1. **合并**：`cf0e75f` 合入 origin/main（146，`42a3c7f`）。之后 main 又多了 3 个只改工单和 decisions 的提交，`37019a7` 再合一次，没有冲突。
+  2. **冲突怎么解的**（3 个文件，两边的行为都保留；`git show --remerge-diff cf0e75f`：4 个文件，+26 / −33）：
+     - `agent.py`：只有 import 冲突。本工单的 `data_agent.config` 那组加上 146 的 `default_config`。
+       - 146 的 `config` 事件在 `version` 之后发（自动合并）；本工单的两种 `warning`（模型没价格、`DATA_AGENT_MODEL` 覆盖）还在 `task` 事件之后，所以 `config` 仍是第二个事件。
+     - `cli.py`：
+       - 用 146 的写法：`config_mcp`、`server_config` 不再判断 `effective`，`run_task` 不再收 `effective`。
+       - 本工单的 `models` 参数照传。`model_settings(run_cmd, settings, args.effort)` 从 `effective` 改成 `settings`。
+       - 146 去掉了旧 run config 名那条路，所以 `effective` 不会再是 None。`model_settings` 的参数从 `EffectiveConfig | None` 改成 `EffectiveConfig`，删掉 `from_env` 那个分支（已经不会走到），docstring 跟着改。
+     - `docs/setup.md`：本工单的"模型"一节和 146 的"评测配置文件"一节都保留，"模型"在前。
+     - 冲突以外的改动，都在本工单自己的单元测试 `tests/test_model_settings.py` 里：
+       - 146 让 `run_config.load_config` 只收 `EffectiveConfig`，所以 import 改成 146 的 `tests/run_configs.load_config`（按消融名读层文件）。
+       - 新测试 `test_the_override_warning_leaves_config_the_second_event`：`DATA_AGENT_MODEL` 盖过文件里的 `[roles].main` 时，事件前两个是 `["version", "config"]`，后面有 `warning`。
+       - 变异检查：把 `config` 的发出挪到 warning 之后，这个测试 `1 failed`；改回来后这个文件 `25 passed`。
+       - 验收测试没改。
+  3. **证据**：
+     - `make check`：`3783 passed, 3 skipped, 81 deselected, 48 xfailed`，没有 xpassed；web `454 passed`；`exit=0`。输出存在 `/tmp/145-m146-check.txt`。
+     - xfailed 从 65 降到 48，是 146 合入带来的，不是本工单改动造成的。
+     - `uv run pytest tests/acceptance/test_config_models.py tests/acceptance/test_config_wiring.py tests/acceptance/test_config_event.py tests/acceptance/test_config_snapshot.py -q -rxX`：`49 passed`，没有 xfail，也没有 XPASS。
+  4. **`da-review main`**（输出 `/tmp/145-m146-review.txt`）：2 条 P2，都不在解冲突的部分（`agent.py` 解冲突只改了 import）。本轮没有核实：
+     - `agent.py:603-604`：有一项单价是 0 时 `backstop_usd` 不给 SDK 备用上限。但验证器转录读不到时，`Spend.hooks()` 照样关掉价格表上限，以为 SDK 的上限还在，结果两道上限都没了。
+     - `agent.py:1518-1519`：`main` 用自定义端点时，`small` 或 `verifier` 显式写成 DeepSeek 端点，因为等于代码默认值被当成没写，不会退出 2，请求悄悄发到 `main` 的端点。和 decisions.md 第 201 行"拒绝"的约定不符。
+     - 两条都属于本工单原来的代码，请主会话判断是退回还是转给后续工单。
+  5. **请主会话判断**：
+     - **评测 trial 现在会出覆盖警告**：146 的评测配置写死 `[roles].main = "deepseek-flash"`。走 CLI 的评测 trial 在 env 里 `DATA_AGENT_MODEL=deepseek-v4-pro` 时，`main_overridden` 是 `('deepseek-flash', '…/evals/profiles/livesqlbench.toml')`，事件文件会多一条 `warning`。
+       - 用 `profile_files('livesqlbench', 'full')` 加 `ModelSettings.from_config` 实测确认；env 是 `deepseek-flash` 时不警告。
+       - 合并前两边单独都不会出这条。主模型和价格都对，只是多了一条警告。我没有压掉它。
+     - **DAB 进程内运行**：`evals/dab.py:433` 用 `ModelSettings.from_env(env)`，不读 `dab.toml` 的 `[models]` / `[roles]`。今天两边的值相同（代码默认和 `dab.toml` 的 DeepSeek 价格、端点一样），所以结果不变。以后有人改 `dab.toml` 里的模型，DAB 不会跟着变，也不会出覆盖警告。这不在冲突里，建议记成已知限制或交给后续工单。
+- 2026-11-28（主会话）：合并 146 后 `da-review` 的 2 条 P2 和两条已知限制，本工单已用完 2 轮退回，照 AGENTS.md 第 7 步转给新工单 165（第 1 条主会话对照 `agent.py:603`、`:783-788` 核实属实：有一项单价为 0 时没有 SDK 备用上限，验证器转录读不到时又关掉价格表上限，两道上限都没了）。
