@@ -312,10 +312,72 @@ def test_a_stored_network_switch_reaches_web_runs(tmp_path: Path, started: Start
     [args] = started.args
     assert "--network" not in args and leaves_of(args)["sandbox.network"] is False
     started.end_all()
-    # On in the store, off on the server: off.
+    # On in the store over a file's off: on.
+    file_off = config_of(write_config(tmp_path, "[sandbox]\nnetwork = false\n"))
     store.set(ORG, "sandbox.network", True, by=BY)
-    off = Launcher(RunsDir(runs), config_sources(config), started, config, False, store)
-    assert off.network_for(None) is False
+    on = Launcher(RunsDir(runs), config_sources(file_off), started, file_off, False, store)
+    assert on.network_for(None) is True and on.network_for(True) is True
+    # Never over `web --no-network` (the command line's) or a policy.
+    for cli_or_policy in (
+        load_effective_config([write_config(tmp_path)], {}, {"sandbox.network": False}),
+        config_of(write_config(tmp_path, "[policy]\nnetwork = false\n")),
+    ):
+        store.unset(ORG, "sandbox.network", by=BY)
+        off = Launcher(RunsDir(runs), config_sources(cli_or_policy), started, cli_or_policy, False)
+        off.store = store
+        assert off.network_for(None) is False
+        with pytest.raises(Refused):
+            off.network_for(True)
+
+
+def test_a_messages_selection_only_narrows_what_its_scope_opens(tmp_path: Path) -> None:
+    config = config_of(write_config(tmp_path, SERVERS, ("public", "private")))
+    store = open_store(tmp_path / "s.sqlite", config)
+    channel = "channel:slack:T1:C1"
+    store.set(channel, "chat.sources", ["public"], by=BY)
+    store.set(channel, "chat.mcp", ["acme"], by=BY)
+    where = Where(channel=channel)
+    for key, wider in (("chat.sources", ["private"]), ("chat.mcp", ["acme", "wiki"])):
+        with pytest.raises(SettingsError) as refused:
+            resolve(config, store, where, overrides={key: wider})
+        assert refused.value.key == key
+    narrowed = resolve(config, store, where, overrides={"chat.mcp": []})
+    assert narrowed.value("chat.mcp") == [] and narrowed.source("chat.mcp") == "override"
+    # Where nothing is chosen, all the deployment's are open to pick from.
+    anything = resolve(config, store, Where(), overrides={"chat.sources": ["private"]})
+    assert anything.value("chat.sources") == ["private"]
+
+
+def test_run_checks_the_policy_on_the_settings_not_the_files_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The file names a model the policy now disables; the org layer picks an allowed one."""
+    db = tmp_path / "settings.sqlite"
+    path = write_config(
+        tmp_path,
+        f'[server]\ndb_path = "{db}"\n\n[roles]\nmain = "deepseek-v4-pro"\n\n'
+        '[policy]\ndisabled_models = ["deepseek-v4-pro"]\n',
+    )
+    seed = write_config(tmp_path / "seed")
+    open_store(db, config_of(seed)).set(ORG, "roles.main", "deepseek-flash", by=BY)
+    code, [run] = cli_run(tmp_path, monkeypatch, "--config", str(path))
+    assert code == 0
+    assert run["config"].effective.value("roles.main") == "deepseek-flash"
+    db.unlink()
+    code, _ = cli_run(tmp_path, monkeypatch, "--config", str(path))
+    assert code == 2
+
+
+def test_seeding_and_using_the_file_keep_a_value_the_environment_overrides(tmp_path: Path) -> None:
+    path = write_config(tmp_path, '[roles]\nmain = "deepseek-v4-pro"\n')
+    environ = {"DATA_AGENT_MODEL": "deepseek-flash"}
+    config = config_of(path, environ)
+    assert config.source("roles.main") == "env:DATA_AGENT_MODEL"
+    store = open_store(tmp_path / "s.sqlite", config)
+    assert store.get(ORG, "roles.main") == "deepseek-v4-pro"
+    store.set(ORG, "roles.main", "model-x", by=BY)
+    store.use_file(ORG, ["roles.main"], config, by=BY)
+    assert store.get(ORG, "roles.main") == "deepseek-v4-pro"
 
 
 def test_a_stored_value_outside_the_policy_refuses_the_run(

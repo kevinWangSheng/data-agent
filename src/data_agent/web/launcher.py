@@ -243,17 +243,14 @@ class Launcher:
     def network_for(self, asked: bool | None, where: Where | None = None) -> bool:
         """Whether a run gets the network: as the request asks, else as the server's switch is.
         Refused (409) when the request asks for it and the switch is off: never turned off
-        quietly. A `sandbox.network` the store sets for `where` (ticket 158) is a switch too:
-        false, no run there has the network; true, a run has it unless the server's switch is
-        off."""
+        quietly. A `sandbox.network` the store sets for `where` (ticket 158) takes the place of
+        the config file's: the store holds no value against the command line's `--no-network`
+        or a `[policy]` (`resolve` keeps those), so a stored value is only ever over a file's."""
         stored = self.stored_network(where)
-        if asked and not self.network:
-            raise Refused(409, NETWORK_OFF)
-        if asked and stored is False:
-            raise Refused(409, STORED_NETWORK_OFF)
-        if asked is None:
-            return self.network and stored is not False
-        return asked
+        switch = self.network if stored is None else stored
+        if asked and not switch:
+            raise Refused(409, NETWORK_OFF if stored is None else STORED_NETWORK_OFF)
+        return switch if asked is None else asked
 
     def stored_network(self, where: Where | None) -> bool | None:
         """The `sandbox.network` a store layer gives a run at `where`; None when none does."""

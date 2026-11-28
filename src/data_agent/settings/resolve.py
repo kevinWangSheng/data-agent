@@ -49,10 +49,13 @@ from data_agent.settings.store import (
     Store,
     checked_value,
     dotted,
+    file_value,
     parse_scope,
 )
 
 OVERRIDE = "override"
+# The selections a message's override may only narrow (S4: 数据源和 MCP 只能从本频道已开放的里挑).
+SELECTIONS = ("chat.sources", "chat.mcp")
 # What a thread keeps from its start (S4): its Skills and its instructions.
 PINNED: tuple[tuple[str, ...], ...] = (("skills",), ("instructions",))
 
@@ -185,7 +188,7 @@ def resolve(
 
     if store is not None:
         for key, value in store.overrides(ORG).items():
-            written = written_in_files(config, key)
+            written = file_value(config, key)
             if written is not None and written != value:
                 mismatches.append(Mismatch(str(key), written, value))
         for layer, scope in where.chain():
@@ -204,7 +207,20 @@ def resolve(
             changed.add(key)
     for key, value in (overrides or {}).items():
         key = dotted(key)
-        take(key, checked_value(key, value, environ, OVERRIDE), OVERRIDE, OVERRIDE)
+        value = checked_value(key, value, environ, OVERRIDE)
+        if str(key) in SELECTIONS:
+            # A message picks from what its scope opens, never opens more (S4).
+            opened_here = raw.get(key)
+            outside = [
+                name for name in value if opened_here is not None and name not in opened_here
+            ]
+            if outside:
+                raise SettingsError(
+                    f"{key}: {', '.join(outside)} is not open here; choose from "
+                    f"{', '.join(opened_here or []) or 'nothing'}",
+                    key,
+                )
+        take(key, value, OVERRIDE, OVERRIDE)
     check_policy(config, raw, sources, changed, environ)
     values: dict[str, Any] = {}
     for key, value in raw.items():
@@ -219,15 +235,6 @@ def resolve(
             values[key] = config.values[key]
     overridden = {key: was for key, was in overridden.items() if sources[key].startswith("env:")}
     return Settings(rebuilt(config, raw, values, sources, overridden), tuple(mismatches))
-
-
-def written_in_files(config: EffectiveConfig, key: str) -> Any:
-    """The value the config's files give `key` (as written); None when no file sets it."""
-    if key in config.overridden:
-        return config.overridden[key][0]
-    if file_of(config.source(key)) is not None:
-        return config.raw_value(key)
-    return None
 
 
 def check_policy(

@@ -368,8 +368,7 @@ class Store:
         for key in keys:
             key = dotted(key)
             check_settings_key(key)
-            from_file = file_of(config.source(key)) is not None
-            raw = config.raw_value(key) if from_file else None
+            raw = file_value(config, key)
             if raw is not None:
                 raw = checked_value(key, raw, self.environ, f"settings store {scope}")
             values.append((key, raw))
@@ -496,11 +495,22 @@ def open_store(
 def seed(store: Store, con: sqlite3.Connection, config: EffectiveConfig) -> None:
     """The org layer from the settings keys `config`'s files set, as written (`${VAR}` kept)."""
     where = parse_scope(ORG)
-    for key, raw in config.raw.items():
-        if not is_settings_key(key) or file_of(config.source(key)) is None:
+    for key in config.raw:
+        raw = file_value(config, key)
+        if not is_settings_key(key) or raw is None:
             continue
-        value = checked_value(dotted(key), raw, store.environ, f"{config.source(key)}")
+        value = checked_value(dotted(key), raw, store.environ, "the config files")
         store.write(con, where, ORG, dotted(key), value, SEED_USER)
+
+
+def file_value(config: EffectiveConfig, key: str) -> Any:
+    """The value the config's files give `key`, as written, even where the environment
+    overrides it (`roles.main` under `DATA_AGENT_MODEL`); None when no file sets it."""
+    if key in config.overridden:
+        return config.overridden[key][0]
+    if file_of(config.source(key)) is not None:
+        return config.raw_value(key)
+    return None
 
 
 def read_store(path: Path, environ: Mapping[str, str] | None = None) -> Store:

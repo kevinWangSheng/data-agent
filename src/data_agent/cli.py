@@ -15,7 +15,8 @@ import subprocess
 import sys
 import tempfile
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -501,11 +502,14 @@ def run_config(
     given: Sequence[str],
     workspace: Path | None,
     overrides: Mapping[str, Any] | None = None,
+    settings: Callable[[EffectiveConfig], EffectiveConfig] | None = None,
 ) -> tuple[RunConfig, EffectiveConfig]:
     """The run config of the `--config` files and the effective config, whose `[layers]`,
     `[limits]` and `[skills]` give the run config (`run_config.from_effective`) and whose other
     keys the run's options (`run_settings`). An ablation's name is no file (ticket 146): the
-    evaluation entries pass its files."""
+    evaluation entries pass its files. `settings`: what the store makes of the files' config
+    (`run_settings_of`, ticket 158), applied before the policy and the run config are
+    checked."""
     for value in given:
         if value in LAYER_NAMES and not Path(value).is_file():
             parser.error(
@@ -514,6 +518,8 @@ def run_config(
                 f"evals/profiles/layers/{value}.toml)"
             )
     effective = effective_config(parser, given, workspace, overrides)
+    if settings is not None:
+        effective = settings(effective)
     check_policy(parser, effective)
     return loaded(parser, effective), effective
 
@@ -531,10 +537,9 @@ def run_settings_of(
 ) -> EffectiveConfig:
     """A `data-agent run`'s settings (ticket 158): `config` under the org layer of the store
     `[server].db_path` names (`run_store`), with only the sources and MCP servers `chat.sources`
-    and `chat.mcp` open, checked against the policy again. Exit 2 when `--data-source-name`
+    and `chat.mcp` open (`run_config` checks the policy on it). Exit 2 when `--data-source-name`
     names a source they close."""
     settings = stored_settings(parser, config, run_store(parser, config))
-    check_policy(parser, settings)
     name = args.data_source_name
     if name in config.names("sources") and name not in settings.names("sources"):
         parser.error(f"--data-source-name {name}: the settings do not open it (chat.sources)")
@@ -936,11 +941,9 @@ def main(argv: list[str] | None = None) -> None:
     # `run`'s are: started by hand, it may not open what the policy locks (a run's server gets
     # the choices `run` already checked, so it passes the same check).
     overrides = given_overrides(args) if args.command == "run" else server_overrides(args)
-    config, settings = run_config(command, args.config, args.workspace, overrides)
-    if args.command == "run":
-        # The store's org layer over the files, and only what the settings open (ticket 158).
-        settings = run_settings_of(run_cmd, args, settings)
-        config = loaded(run_cmd, settings)
+    # A run: the store's org layer over the files, and only what the settings open (ticket 158).
+    stored = partial(run_settings_of, run_cmd, args) if args.command == "run" else None
+    config, settings = run_config(command, args.config, args.workspace, overrides, stored)
     check_database(command, args)
     if args.command == "mcp-server":
         if args.workspace is not None and not args.workspace.is_dir():
