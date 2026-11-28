@@ -737,6 +737,7 @@ def replay_run(
     capture.probe = server_config_probe
     no_docker(monkeypatch)
     args = list(args)
+    flag_value(args, "--events-dir")
     args[args.index("--events-dir") + 1] = str(root / "events")
     run = run_cli(capsys, ["run", *args])
     return Replay(run, capture.sessions, root / "events")
@@ -751,8 +752,11 @@ def mcp_servers_of(session: Session) -> set[str]:
 
 
 def data_sources_of(session: Session) -> set[str]:
-    """The data sources the session's data server is given: its `--source` entries and the
-    `[sources.*]` of its `--config` file (with one source, that one alone, `cli.server_config`)."""
+    """The data sources the session's data server is given: the names of its `--source` entries
+    and of the `[sources.<name>]` tables in its `--config` file. A source closed to the run is in
+    neither: a run of one source has `--duckdb` and a file holding that source alone
+    (`cli.server_config`); a run of several has their `--source` entries, and its file holds
+    the open ones only, the closed one's location never handed to the server."""
     servers = session.options.mcp_servers
     assert isinstance(servers, dict) and isinstance(servers.get("data"), dict), servers
     args = [str(arg) for arg in servers["data"].get("args", [])]

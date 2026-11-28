@@ -76,14 +76,20 @@ import pytest
 from settings_support import (
     ALICE,
     ORG,
+    build_shop_duckdb,
     channel,
+    data_sources_of,
     load_config,
+    mcp_servers_of,
     open_store,
     platform_user,
+    prompt_of,
     query_args,
     raised,
+    replay_run,
     run_cli,
     run_config_leaves,
+    served,
     server_config_probe,
     settings_attr,
     settings_error,
@@ -99,6 +105,12 @@ TICKET_158 = pytest.mark.xfail(
 )
 
 BY = platform_user("U0ROOT001")
+
+MCP_SERVERS = "".join(
+    f'[mcp.servers.{name}]\ntype = "http"\nurl = "https://mcp.example/{name}"\n'
+    'allowedTools = ["*"]\n\n'
+    for name in ("acme", "notes", "wiki")
+)
 
 
 def resolve(config: Any, store: Any, where: Any, **kwargs: Any) -> Any:
@@ -501,13 +513,6 @@ def test_a_web_run_is_given_the_store_s_settings(
             assert leaves.get("instructions.text") == "ORG-INSTRUCTIONS"
 
 
-MCP_SERVERS = "".join(
-    f'[mcp.servers.{name}]\ntype = "http"\nurl = "https://mcp.example/{name}"\n'
-    'allowedTools = ["*"]\n\n'
-    for name in ("acme", "notes", "wiki")
-)
-
-
 @TICKET_158
 def test_a_run_is_given_only_what_its_settings_open(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
@@ -515,17 +520,11 @@ def test_a_run_is_given_only_what_its_settings_open(
     """`chat.sources` and `chat.mcp` open some of the deployment's sources and servers to a run,
     `instructions.text` is what its model is told (ticket 158 "设置作用到运行"): the session the
     run starts has the open ones, all of them, and the text; not only the config files it is
-    started with. A conversation's turn in local mode, so the org layer; a channel's turn is
+    started with. The data server is given the open sources alone: their `--source` entries, and
+    its `--config` file without the closed one's `[sources.*]` (`data_sources_of`). A
+    conversation's turn in local mode, so the org layer; a channel's turn is
     test_settings_im.py's (ticket 161)."""
     from fastapi.testclient import TestClient
-    from settings_support import (
-        build_shop_duckdb,
-        data_sources_of,
-        mcp_servers_of,
-        prompt_of,
-        replay_run,
-        served,
-    )
 
     stop_sessions(monkeypatch, tmp_path / "home")
     runs = tmp_path / "srv" / "runs"
