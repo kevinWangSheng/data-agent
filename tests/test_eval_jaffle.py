@@ -13,6 +13,7 @@ import duckdb
 import psycopg
 import pytest
 
+from data_agent import run_config
 from data_agent.events import REDACTED
 from data_agent.gateway import DuckDBGateway
 from evals import jaffle
@@ -358,3 +359,21 @@ def test_the_run_command_has_dbt_write_the_cases_own_schema(
         jaffle.run_case(case, tmp_path, tmp_path / "out", "DA_TEST_URL", "full", 0.01)
     [command] = commands
     assert command[command.index("--dbt-target") + 1] == "task"
+    # Ticket 146: the base config of the case's task type, then the layer file, and the value
+    # dictionary built afresh.
+    base = {"build": "data-eng-bench", "query": "livesqlbench"}[kind]
+    configs = [command[i + 1] for i, word in enumerate(command) if word == "--config"]
+    assert configs == [str(path) for path in run_config.profile_files(base, "full")]
+    assert all(Path(path).is_relative_to(run_config.PROFILES_DIR) for path in configs)
+    assert "--no-dictionary-cache" in command
+
+
+def test_the_jaffle_command_takes_only_an_ablations_name() -> None:
+    parser = argparse.ArgumentParser()
+    jaffle.add_parser(parser.add_subparsers())
+    with pytest.raises(SystemExit):
+        parser.parse_args(["jaffle", "--postgres-env", "V", "--out", "o", "--config", "x.toml"])
+    args = parser.parse_args(
+        ["jaffle", "--postgres-env", "V", "--out", "o", "--config", "baseline"]
+    )
+    assert args.config == "baseline"

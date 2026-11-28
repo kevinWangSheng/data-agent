@@ -1,6 +1,6 @@
 """The config loader's behaviour beyond tests/acceptance/test_config_load.py (ticket 143): what an
 expanded `${VAR}` value never reaches, relative paths, the text's round trip, `[mcp.servers]`
-kept as written, the old run config names on `--config`, the file our MCP server is given, and
+kept as written, an ablation's name refused on `--config`, the file our MCP server is given, and
 the web server's config without any file."""
 
 import json
@@ -53,7 +53,7 @@ def test_the_code_defaults_match_the_modules_they_stand_for() -> None:
         assert defaults.value(f"models.{name}.output_price") == price.output
         assert defaults.value(f"models.{name}.base_url") == agent.DEFAULT_BASE_URL
     assert defaults.value("roles.main") == agent.DEFAULT_MODEL
-    old = run_config.load_config("full")
+    old = run_config.load_config(run_config.profile_config("data-eng-bench", "full"))
     assert dict(old.max_turns) == {
         kind: defaults.value(f"limits.max_turns.{kind}") for kind in ("dbt", "query", "large")
     }
@@ -350,15 +350,21 @@ def exit_code(argv: Sequence[str]) -> Any:
     return stopped.value.code
 
 
-def test_an_old_name_alone_reads_no_file(
+def test_an_evaluations_files_read_no_user_file(
     tmp_path: Path, stopped: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    write(tmp_path / "home" / ".data-agent" / "config.toml", "[layers]\nskill = false\n")
-    assert exit_code(run_args(tmp_path, "--config", "baseline")) == 0
+    """An evaluation entry's `--config` files (ticket 146) leave out the user's: the run is the
+    layer's, and our server gets the same layers from the file the run wrote."""
+    write(tmp_path / "home" / ".data-agent" / "config.toml", "[layers]\nverifiers = false\n")
+    files = run_config.profile_files("data-eng-bench", "baseline")
+    argv = run_args(tmp_path, *(arg for path in files for arg in ("--config", str(path))))
+    assert exit_code(argv) == 0
 
     [only] = stopped
-    assert only["config"].name == "baseline" and only["config"].server_arg() == "baseline"
-    assert only["server_config"].layers() == run_config.load_config("baseline").layers()
+    assert only["config"].name == "baseline"
+    assert only["config"].server_arg().endswith("/baseline.toml")
+    expected = run_config.load_config(run_config.profile_config("data-eng-bench", "baseline"))
+    assert only["server_config"].layers() == expected.layers()
 
 
 def test_a_file_config_gives_our_server_a_file_of_the_effective_config(
@@ -393,12 +399,20 @@ def test_inline_mcp_servers_are_written_for_the_wrapper(
     assert external.env() == {"DATA_AGENT_MCP_GH_TOKEN": SECRET}
 
 
-@pytest.mark.parametrize("second", ["full", "./x.toml"])
-def test_an_old_name_goes_alone(
-    tmp_path: Path, stopped: list[dict[str, Any]], capsys: pytest.CaptureFixture[str], second: str
+@pytest.mark.parametrize("given", [["baseline"], ["baseline", "./x.toml"], ["./x.toml", "full"]])
+def test_an_ablation_name_is_refused(
+    tmp_path: Path,
+    stopped: list[dict[str, Any]],
+    capsys: pytest.CaptureFixture[str],
+    given: list[str],
 ) -> None:
-    assert exit_code(run_args(tmp_path, "--config", "baseline", "--config", second)) == 2
-    assert "goes alone" in capsys.readouterr().err
+    """Ticket 146 ends the transition: an ablation's name is the evaluation entries' only."""
+    write(tmp_path / "x.toml", "[layers]\nskill = false\n")
+    args = [arg for value in given for arg in ("--config", value)]
+    with pytest.MonkeyPatch.context() as scoped:
+        scoped.chdir(tmp_path)
+        assert exit_code(run_args(tmp_path, *args)) == 2
+    assert "an ablation's name is the evaluation entries' only" in capsys.readouterr().err
     assert stopped == []
 
 

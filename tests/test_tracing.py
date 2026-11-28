@@ -381,7 +381,8 @@ import duckdb
 from claude_agent_sdk import ResultMessage
 from data_agent import agent
 from data_agent.agent import Task
-from data_agent.run_config import load_config
+sys.path.insert(0, 'tests')
+from run_configs import load_config
 
 async def session(*, prompt, options, **_):
     yield ResultMessage(subtype="success", duration_ms=1, duration_api_ms=1, is_error=False,
@@ -497,10 +498,10 @@ async def traced_run(
     """`agent.run` with the export on: the relay a stand-in, the parent span in memory."""
     import duckdb
     from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+    from run_configs import load_config
 
     from data_agent import agent
     from data_agent.agent import Task
-    from data_agent.run_config import load_config
 
     exporter = InMemorySpanExporter()
     session = Scripted(messages=messages or [])
@@ -839,10 +840,10 @@ def test_with_the_export_off_the_shells_langfuse_keys_never_reach_the_cli(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     import duckdb
+    from run_configs import load_config
 
     from data_agent import agent
     from data_agent.agent import Task
-    from data_agent.run_config import load_config
 
     for name, value in zip(tracing.LANGFUSE_ENV[:2], ("pk-lf-shell", "sk-lf-shell"), strict=True):
         monkeypatch.setenv(name, value)

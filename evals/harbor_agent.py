@@ -57,7 +57,7 @@ from harbor.models.agent.context import AgentContext, ModelUsage
 from harbor.models.trial.config import TrialConfig
 from pydantic import Field, field_validator
 
-from data_agent.run_config import CONFIG_NAMES, REPO_ROOT
+from data_agent.run_config import LAYER_NAMES, PROFILES_DIR, REPO_ROOT, profile_files
 from data_agent.tracing import LANGFUSE_ENV, TraceTier
 from evals.atif import convert, usage
 from evals.livesqlbench import BENCHMARK as LSB_BENCHMARK
@@ -94,6 +94,10 @@ MODEL_ENV = ("DATA_AGENT_API_KEY", "DATA_AGENT_BASE_URL", "DATA_AGENT_MODEL")
 # The eval split (dev / holdout), which picks a traced trial's tier (observability spec "覆盖范围").
 # Read from this module when the adapter runs, so a test points it at a stand-in manifest.
 MANIFEST = REPO_ROOT / "evals" / "manifest.json"
+# Prints the venv's site-packages, where the wheel keeps the evaluations' configs (`install`).
+PURELIB_PROBE = "import sysconfig; print(sysconfig.get_path('purelib'))"
+# Where under site-packages the wheel has them (pyproject force-include).
+WHEEL_PROFILES = "data_agent/evals/profiles"
 # The file a traced trial creates in its job directory to claim its task's one export: a plain
 # file, since `harbor job resume` deletes the job's directories that hold no result.json.
 TRACE_CLAIM = ".data-agent-trace-"
@@ -238,7 +242,9 @@ def uv_archive(arch: str) -> Path:
 
 class DataAgentOptions(InstalledAgentOptions):
     run_config: str = Field(
-        default="full", description="Run config name, from src/data_agent/configs."
+        default="full",
+        description="The ablation: a layer file of evals/profiles/layers, over the benchmark's "
+        "evals/profiles/<benchmark>.toml.",
     )
     # Harbor's own timeout (`asyncio.wait_for` around `run()`) never reaches the agent, so the
     # trial's limit is a plain kwarg, as Harbor's Cline agent has it (cline.py:83); the
@@ -262,8 +268,8 @@ class DataAgentOptions(InstalledAgentOptions):
     @field_validator("run_config")
     @classmethod
     def _known_config(cls, value: str) -> str:
-        if value not in CONFIG_NAMES:
-            raise ValueError(f"unknown run config {value!r}; choose from {', '.join(CONFIG_NAMES)}")
+        if value not in LAYER_NAMES:
+            raise ValueError(f"unknown run config {value!r}; choose from {', '.join(LAYER_NAMES)}")
         return value
 
 
@@ -271,6 +277,11 @@ class DataAgent(BaseInstalledAgent):
     options_model = DataAgentOptions
     # Where the agent's virtualenv lives in the container.
     AGENT_DIR: ClassVar[PurePosixPath] = PurePosixPath("/installed-agent")
+    # The evaluations' config files: a link `install` makes to the wheel's copy
+    # (`data_agent/evals/profiles`, pyproject force-include), whose Python version the command
+    # need not know. The config loader resolves the link, so `full-old-skill`'s Skill directory,
+    # counted from its file, is the wheel's skills-frozen/.
+    PROFILES_LINK: ClassVar[str] = "profiles"
     # The task image's WORKDIR, where the official configs' agents work too.
     WORKSPACE: ClassVar[PurePosixPath] = PurePosixPath("/app")
     # Under the agent logs directory, which Harbor copies back to the trial directory.
@@ -286,6 +297,11 @@ class DataAgent(BaseInstalledAgent):
     @override
     def name() -> str:
         return "data-agent"
+
+    @property
+    def profiles(self) -> PurePosixPath:
+        """`/installed-agent/profiles`: the link to the installed wheel's evaluation configs."""
+        return self.AGENT_DIR / self.PROFILES_LINK
 
     @property
     def venv(self) -> PurePosixPath:
@@ -346,6 +362,9 @@ class DataAgent(BaseInstalledAgent):
                 f"step {uv} pip install --python {python} {offline} --no-deps "
                 f"{shlex.quote(str(remote_wheel))}; "
                 f"step {shlex.quote(str(self.venv / 'bin' / 'data-agent'))} --help > /dev/null; "
+                # The evaluations' configs at a path the run command can name (`profiles`).
+                f'step ln -sfn "$({python} -c {shlex.quote(PURELIB_PROBE)})/'
+                f'{WHEEL_PROFILES}" {shlex.quote(str(self.profiles))}; '
                 'echo "installed in $SECONDS s"; '
                 f"}} 2>&1 | tee {shlex.quote(str(log))}"
             ),
@@ -376,6 +395,18 @@ class DataAgent(BaseInstalledAgent):
             return tier, {}
         return tier, env
 
+    def _config_args(self) -> str:
+        """`--config` the benchmark's base config, then the ablation's layer file, as the
+        container has them (`install` links `profiles`), and `--no-dictionary-cache`: a trial
+        builds its value dictionary afresh (ticket 146)."""
+        assert isinstance(self.options, DataAgentOptions)
+        base, layer = profile_files(self.options.benchmark, self.options.run_config)
+        return (
+            f"--config {shlex.quote(str(self.profiles / base.name))} "
+            f"--config {shlex.quote(str(self.profiles / layer.relative_to(PROFILES_DIR)))} "
+            "--no-dictionary-cache"
+        )
+
     def _run_command(self, instruction: str, trace_tier: TraceTier | None = None) -> str:
         assert isinstance(self.options, DataAgentOptions)
         if self.options.benchmark == LSB_BENCHMARK:
@@ -390,7 +421,7 @@ class DataAgent(BaseInstalledAgent):
             # Tasks edit the dbt project in it or create one beside it (/app/dbt_project, ...).
             f"--workspace {shlex.quote(str(self.WORKSPACE))} "
             '--duckdb "${DUCKDB_PATH:-/app/database/retail.duckdb}" '
-            f"--config {shlex.quote(self.options.run_config)} "
+            f"{self._config_args()} "
             # The task container is the isolated environment (ADR-0010): sandbox_exec runs in it.
             # No --network: an evaluation stays offline. --dbt-target task: dbt writes the task's
             # own database, where it is graded (the CLI's default is scratch, ticket 140).
@@ -418,7 +449,7 @@ class DataAgent(BaseInstalledAgent):
             f"{shlex.quote(str(self.venv / 'bin' / 'data-agent'))} run --type query "
             f"--workspace {shlex.quote(str(self.WORKSPACE))} "
             f"--postgres-env {LSB_DATABASE_URL_ENV} "
-            f"--config {shlex.quote(self.options.run_config)} "
+            f"{self._config_args()} "
             # As for dbt: the task container is the isolated environment, and no --network.
             "--sandbox local "
             f"--events-dir {shlex.quote(str(logs / self.EVENTS_DIR))} "

@@ -214,6 +214,34 @@ def test_a_reply_without_sql_still_writes_a_prediction_the_verifier_scores_0(tmp
     assert context.cost_usd is not None and context.cost_usd > 0
 
 
+def test_the_model_and_its_prices_come_from_livesqlbenchs_config() -> None:
+    """Ticket 146 (decisions.md Q8): `[roles].main` and `[models]` of livesqlbench.toml, no
+    layer file; the prices are the ones the agent's runs are priced at."""
+    from data_agent import agent
+    from data_agent.run_config import PROFILES_DIR
+
+    models = lsb_single_shot_agent.ProfileModels.load()
+    assert lsb_single_shot_agent.PROFILE == PROFILES_DIR / "livesqlbench.toml"
+    assert models.main == agent.DEFAULT_MODEL
+    assert models.base_urls[models.main] == agent.DEFAULT_BASE_URL
+    assert dict(models.prices) == agent.PRICES
+    assert lsb_single_shot_agent.CONFIG_NAME == "single-shot"
+
+
+def test_another_config_files_model_and_prices_are_used(tmp_path: Path) -> None:
+    path = tmp_path / "c.toml"
+    path.write_text(
+        '[roles]\nmain = "m1"\n\n[models.m1]\nbase_url = "https://m.example"\n'
+        "input_price = 2.0\ncache_read_price = 0.5\noutput_price = 8.0\n"
+    )
+    models = lsb_single_shot_agent.ProfileModels.load(path)
+    assert models.main == "m1" and models.base_urls["m1"] == "https://m.example"
+    price = models.price("m1")
+    assert (price.input, price.cached_input, price.output) == (2.0, 0.5, 8.0)
+    with pytest.raises(ValueError, match="no price"):
+        models.price("unpriced")
+
+
 def test_a_held_out_task_is_refused_before_any_model_call(tmp_path: Path):
     trial_dir, env, manifest = trial(tmp_path, dev=False)
     with serve(reply_with(REPLY)) as fake, pytest.raises(ValueError, match="dev"):

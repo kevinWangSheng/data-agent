@@ -17,13 +17,13 @@ import pytest
 from claude_agent_sdk import ResultMessage
 from mcp.server import MCPServer
 from mcp.types import CallToolResult, TextContent
+from run_configs import load_config
 
 from data_agent import agent
 from data_agent.agent import Task
 from data_agent.charts import ChartError, ChartSeries, ChartType, chart_payload
 from data_agent.gateway import DuckDBGateway, QueryResult
 from data_agent.mcp_server import build_server
-from data_agent.run_config import load_config
 from data_agent.sandbox import LocalSandbox, QueryResults
 from data_agent.verifiers import verifier_agents
 from data_agent.web.launcher import Launcher

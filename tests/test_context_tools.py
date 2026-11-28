@@ -13,6 +13,7 @@ from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import CallToolResult, TextContent
+from run_configs import layer_path
 
 from data_agent.context_tools import Table, find_table
 
@@ -35,7 +36,7 @@ def shop(tmp_path: Path) -> Path:
 async def mcp_server(db: Path) -> AsyncIterator[ClientSession]:
     params = StdioServerParameters(
         command=str(DATA_AGENT),
-        args=["mcp-server", "--config", "full", "--duckdb", str(db)],
+        args=["mcp-server", "--config", layer_path("full"), "--duckdb", str(db)],
         env=dict(os.environ),
     )
     async with stdio_client(params) as (read, write), ClientSession(read, write) as session:

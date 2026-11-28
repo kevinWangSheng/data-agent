@@ -12,6 +12,7 @@ pass; that ticket removes the marker and changes nothing else in the test.
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 from collections.abc import Callable
@@ -977,7 +978,54 @@ def test_a_request_file_from_before_agent_kwargs_is_still_reused(
     stays reusable."""
     out = tmp_path / "out"
     assert run(monkeypatch, FakeHarbor(), manifest, out, "--config", "full") == 0
-    assert set(json.loads((out / "request.json").read_text())) == {"model"}
+    assert set(json.loads((out / "request.json").read_text())) == {"model", "config_sha256"}
+
+
+def test_the_request_holds_the_hash_of_the_benchmarks_config_files(
+    monkeypatch: pytest.MonkeyPatch, manifest: Path, tmp_path: Path
+) -> None:
+    """Spec Q6: the evaluation's config hash is part of the request (ticket 146)."""
+    out = tmp_path / "out"
+    assert run(monkeypatch, FakeHarbor(), manifest, out, "--config", "full") == 0
+    request = json.loads((out / "request.json").read_text())
+    assert request["config_sha256"] == ablate.configs_sha256("data-eng-bench")
+
+
+def test_another_config_hash_on_the_same_out_is_refused(tmp_path: Path) -> None:
+    out = tmp_path / "out"
+    out.mkdir()
+    ablate.check_request(out, None, "dev", ["t"], [], config_sha256="a" * 64)
+    ablate.check_request(out, None, "dev", ["t"], [], config_sha256="a" * 64)
+    with pytest.raises(ablate.Stop, match="use another --out"):
+        ablate.check_request(out, None, "dev", ["t"], [], config_sha256="b" * 64)
+
+
+def test_a_request_from_before_the_config_hash_is_reused_and_gets_it(tmp_path: Path) -> None:
+    """As an OUT from before the agent kwargs: its runs had the same parameters (the
+    migration's snapshot guard), so it stays reusable, and records the hash from then on."""
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "request.json").write_text(json.dumps({"model": ablate.DEFAULT_MODEL}) + "\n")
+    ablate.check_request(out, None, "holdout", [], [], config_sha256="a" * 64)
+    assert json.loads((out / "request.json").read_text())["config_sha256"] == "a" * 64
+    with pytest.raises(ablate.Stop):
+        ablate.check_request(out, None, "holdout", [], [], config_sha256="b" * 64)
+
+
+def test_the_config_hash_follows_every_config_file(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from data_agent import run_config
+
+    before = ablate.configs_sha256("data-eng-bench")
+    assert before != ablate.configs_sha256("livesqlbench")
+    profiles = tmp_path / "profiles"
+    shutil.copytree(run_config.PROFILES_DIR, profiles)
+    layer = profiles / "layers" / "no-context.toml"
+    layer.write_text(layer.read_text().replace("verifiers = true", "verifiers = false"))
+    monkeypatch.setattr(run_config, "PROFILES_DIR", profiles)
+    monkeypatch.setattr(run_config, "LAYERS_DIR", profiles / "layers")
+    assert ablate.configs_sha256("data-eng-bench") != before
 
 
 def test_the_wheel_cache_is_filled_once_before_the_first_harbor_job(

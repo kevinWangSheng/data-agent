@@ -16,6 +16,7 @@ from claude_agent_sdk import (
     ToolUseBlock,
     UserMessage,
 )
+from run_configs import load_config
 
 from data_agent import agent
 from data_agent.agent import (
@@ -27,7 +28,6 @@ from data_agent.agent import (
 )
 from data_agent.events import EventLog
 from data_agent.gateway import DuckDBGateway, QueryTimedOut
-from data_agent.run_config import load_config
 
 BASE = {"session_id": "s", "transcript_path": "t", "cwd": "/w"}
 

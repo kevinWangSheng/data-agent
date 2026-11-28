@@ -33,7 +33,6 @@ from typing import Any
 
 import pytest
 from mcp_support import assert_cli_accepts, config_file
-from product_config_support import EVAL_ONLY_LAYER
 from seam_support import (
     CONTEXT_TOOLS,
     DATA_AGENT,
@@ -44,17 +43,11 @@ from seam_support import (
     duckdb_rows,
 )
 
-TICKET_146 = pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="ticket 146: the evaluation entries do not read config files yet",
-)
-
 
 def by_config(name: str, *values: object) -> Any:
     """A case of a test parametrized by config, marked by the ticket its config file waits
     for."""
-    return pytest.param(name, *values, marks=TICKET_146 if name == EVAL_ONLY_LAYER else ())
+    return pytest.param(name, *values)
 
 
 CONFIGS = [

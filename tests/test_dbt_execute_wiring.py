@@ -15,13 +15,13 @@ from claude_agent_sdk import ClaudeAgentOptions, ResultMessage
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 from mcp.types import TextContent
+from run_configs import CONFIG_NAMES, layer_path, load_config
 
 from data_agent import agent, cli
 from data_agent.agent import ConfigError, Outcome, Task
 from data_agent.dbt_execute import DbtExecutor, Target
 from data_agent.gateway import DuckDBGateway
 from data_agent.mcp_server import build_server
-from data_agent.run_config import CONFIG_NAMES, load_config
 from data_agent.sandbox import Backend, LocalSandbox
 
 DATA_AGENT = Path(sys.executable).with_name("data-agent")
@@ -185,7 +185,7 @@ def test_run_passes_the_dbt_target_and_defaults_to_scratch(
     monkeypatch.setattr(cli, "run", fake_run)
     args = [
         *("run", "--task", "q", "--type", "dbt", "--workspace", str(tmp_path)),
-        *("--duckdb", str(make_db(tmp_path / "x.duckdb")), "--config", "full"),
+        *("--duckdb", str(make_db(tmp_path / "x.duckdb")), "--config", layer_path("full")),
         *("--events-dir", str(tmp_path / "events")),
     ]
     with pytest.raises(SystemExit):
@@ -212,7 +212,7 @@ def test_a_scratch_target_without_sandbox_runs_on_the_default_docker_sandbox(
         cli.main(
             [
                 *("run", "--task", "q", "--type", "dbt", "--workspace", str(tmp_path)),
-                *("--duckdb", str(make_db(tmp_path / "x.duckdb")), "--config", "full"),
+                *("--duckdb", str(make_db(tmp_path / "x.duckdb")), "--config", layer_path("full")),
                 *("--events-dir", str(tmp_path / "events"), "--dbt-target", "scratch"),
             ]
         )
@@ -223,7 +223,13 @@ def test_a_scratch_target_without_sandbox_runs_on_the_default_docker_sandbox(
 
 
 def serve(tmp_path: Path, *extra: str) -> subprocess.CompletedProcess[str]:
-    args = ["mcp-server", "--config", "full", "--duckdb", str(make_db(tmp_path / "x.duckdb"))]
+    args = [
+        "mcp-server",
+        "--config",
+        layer_path("full"),
+        "--duckdb",
+        str(make_db(tmp_path / "x.duckdb")),
+    ]
     return subprocess.run(
         [str(DATA_AGENT), *args, "--workspace", str(tmp_path), *extra],
         capture_output=True,
@@ -258,7 +264,13 @@ async def test_the_server_serves_dbt_execute_and_refuses_a_command_off_the_list(
     params = StdioServerParameters(
         command=str(DATA_AGENT),
         args=[
-            *("mcp-server", "--config", "full", "--duckdb", str(make_db(tmp_path / "x.duckdb"))),
+            *(
+                "mcp-server",
+                "--config",
+                layer_path("full"),
+                "--duckdb",
+                str(make_db(tmp_path / "x.duckdb")),
+            ),
             *("--workspace", str(workspace), "--sandbox", "local", "--run-id", "r1"),
             *("--dbt-target", "scratch", "--dbt-profiles-dir", str(tmp_path / "profiles")),
         ],

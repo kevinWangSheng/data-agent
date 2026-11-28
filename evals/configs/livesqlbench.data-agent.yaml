@@ -36,7 +36,9 @@ agents:
   - import_path: evals.harbor_agent:DataAgent
     model_name: deepseek/deepseek-flash
     kwargs:
-      run_config: full
+      # The ablation is `run_config` (default `full`), its meaning in evals/profiles/ (ticket 146).
+      # Kept here: which benchmark's tasks and base config the trial runs, and the trial's time
+      # limit, Harbor job fields rather than agent behaviour.
       # A query run on the task's Postgres through the read-only role (evals.harbor_agent).
       benchmark: livesqlbench
       # The tasks' agent limit (upstream adapter.py: 1800 s); the agent stops itself before it.

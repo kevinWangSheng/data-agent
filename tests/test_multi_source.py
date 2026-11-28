@@ -16,6 +16,7 @@ from fake_model import FakeModel
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 from mcp.types import CallToolResult, TextContent
+from run_configs import layer_path, load_config
 
 # The classify_text tests' fake model and fixtures (`fake`, `articles_db`, `workspace`).
 from test_classify import articles_db, call_tool, classify_args, fake, workspace
@@ -23,7 +24,6 @@ from test_classify import articles_db, call_tool, classify_args, fake, workspace
 from data_agent.gateway import DuckDBGateway
 from data_agent.label_tables import LABELS_DIR
 from data_agent.mcp_server import build_multi_server
-from data_agent.run_config import load_config
 
 __all__ = ["articles_db", "fake", "workspace"]
 
@@ -100,7 +100,9 @@ async def call(session: ClientSession, tool: str, arguments: dict[str, Any]) -> 
 async def test_each_query_and_context_tool_takes_a_required_database(
     two_sources: list[str], tmp_path: Path
 ) -> None:
-    async with server("--config", "full", "--workspace", str(tmp_path), *two_sources) as session:
+    async with server(
+        "--config", layer_path("full"), "--workspace", str(tmp_path), *two_sources
+    ) as session:
         tools = {tool.name: tool.input_schema for tool in (await session.list_tools()).tools}
     assert set(tools) == DATABASE_TOOLS
     for name, schema in tools.items():
@@ -109,7 +111,7 @@ async def test_each_query_and_context_tool_takes_a_required_database(
 
 
 async def test_each_tool_reaches_the_database_it_names(two_sources: list[str]) -> None:
-    async with server("--config", "full", *two_sources) as session:
+    async with server("--config", layer_path("full"), *two_sources) as session:
         orders = await call(
             session,
             "query_database",
@@ -145,7 +147,7 @@ async def test_each_tool_reaches_the_database_it_names(two_sources: list[str]) -
 
 async def test_a_table_of_one_database_is_not_found_in_the_other(two_sources: list[str]) -> None:
     """The catalog and the dictionary are each database's own."""
-    async with server("--config", "full", *two_sources) as session:
+    async with server("--config", layer_path("full"), *two_sources) as session:
         described = await call(
             session, "describe_table", {"database": "customers", "table": "sales.orders"}
         )
@@ -175,7 +177,7 @@ async def test_a_table_of_one_database_is_not_found_in_the_other(two_sources: li
 async def test_an_unknown_database_is_an_error_naming_the_databases(
     two_sources: list[str], tool: str, arguments: dict[str, Any]
 ) -> None:
-    async with server("--config", "full", *two_sources) as session:
+    async with server("--config", layer_path("full"), *two_sources) as session:
         result = await call(session, tool, {"database": "warehouse", **arguments})
     assert result.is_error
     assert "warehouse" in text_of(result)
@@ -183,7 +185,7 @@ async def test_an_unknown_database_is_an_error_naming_the_databases(
 
 
 async def test_every_database_keeps_the_gateways_read_only_rules(two_sources: list[str]) -> None:
-    async with server("--config", "baseline", *two_sources) as session:
+    async with server("--config", layer_path("baseline"), *two_sources) as session:
         for database in ("orders", "customers"):
             result = await call(
                 session, "query_database", {"database": database, "sql": "DROP SCHEMA sales"}

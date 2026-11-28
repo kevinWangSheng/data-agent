@@ -13,10 +13,10 @@ import duckdb
 import pytest
 from claude_agent_sdk import ClaudeAgentOptions, CLIConnectionError
 from claude_agent_sdk._internal.transport.subprocess_cli import SubprocessCLITransport
+from run_configs import CONFIG_NAMES, layer_path, load_config
 
 from data_agent import agent, cli
 from data_agent.agent import Task
-from data_agent.run_config import CONFIG_NAMES, load_config
 from data_agent.web.conversations import Conversations
 from data_agent.web.launcher import Launcher
 from data_agent.web.runs import RunsDir
@@ -105,7 +105,7 @@ def test_the_cli_switch_reaches_the_sessions_tools(
     argv = [
         "run",
         *("--type", "query", "--workspace", str(workspace), "--duckdb", str(db)),
-        *("--config", "no-context", "--events-dir", str(tmp_path / "events")),
+        *("--config", layer_path("no-context"), "--events-dir", str(tmp_path / "events")),
         *("--task", "How many tables are there?", *flags),
     ]
     with pytest.raises(SystemExit):

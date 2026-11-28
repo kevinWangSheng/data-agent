@@ -11,11 +11,11 @@ import pytest
 from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import CallToolResult, TextContent
+from run_configs import load_config
 
 from data_agent.db_facts import CatalogCache
 from data_agent.gateway import MAX_ROWS, DuckDBGateway, QueryResult
 from data_agent.mcp_server import build_server
-from data_agent.run_config import load_config
 
 SHOP_SQL = Path(__file__).resolve().parent / "fixtures" / "shop.sql"
 # The one line that only the catalog read has: list_tables and describe_table's column read join

@@ -22,10 +22,11 @@ from claude_agent_sdk import (
     TextBlock,
     ToolUseBlock,
 )
+from run_configs import load_config
 
 from data_agent import agent
 from data_agent.agent import ModelSettings, Task, TurnBudget
-from data_agent.run_config import RunConfig, load_config
+from data_agent.run_config import RunConfig
 
 BASE = {"session_id": "s", "transcript_path": "/t/session.jsonl", "cwd": "/w"}
 

@@ -8,8 +8,8 @@ from typing import Any
 import pytest
 from claude_agent_sdk import HookMatcher
 from claude_agent_sdk.types import HookEvent
+from run_configs import load_config
 
-from data_agent.run_config import load_config
 from data_agent.verifier_v2 import run_hooks
 from data_agent.verifier_v2.dispatch import AGAIN_MODELS_LABEL, FIRST_MODELS_LABEL
 from data_agent.verifier_v2.project import referenced_models

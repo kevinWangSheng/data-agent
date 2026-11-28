@@ -9,6 +9,7 @@ the `ANTHROPIC_*` variables it reads, so the user's own Claude Code setup is unt
 
 import asyncio
 import dataclasses
+import fnmatch
 import hashlib
 import json
 import os
@@ -54,6 +55,7 @@ from claude_agent_sdk.types import HookEvent, McpStdioServerConfig
 
 from data_agent import sandbox as sandboxes
 from data_agent import tracing, verifier_v2
+from data_agent.config import EffectiveConfig, default_config
 from data_agent.context_tools import (
     Dictionary,
     DictionaryBuild,
@@ -1448,6 +1450,62 @@ def skill_version(skills_dir: Path) -> str:
     return digest.hexdigest()[:12]
 
 
+# What the `config` event's file hashes leave out (Harbor's `Packager.DEFAULT_IGNORES` and the
+# caches a Skill directory can hold), each matched against every part of a file's path.
+HASH_IGNORES = (
+    "__pycache__",
+    ".ruff_cache",
+    ".pytest_cache",
+    "*.py[cod]",
+    ".DS_Store",
+    "*.swp",
+    "*.swo",
+    "*~",
+)
+
+
+def content_hashes(path: Path) -> dict[str, str]:
+    """`{file: sha256 hex}` for `path` (a file) or every file under it (a directory) but those
+    `HASH_IGNORES` leaves out, as harbor's `lock.json` records them; nothing for a missing path."""
+    if path.is_file():
+        files = [path]
+    elif path.is_dir():
+        files = sorted(
+            file
+            for file in path.rglob("*")
+            if file.is_file()
+            and not any(
+                fnmatch.fnmatch(part, pattern)
+                for part in file.relative_to(path).parts
+                for pattern in HASH_IGNORES
+            )
+        )
+    else:
+        files = []
+    return {str(file): hashlib.sha256(file.read_bytes()).hexdigest() for file in files}
+
+
+def config_event(config: RunConfig) -> dict[str, Any]:
+    """The `config` event (spec "生效配置的记录", decisions.md Q6): the effective config's text
+    (`${VAR}` references as written, never their values), its sha256, the files merged in merge
+    order, and the hash of every file under the run's Skill directories (the one it loads, and
+    `[skills].dirs`), its `[instructions].files` and its `[plugins].dirs`. Not where each key
+    came from (`config show` says that). A run config built in code records the code defaults."""
+    effective: EffectiveConfig = config.effective or default_config()
+    paths: list[Path] = [config.skills_dir]
+    for key in ("skills.dirs", "instructions.files", "plugins.dirs"):
+        paths += [Path(item) for item in effective.value(key) or ()]
+    hashes: dict[str, str] = {}
+    for path in dict.fromkeys(path.resolve() for path in paths):
+        hashes.update(content_hashes(path))
+    return {
+        "config": effective.text,
+        "sha256": effective.sha256,
+        "files": [str(path) for path in effective.files],
+        "file_hashes": hashes,
+    }
+
+
 def git_commit() -> str:
     """The agent's own commit, with `-dirty` when the checkout had uncommitted changes. A wheel
     carries the commit it was built from; a source checkout asks git."""
@@ -1489,8 +1547,34 @@ def skill_names(task_type: str, dialects: Sequence[str]) -> tuple[str, ...]:
 
 
 def injected_skills(task_type: str, config: RunConfig, dialects: Sequence[str]) -> tuple[str, ...]:
-    """The Skills the main agent's system prompt holds, in order; none when the layer is off."""
-    return skill_names(task_type, dialects) if config.skill else ()
+    """The Skills the main agent's system prompt holds, in order; none when the layer is off.
+    `[skills].preload` names them when set (an evaluation's config), its dialect Skill swapped for
+    those of `dialects`; unset, the task type's (`skill_names`)."""
+    if not config.skill:
+        return ()
+    if config.preload is None:
+        return skill_names(task_type, dialects)
+    return with_dialects(config.preload, [DIALECT_SKILLS[d] for d in dialects])
+
+
+def with_dialects(names: Sequence[str], dialect_skills: Sequence[str]) -> tuple[str, ...]:
+    """`names` with its dialect Skills (`*-sql` but `sql-workflow`) swapped for `dialect_skills`,
+    in place of the first of them: a preload list says where the run's dialect Skills go, not
+    which database the run is on."""
+    out: list[str] = []
+    swapped = False
+    for name in names:
+        if is_dialect_skill(name):
+            if not swapped:
+                out += [skill for skill in dialect_skills if skill not in out]
+                swapped = True
+        elif name not in out:
+            out.append(name)
+    return tuple(out)
+
+
+def is_dialect_skill(name: str) -> bool:
+    return name.endswith("-sql") and name != "sql-workflow"
 
 
 def database_list(task: Task) -> str:
@@ -1770,7 +1854,8 @@ def build_options(
         "command": sys.executable,
         "args": [
             *("-m", "data_agent", "mcp-server"),
-            *("--config", config.server_arg(), *task.database_args()),
+            *config.server_args(),
+            *task.database_args(),
             # A run without the verifier subagents gets no verifier tools either (the ablation).
             *(() if uses_verifiers(task.type, config) else ("--no-verifier-tools",)),
             *("--workspace", str(task.workspace.resolve())),
@@ -2418,6 +2503,8 @@ async def run(
             # Likewise only with --mcp-servers (ticket 116): names and allow lists, no values.
             **({} if external_mcp is None else {"external_mcp_servers": external_mcp.summary()}),
         )
+        # Second, after `version` (decisions.md Q8).
+        log.emit("config", **config_event(config))
         conversation = (
             {} if turn is None else {"conversation": turn.conversation, "turn": turn.number}
         )
