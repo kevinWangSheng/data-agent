@@ -143,3 +143,4 @@ Branch: worktree-148-prompts-and-context
 - **并行工单**
   - 写完时 main 上只多了一个工单状态提交（`3d65364`），没有代码冲突。145、147 后合入的一方要 rebase：`system_prompt`、`build_options`、`run` 都改了。
 - 2026-11-28（主会话）：交回的"待人定"由主会话定（`decisions.md`"主会话定"第 6 条）：docs 和工作区互相包含时照旧拒绝（"调研后定"第 3 条：docs 留在工作区外、只读；Docker 工作区挂载可写，包在里面就做不到只读）；报错要写明"把 docs 移到工作区外"，合并前核对报错文字。
+- 2026-11-28（主会话）：合并前真实运行（服务器 `02fb00d`，约 $0.028）：查数运行系统提示词有 `## Data sources`（描述、docs 路径和沙箱里的 `/docs/shop`）和 `## Instructions`（业务口径：只算 completed 订单），答案 1459.75 照口径算（全部订单 2139.25）；agent 在沙箱 `ls -R /docs/shop` 可读，Read/Glob(path=…) 可读 docs；另起 `DockerSandbox` 直接查：`touch /docs/shop/x`、追加写都报 Read-only file system，`/workspace` 可写。`--workspace` 包住 docs 时退出 2、不起会话，报错"…contain one another; the docs stay read-only only outside the workspace, so move them out of it"。dbt 运行提示词里 `DB_TYPE` 0 次，有"The task above is also saved, read-only, at …"，验证器 PASS，`customer_ltv` 12 行、合计与夹具一致。
