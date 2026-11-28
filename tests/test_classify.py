@@ -2,6 +2,7 @@
 product server's tool and its label tables, the DAB server's tool, and how its model calls count
 toward the run's spend. The model is `fake_model`'s local stand-in."""
 
+import contextlib
 import csv
 import dataclasses
 import itertools
@@ -11,6 +12,7 @@ import re
 import shutil
 import sqlite3
 import sys
+import threading
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -29,7 +31,7 @@ from test_dab import call_local, dab_server, local_dab, logged_calls, make_dab
 
 from data_agent import agent, classify
 from data_agent.config import load_effective_config
-from data_agent.gateway import DuckDBGateway
+from data_agent.gateway import DuckDBGateway, QueryResult
 from data_agent.mcp_server import build_server
 from data_agent.run_config import load_config
 from data_agent.tool_spend import LEDGER_ENV, Ledger, RunState, ToolTokens
@@ -471,6 +473,37 @@ async def test_without_a_ledger_the_tool_classifies_and_its_cost_is_unknown(
     assert f"{len(fixture_rows())} labeled with a category" in text
     assert "the cost is unknown: the model has no price" in text
     assert "Run spend so far" not in text
+
+
+def test_without_a_ledger_batches_run_concurrently() -> None:
+    """With no ledger there is no budget to reserve a call's cost against, so the first batch does
+    not run alone to learn it: batches start up to MAX_CONCURRENT_BATCHES at once."""
+    lock = threading.Lock()
+    active = 0
+    peak = 0
+    met = threading.Barrier(2, timeout=2)
+
+    def model(system: str, user: str) -> classify.Reply:
+        nonlocal active, peak
+        with lock:
+            active += 1
+            peak = max(peak, active)
+        # Two batches in flight at once, or a timeout when they run one by one.
+        with contextlib.suppress(threading.BrokenBarrierError):
+            met.wait()
+        with lock:
+            active -= 1
+        count = user.count("<text id=")
+        labels = {str(n): "weather" for n in range(1, count + 1)}
+        return classify.Reply(json.dumps(labels), ToolTokens(10, 0, 5), "end_turn")
+
+    rows = [(i, f"text {i}") for i in range(classify.BATCH_ROWS * 4)]
+    result = QueryResult(["id", "body"], rows)
+    setup = classify.Setup(model, None, [])
+    outcome = classify.classify(result, "id", "body", CATEGORIES, "", setup)
+    assert outcome.calls == 4
+    assert outcome.not_run == 0
+    assert peak > 1
 
 
 async def test_a_ledger_without_the_runs_state_calls_no_model(

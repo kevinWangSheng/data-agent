@@ -489,7 +489,8 @@ def classify(
     """Label every row of `result`; rows checked by `check_rows`. Up to MAX_CONCURRENT_BATCHES
     batches run at once. A batch starts only while the run's spend (its own and every tool
     call's), with the costliest call so far reserved for each batch still running, is under the
-    budget; until one call's cost is known, one batch runs at a time. Once the budget is reached
+    budget; until one call's cost is known, one batch runs at a time (without a ledger there is
+    no budget, and batches start up to MAX_CONCURRENT_BATCHES at once). Once the budget is reached
     with nothing running, no more start. So a classification passes the budget by the calls in
     flight when it is reached: one call when every batch costs about the same, more when a batch
     costs more than every one before it (a run passes it the same way by its last main call,
@@ -543,13 +544,15 @@ def classify(
     stopped = False
     state = None if setup.ledger is None else setup.ledger.run_state()
     per_call: float | None = None  # the costliest call so far
+    # Without a ledger there is no budget to reserve a call's cost against: no first call alone.
+    gated = setup.ledger is not None
     with ThreadPoolExecutor(MAX_CONCURRENT_BATCHES) as pool:
         running: set[Future[BatchResult]] = set()
         while True:
             while (
                 todo
                 and len(running) < MAX_CONCURRENT_BATCHES
-                and (per_call is not None or not running)
+                and (not gated or per_call is not None or not running)
             ):
                 in_flight = sum(not future.done() for future in running)
                 over, budget = over_budget(setup.ledger, in_flight * (per_call or 0.0))
