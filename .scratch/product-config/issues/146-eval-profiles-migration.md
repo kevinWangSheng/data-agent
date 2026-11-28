@@ -1,6 +1,6 @@
 # 146 — 评测配置文件与迁移第一步：`evals/profiles/`、所有评测入口改读配置文件、快照逐项相同、`config` 事件与哈希、`check_request`
 
-Status: in-review
+Status: done
 Blocked by: 143、144
 Spec: ../spec.md（"评测配置文件（Q4）""生效配置的记录（Q6）""迁移（Q5）"第一步）
 Claimed by: claude (implement agent, 2026-11-28)
@@ -172,3 +172,4 @@ Branch: worktree-146-eval-profiles-migration
     - the second event is `config`;
     - `version`'s `config`, `skill_version` and `skills` match the same task from before the migration;
     - the Harbor trial's `install.log` has an `ln` step, and `/installed-agent/profiles` resolves.
+- 2026-11-28（主会话）：合并前核查：CI 绿、Codex 无意见（`85840c2`）。服务器冒烟（基线 `4ea067f` 对 `85840c2`，各一题）：data-eng-bench `dbt-fix-division-by-zero` full、LiveSQLBench `lsb-cybermarket_3` full、DAB stockindex q1 no-context；146 上第二个事件都是 `config`（基线没有）；`version.config`、`skill_version`（`efa3078a23e4`）、`skills` 与基线逐项相同；Harbor 试验 `install.log` 有 `ln -sfn …/data_agent/evals/profiles /installed-agent/profiles`，`config.files` 指向 `/installed-agent/profiles/…`；六次都退出 0（单次奖励仅作检查：deb 1.0/1.0，lsb 0.0/1.0）。花费约 $0.25。PR #155 squash 合并（`0c3e33634b0eecec6b4f143bb707c74c09a25bef`）。Status done。快照守门（迁移第一步）就此完成任务，之后重录归主会话；改 `skills/` 的提交从现在起可以合入。
