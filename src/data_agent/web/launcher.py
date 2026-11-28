@@ -194,7 +194,7 @@ class Launcher:
         self,
         run_dir: Path,
         network: bool,
-        where: Where | None = None,
+        settings: EffectiveConfig | None = None,
         source: str | None = None,
     ) -> list[str]:
         """`--config <file>`: the server's config written into the run's directory (ticket 141
@@ -209,11 +209,12 @@ class Launcher:
         is written as the file has it: the run inherits the server's environment, so it applies
         the override again and warns of it (ticket 145).
 
-        The config is the run's settings at `where` (`settings`, ticket 158), resolved now, so a
-        change to the store reaches the next run. Only the sources and MCP servers they open are
-        in it; a run of the data source `source` that they close is refused (400). It has no
+        The config is the run's `settings` (`Launcher.settings`, ticket 158; None: the
+        organisation's, resolved now), resolved once when the run starts, so a change to the
+        store reaches the next run. Only the sources and MCP servers they open are in it; a run
+        of the data source `source` that they close is refused (400). It has no
         `[server].db_path`: the run reads no store over what was resolved here."""
-        config = self.settings(where)
+        config = self.settings() if settings is None else settings
         # The server's sources (`create_app`'s, which may be given without a config) that
         # `chat.sources` opens; unset, all.
         chosen = config.value("chat.sources")
@@ -240,26 +241,20 @@ class Launcher:
         leaves[Key(("sandbox", "network"))] = network
         return config_file(run_dir / CONFIG_DIR / f"{self.config.name()}.toml", leaves)
 
-    def network_for(self, asked: bool | None, where: Where | None = None) -> bool:
+    def network_for(self, asked: bool | None, settings: EffectiveConfig | None = None) -> bool:
         """Whether a run gets the network: as the request asks, else as the server's switch is.
         Refused (409) when the request asks for it and the switch is off: never turned off
-        quietly. A `sandbox.network` the store sets for `where` (ticket 158) takes the place of
-        the config file's: the store holds no value against the command line's `--no-network`
-        or a `[policy]` (`resolve` keeps those), so a stored value is only ever over a file's."""
-        stored = self.stored_network(where)
+        quietly. A `sandbox.network` a store layer gives the run's `settings` (ticket 158) takes
+        the place of the config file's: the store holds no value against the command line's
+        `--no-network` or a `[policy]` (`resolve` keeps those), so a stored value is only ever
+        over a file's."""
+        stored = None
+        if settings is not None and settings.source("sandbox.network") in STORE_SOURCES:
+            stored = bool(settings.value("sandbox.network"))
         switch = self.network if stored is None else stored
         if asked and not switch:
             raise Refused(409, NETWORK_OFF if stored is None else STORED_NETWORK_OFF)
         return switch if asked is None else asked
-
-    def stored_network(self, where: Where | None) -> bool | None:
-        """The `sandbox.network` a store layer gives a run at `where`; None when none does."""
-        if self.store is None:
-            return None
-        config = self.settings(where)
-        if config.source("sandbox.network") not in STORE_SOURCES:
-            return None
-        return bool(config.value("sandbox.network"))
 
     def submit(
         self,
@@ -281,7 +276,9 @@ class Launcher:
                 f"config {config!r}: a web run gets the server's config; only evaluations "
                 "run an ablation",
             )
-        network = self.network_for(network, where)
+        # Resolved once for the run: its network and its config file agree (ticket 158).
+        settings = self.settings(where)
+        network = self.network_for(network, settings)
         source = self.check(task, task_type, source_name)
 
         def prepare(run_dir: Path) -> tuple[list[str], Path]:
@@ -291,7 +288,7 @@ class Launcher:
                 f"--task={task}",
                 "--type",
                 task_type,
-                *self.config_args(run_dir, network, where, source.name),
+                *self.config_args(run_dir, network, settings, source.name),
                 "--events-dir",
                 str(run_dir),
                 "--workspace",

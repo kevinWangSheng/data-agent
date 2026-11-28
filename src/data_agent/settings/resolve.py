@@ -37,6 +37,7 @@ from data_agent.config import (
     Key,
     expand,
     file_of,
+    file_value,
     is_behaviour_key,
     is_settings_key,
     parts_of,
@@ -49,7 +50,6 @@ from data_agent.settings.store import (
     Store,
     checked_value,
     dotted,
-    file_value,
     parse_scope,
 )
 
@@ -247,8 +247,17 @@ def check_policy(
     """`[policy]` over the store's and the overrides' values (the locked keys are `take`'s): no
     disabled model, no budget over the policy's, no source or server the deployment lacks."""
     disabled = config.value("policy.disabled_models") or []
+    registered = names(raw, ("models",))
     for key in changed:
-        if parts_of(key)[0] == "roles" and expand(key, raw[key], environ) in disabled:
+        if parts_of(key)[0] != "roles":
+            continue
+        model = expand(key, raw[key], environ)
+        if model not in registered:
+            # A setting picks among the models the deployment registers (S7).
+            raise SettingsError(
+                f"{key}: no model {model!r}; the deployment has {', '.join(registered)}", key
+            )
+        if model in disabled:
             raise SettingsError(
                 f"{key}: the model {raw[key]} is disabled by policy.disabled_models "
                 f"({config.source('policy.disabled_models')})",

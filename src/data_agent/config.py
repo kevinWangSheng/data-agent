@@ -878,6 +878,17 @@ def file_of(source: str | None) -> Path | None:
     return Path(source)
 
 
+def file_value(config: EffectiveConfig, key: str) -> Any:
+    """The value the config's files give `key`, as written, even where the environment
+    overrides it (`roles.main` under `DATA_AGENT_MODEL`); None when no file sets it. What the
+    settings store seeds from and takes back (ticket 158)."""
+    if key in config.overridden:
+        return config.overridden[key][0]
+    if file_of(config.source(key)) is not None:
+        return config.raw_value(key)
+    return None
+
+
 # --- TOML ---------------------------------------------------------------------------------
 
 

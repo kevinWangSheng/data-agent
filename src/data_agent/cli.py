@@ -502,12 +502,12 @@ def run_config(
     given: Sequence[str],
     workspace: Path | None,
     overrides: Mapping[str, Any] | None = None,
-    settings: Callable[[EffectiveConfig], EffectiveConfig] | None = None,
+    apply_store: Callable[[EffectiveConfig], EffectiveConfig] | None = None,
 ) -> tuple[RunConfig, EffectiveConfig]:
     """The run config of the `--config` files and the effective config, whose `[layers]`,
     `[limits]` and `[skills]` give the run config (`run_config.from_effective`) and whose other
     keys the run's options (`run_settings`). An ablation's name is no file (ticket 146): the
-    evaluation entries pass its files. `settings`: what the store makes of the files' config
+    evaluation entries pass its files. `apply_store`: what the store makes of the files' config
     (`run_settings_of`, ticket 158), applied before the policy and the run config are
     checked."""
     for value in given:
@@ -518,8 +518,8 @@ def run_config(
                 f"evals/profiles/layers/{value}.toml)"
             )
     effective = effective_config(parser, given, workspace, overrides)
-    if settings is not None:
-        effective = settings(effective)
+    if apply_store is not None:
+        effective = apply_store(effective)
     check_policy(parser, effective)
     return loaded(parser, effective), effective
 
@@ -657,14 +657,20 @@ def stored_settings(
         parser.error(f"settings: {exc}")
 
 
-def shown_store(config: EffectiveConfig) -> Path | None:
-    """The store `config show` reads: `[server].db_path`, else the one `data-agent web` makes
-    under `[server].runs_dir`; None without either."""
+def store_path(config: EffectiveConfig, runs_dir: Path | None) -> Path | None:
+    """The store `data-agent web` opens: `[server].db_path`, else `<runs_dir>/settings.sqlite`
+    (contract 2 of ticket 157); None without either."""
     db = config.value("server.db_path")
     if db is not None:
         return Path(db)
+    return None if runs_dir is None else runs_dir / STORE_FILE
+
+
+def shown_store(config: EffectiveConfig) -> Path | None:
+    """The store `config show` reads: the one `data-agent web` opens with the config's own
+    `[server].runs_dir`."""
     runs_dir = config.value("server.runs_dir")
-    return None if runs_dir is None else Path(runs_dir) / STORE_FILE
+    return store_path(config, None if runs_dir is None else Path(runs_dir))
 
 
 def show_settings(
@@ -1286,17 +1292,24 @@ def serve_web(
 def web_store(parser: argparse.ArgumentParser, config: EffectiveConfig, runs_dir: Path) -> Store:
     """The settings store `data-agent web` serves (ticket 158), opened before it serves:
     `[server].db_path`, else `<runs_dir>/settings.sqlite`; made and seeded from the config's files
-    on the first start, upgraded on a later one. Its org layer is resolved once here, so a stored
-    value the policy refuses stops the server from starting, naming the key."""
-    db = config.value("server.db_path")
-    path = runs_dir / STORE_FILE if db is None else Path(db)
+    on the first start, upgraded on a later one. A stored org value the policy refuses is warned
+    of here and refuses each run (`Launcher.settings`), but does not stop the server: the
+    settings page (ticket 160) is where it is fixed."""
+    path = store_path(config, runs_dir)
+    assert path is not None
     if not path.parent.is_dir():
         parser.error(f"[server].db_path {path}: directory not found")
     try:
         store = open_store(path, config)
-        resolve(config, store)
     except (StoreError, SettingsError) as exc:
         parser.error(f"settings store: {exc}")
+    try:
+        resolve(config, store)
+    except SettingsError as exc:
+        print(
+            f"warning: settings store {path}: {exc}; runs are refused until it is changed",
+            file=sys.stderr,
+        )
     return store
 
 

@@ -302,11 +302,11 @@ def test_a_web_run_is_given_only_the_open_sources_and_refuses_a_closed_one(
 def test_a_stored_network_switch_reaches_web_runs(tmp_path: Path, started: Started) -> None:
     runs, config, store = served_store(tmp_path)
     launcher = Launcher(RunsDir(runs), config_sources(config), started, config, store=store)
-    assert launcher.network_for(None) is True
+    assert launcher.network_for(None, launcher.settings()) is True
     store.set(ORG, "sandbox.network", False, by=BY)
-    assert launcher.network_for(None) is False
+    assert launcher.network_for(None, launcher.settings()) is False
     with pytest.raises(Refused) as refused:
-        launcher.network_for(True)
+        launcher.network_for(True, launcher.settings())
     assert refused.value.status == 409
     launcher.submit("Count", "query", "shop")
     [args] = started.args
@@ -316,18 +316,22 @@ def test_a_stored_network_switch_reaches_web_runs(tmp_path: Path, started: Start
     file_off = config_of(write_config(tmp_path, "[sandbox]\nnetwork = false\n"))
     store.set(ORG, "sandbox.network", True, by=BY)
     on = Launcher(RunsDir(runs), config_sources(file_off), started, file_off, False, store)
-    assert on.network_for(None) is True and on.network_for(True) is True
+    assert (
+        on.network_for(None, on.settings()) is True and on.network_for(True, on.settings()) is True
+    )
     # Never over `web --no-network` (the command line's) or a policy.
-    for cli_or_policy in (
-        load_effective_config([write_config(tmp_path)], {}, {"sandbox.network": False}),
-        config_of(write_config(tmp_path, "[policy]\nnetwork = false\n")),
-    ):
-        store.unset(ORG, "sandbox.network", by=BY)
-        off = Launcher(RunsDir(runs), config_sources(cli_or_policy), started, cli_or_policy, False)
-        off.store = store
-        assert off.network_for(None) is False
-        with pytest.raises(Refused):
-            off.network_for(True)
+    cli_off = load_effective_config([write_config(tmp_path)], {}, {"sandbox.network": False})
+    off = Launcher(RunsDir(runs), config_sources(cli_off), started, cli_off, False, store)
+    assert off.settings().source("sandbox.network") == "cli"
+    assert off.network_for(None, off.settings()) is False
+    with pytest.raises(Refused) as refused:
+        off.network_for(True, off.settings())
+    assert refused.value.status == 409
+    policy_off = config_of(write_config(tmp_path, "[policy]\nnetwork = false\n"))
+    locked = Launcher(RunsDir(runs), config_sources(policy_off), started, policy_off, False, store)
+    with pytest.raises(Refused) as refused:
+        locked.settings()
+    assert refused.value.status == 400 and "sandbox.network" in refused.value.detail
 
 
 def test_a_messages_selection_only_narrows_what_its_scope_opens(tmp_path: Path) -> None:
@@ -512,3 +516,41 @@ def test_config_show_of_a_scope_needs_a_store(
     assert "settings store" in capsys.readouterr().err
     with pytest.raises(SystemExit):
         cli.main(["config", "show", "--config", str(path), "--channel", "workspace:slack:T1"])
+
+
+def test_a_stored_model_must_be_one_the_deployment_registers(tmp_path: Path) -> None:
+    config = config_of(write_config(tmp_path))
+    store = open_store(tmp_path / "s.sqlite", config)
+    store.set(ORG, "roles.main", "model-nobody-registered", by=BY)
+    with pytest.raises(SettingsError) as refused:
+        resolve(config, store)
+    assert refused.value.key == "roles.main" and "no model" in str(refused.value)
+    registered = config_of(
+        write_config(
+            tmp_path, '[models.model-nobody-registered]\nbase_url = "https://models.example/v1"\n'
+        )
+    )
+    assert resolve(registered, store).value("roles.main") == "model-nobody-registered"
+
+
+def test_web_starts_with_a_stored_value_the_policy_refuses_and_warns(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import uvicorn
+
+    runs = tmp_path / "runs"
+    runs.mkdir()
+    config = write_config(tmp_path, "[policy]\nmax_budget_usd = 2.0\n")
+    open_store(runs / "settings.sqlite", config_of(config)).set(
+        ORG, "limits.max_budget_usd", 5.0, by=BY
+    )
+    served: list[Any] = []
+    monkeypatch.setattr(uvicorn, "run", lambda app, **_: served.append(app))
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    cli.main(["web", "--runs-dir", str(runs), "--config", str(config)])
+    assert len(served) == 1
+    err = capsys.readouterr().err
+    assert "warning: settings store" in err and "limits.max_budget_usd" in err
+    with TestClient(served[0]) as client:
+        response = client.post("/api/runs", json=FORM)
+    assert response.status_code == 400 and "limits.max_budget_usd" in response.text

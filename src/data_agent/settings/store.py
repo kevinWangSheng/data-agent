@@ -40,7 +40,7 @@ from data_agent.config import (
     Key,
     Origin,
     check_secret,
-    file_of,
+    file_value,
     is_secret_key,
     is_settings_key,
     key_name,
@@ -51,7 +51,6 @@ from data_agent.config import (
 
 SCHEMA_VERSION = 2
 ORG = "org"
-SCOPE_KINDS = ("org", "workspace", "channel", "user")
 # The writer of the org layer's seed: the config files, not a person.
 SEED_USER = "config:files"
 # How long a write waits for another's lock before it gives up (sqlite's busy timeout).
@@ -171,13 +170,13 @@ def is_secret(key: str) -> bool:
     return is_secret_key(key) or key_name(key) in CREDENTIAL_KEYS
 
 
-def checked_value(key: str, value: Any, environ: Mapping[str, str], where: str) -> Any:
+def checked_value(key: str, value: Any, environ: Mapping[str, str], label: str) -> Any:
     """`value` as the schema types `key` (a number as a float, paths absolute); SettingsError
     naming the key when it is no settings key or the value does not fit."""
     check_settings_key(key)
     leaf = node_at(key)
     assert leaf is not None
-    origin = Origin(where)
+    origin = Origin(label)
     try:
         check_secret(key, value, origin)
         return leaf_value(leaf, key, value, origin, environ)
@@ -328,12 +327,6 @@ class Store:
                 "SELECT parts, value FROM overrides WHERE scope = ? ORDER BY rowid", (scope,)
             ).fetchall()
         return {Key(json.loads(parts)): json.loads(value) for parts, value in rows}
-
-    def scopes(self) -> list[str]:
-        """Every scope that sets something."""
-        with self.reading() as con:
-            rows = con.execute("SELECT DISTINCT scope FROM overrides ORDER BY scope").fetchall()
-        return [row[0] for row in rows]
 
     def history(self, scope: str) -> list[Change]:
         """`scope`'s changes, oldest first."""
@@ -501,16 +494,6 @@ def seed(store: Store, con: sqlite3.Connection, config: EffectiveConfig) -> None
             continue
         value = checked_value(dotted(key), raw, store.environ, "the config files")
         store.write(con, where, ORG, dotted(key), value, SEED_USER)
-
-
-def file_value(config: EffectiveConfig, key: str) -> Any:
-    """The value the config's files give `key`, as written, even where the environment
-    overrides it (`roles.main` under `DATA_AGENT_MODEL`); None when no file sets it."""
-    if key in config.overridden:
-        return config.overridden[key][0]
-    if file_of(config.source(key)) is not None:
-        return config.raw_value(key)
-    return None
 
 
 def read_store(path: Path, environ: Mapping[str, str] | None = None) -> Store:
