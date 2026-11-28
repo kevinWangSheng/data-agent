@@ -16,6 +16,11 @@ and `[policy]` over all of them: the first file that sets a policy key holds it,
 `policy.network = false` locks `sandbox.network` to false. A command-line value against a policy
 is refused, a later file's is not taken.
 
+The deployment mode is `[server].mode`, or `DATA_AGENT_MODE` when no file sets it (cloud-deploy
+spec Q7, decisions.md Q8). In `cloud` two more keys are held as a policy holds them, unless a
+file says otherwise: `policy.dbt_target` at `scratch`, and `sandbox.network` at false unless a
+file sets it true, so a single run never goes past the config (`cloud_locks`).
+
 Every file is checked on its own against `SCHEMA` before it is merged, so an error names the file
 and the dotted key (`ConfigFileError`): an unknown section or key, a value of the wrong type, a
 plaintext secret, or a `${VAR}` reference to an unset variable. No message holds a value.
@@ -55,6 +60,12 @@ CONFIG_FILE = "config.toml"
 CONFIG_ENV = "DATA_AGENT_CONFIG"
 MODEL_ENV = "DATA_AGENT_MODEL"
 BASE_URL_ENV = "DATA_AGENT_BASE_URL"
+# The deployment mode when no file sets `[server].mode` (cloud-deploy ticket 153).
+MODE_ENV = "DATA_AGENT_MODE"
+MODES = ("local", "cloud")
+CLOUD = "cloud"
+# What cloud mode holds, as a policy holds a key (`cloud_locks`): the "policy key" of its locks.
+MODE_KEY = "server.mode"
 # The `version` event's `config` when no file is read (decisions.md Q8).
 DEFAULT_NAME = "default"
 DEFAULT_SOURCE = "default"
@@ -313,7 +324,7 @@ SCHEMA = Table(
                 "host": Leaf("str", "127.0.0.1"),
                 "port": Leaf("int", 8765, minimum=1, maximum=65535),
                 "runs_dir": Leaf("path"),
-                "mode": Leaf("enum", "local", choices=("local", "cloud")),
+                "mode": Leaf("enum", "local", choices=MODES),
             }
         ),
         "policy": Table(
@@ -736,6 +747,12 @@ def load_effective_config(
                 policy[key] = (value, path)
             raw[key], sources[key] = value, str(path)
     env_origin = Origin("environment")
+    if environ.get(MODE_ENV) and sources[MODE_KEY] == DEFAULT_SOURCE:
+        # Under the files, unlike the other variables: a file's `[server].mode` wins.
+        raw[MODE_KEY] = leaf_value(
+            Leaf("enum", choices=MODES), MODE_ENV, environ[MODE_ENV], env_origin, {}
+        )
+        sources[MODE_KEY] = f"env:{MODE_ENV}"
     overridden: dict[str, tuple[Any, str]] = {}
     if environ.get(MODEL_ENV):
         if sources["roles.main"] != DEFAULT_SOURCE and raw["roles.main"] != environ[MODEL_ENV]:
@@ -751,6 +768,8 @@ def load_effective_config(
         key = Key(("models", main, "base_url"))
         raw[key], sources[key] = f"${{{BASE_URL_ENV}}}", f"env:{BASE_URL_ENV}"
     locked = locks(policy)
+    if raw[MODE_KEY] == CLOUD:
+        locked = cloud_locks(raw, sources[MODE_KEY]) | locked
     cli_origin = Origin("command line")
     for key, value in cli_overrides.items():
         key = Key(key.split("."))
@@ -760,13 +779,7 @@ def load_effective_config(
         check_secret(key, value, cli_origin)
         value = leaf_value(leaf, key, value, cli_origin, environ)
         if key in locked and value != locked[key][0]:
-            policy_key, path = locked[key][1], locked[key][2]
-            raise ConfigFileError(
-                f"{path}: {policy_key}: the policy does not allow {key} to be changed on the "
-                "command line",
-                path,
-                policy_key,
-            )
+            raise lock_error(key, *locked[key])
         raw[key], sources[key] = value, CLI
     for key, (value, _, _) in locked.items():
         raw[key], sources[key] = value, POLICY
@@ -785,13 +798,54 @@ def load_effective_config(
     )
 
 
-def locks(policy: Mapping[str, tuple[Any, Path]]) -> dict[str, tuple[Any, str, Path]]:
+def is_cloud(config: EffectiveConfig) -> bool:
+    """Whether the config is cloud mode's: `[server].mode`, or `DATA_AGENT_MODE` (ticket 153)."""
+    return config.value(MODE_KEY) == CLOUD
+
+
+# A held key: (its value, the policy key that holds it, the file that sets that key; None when
+# the environment does: `DATA_AGENT_MODE`).
+Lock = tuple[Any, str, Path | None]
+
+
+def locks(policy: Mapping[str, tuple[Any, Path]]) -> dict[str, Lock]:
     """The keys the policy holds: key -> (value, the policy key, its file)."""
-    held = {key: (value, key, path) for key, (value, path) in policy.items()}
+    held: dict[str, Lock] = {key: (value, key, path) for key, (value, path) in policy.items()}
     network = policy.get("policy.network")
     if network is not None and network[0] is False:
         held["sandbox.network"] = (False, "policy.network", network[1])
     return held
+
+
+def cloud_locks(raw: Mapping[str, Any], mode_source: str) -> dict[str, Lock]:
+    """What cloud mode holds before the command line is merged (spec Q7): `policy.dbt_target`
+    at `scratch` unless a file sets it, and `sandbox.network` at false unless a file sets it
+    true. A file's `[policy]` lock wins over these (`load_effective_config`)."""
+    path = file_of(mode_source)
+    held: dict[str, Lock] = {}
+    if "policy.dbt_target" not in raw:
+        held["policy.dbt_target"] = ("scratch", MODE_KEY, path)
+    if raw.get("sandbox.network") is not True:
+        held["sandbox.network"] = (False, MODE_KEY, path)
+    return held
+
+
+def lock_error(key: str, value: Any, policy_key: str, path: Path | None) -> ConfigFileError:
+    """A command-line value against a held key. Names the key; the held value is a policy's,
+    never a secret."""
+    if policy_key == MODE_KEY:
+        where = path if path is not None else f"environment: {MODE_ENV}"
+        return ConfigFileError(
+            f'{where}: server.mode = "cloud" holds {key} at {toml_value(value)}: a single run '
+            "cannot change it on the command line; set it in a config file",
+            path,
+            key,
+        )
+    return ConfigFileError(
+        f"{path}: {policy_key}: the policy does not allow {key} to be changed on the command line",
+        path,
+        policy_key,
+    )
 
 
 def default_config() -> EffectiveConfig:

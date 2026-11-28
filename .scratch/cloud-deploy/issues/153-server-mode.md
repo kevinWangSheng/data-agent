@@ -1,10 +1,10 @@
 # 153 — `[server].mode`：令牌、监听地址、启动检查、联网、锁定、`/healthz`
 
-Status: ready-for-agent
+Status: done
 Blocked by: product-config 144, product-config 146, 151
 Spec: ../spec.md（Implementation Decisions（Q7））；决定：`.scratch/product-config/decisions.md` Q8；`docs/adr/0012-settings-ui-and-platform-identity.md`；`.scratch/product-config/decisions.md`"建 settings 工单时主会话定的细节"第 1 条
-Claimed by: —
-Branch: —
+Claimed by: claude (implement session, 2026-11-28)
+Branch: worktree-153-server-mode
 
 ## Goal
 
@@ -109,11 +109,10 @@ Branch: —
 
 ## Ledger
 
-- Attempts: 0
-- Review rounds: 0
-- Model spend: $0 (data-agent model calls only, read from run event files; Claude Code / Codex subscription usage is not recorded)
-- Outcome: — (accepted | returned)
-- Human review minutes: — (filled by the human at merge, optional)
+- Attempts: 1
+- Review rounds: 1
+- Model spend: $0
+- Outcome: —
 
 ## Comments
 
@@ -122,3 +121,104 @@ Branch: —
 - 2026-11-27（主会话）：按 ADR-0012 调整：按"建 settings 工单时主会话定的细节"第 1 条，bearer 令牌改用 `DATA_AGENT_ADMIN_TOKEN`（权限 = 组织管理员），不再有 `DATA_AGENT_WEB_TOKEN`；运行子进程的环境去掉 `DATA_AGENT_ADMIN_TOKEN`。Context 里过时的 Q7"不登录"和 Q8 人定第 3 条改指 ADR-0012。
 - 2026-11-28（主会话）：按 151 契约复核补：local 表单联网、401 时不起运行。
 - 2026-11-28（主会话）：按 157 合并前契约复核补（回环地址上的 cloud 不要求管理令牌）。
+- 2026-11-28（工单 agent，`/implement`）：
+
+  **改动**（分支 `worktree-153-server-mode`：`e47ba08`、`7c80b3c`、`1212b6e`、`f0226c6`）
+  - `config.py`：
+    - 文件都没设 `[server].mode` 时，用 `DATA_AGENT_MODE` 给出模式。这个值会写进生效配置的 text，所以运行和它的 MCP server 拿到的配置文件里也带着 cloud。
+    - cloud 下加两条锁，和 `[policy]` 的锁走同一套机制（`cloud_locks`）：
+      - `policy.dbt_target` 锁成 `scratch`，除非文件自己设了这个键。
+      - `sandbox.network` 锁成 false，除非文件设成 true。
+    - 文件里的 `[policy]` 锁优先于这两条 cloud 锁。
+  - `cli.py`：
+    - 任何模式下，监听非本机地址都要求设了 `DATA_AGENT_ADMIN_TOKEN`（只含空白也算没设）。
+    - cloud 下 `local` 沙箱后端被拒，`web`、`run`、`mcp-server --sandbox local` 都拒。
+    - 运行子进程总是带 `env=`，里面去掉了 `DATA_AGENT_ADMIN_TOKEN`；带 `--im` 时 IM 令牌照旧去掉。
+  - `web/app.py`：
+    - 鉴权只有一个函数 `authorized()`，用 `hmac.compare_digest` 比较；令牌为空时谁都进不来。settings 159 加 Cookie 在这里扩展。
+    - 用纯 ASGI 中间件 `RequireToken` 挡所有 `/api*` 请求：在路由、请求体和 id 被处理之前就返回 401。
+    - `GET /healthz` 注册在 `serve_ui` 之前。
+    - `create_app` 只在末尾加了一个带默认值的参数 `admin_token`。
+  - `web/launcher.py`：409 的 detail 改了措辞，cloud 下也说得对，仍包含 `--no-network`。
+  - IM 不用改：IM 回合本来就跟随服务器的联网开关。
+
+  **每条收紧的实际表现**（真实输出，供 155 写进 `docs/deploy.md`）
+  - 非本机地址、没设令牌，`data-agent web` 退出码 2：
+    `data-agent web: error: [server].host 0.0.0.0: listening on an address other than the loopback one (127.0.0.1, ::1, localhost) needs DATA_AGENT_ADMIN_TOKEN set; every /api request then carries it as a bearer token`
+  - cloud + `local` 后端：
+    `data-agent web: error: b.toml: sandbox.backend = "local" is refused in cloud mode (server.mode from b.toml): cloud runs the sandbox backend in docker only`
+  - 用 `DATA_AGENT_MODE=cloud` 再加 `run --sandbox local`：
+    `data-agent run: error: cli: sandbox.backend = "local" is refused in cloud mode (server.mode from env:DATA_AGENT_MODE): cloud runs the sandbox backend in docker only`
+  - cloud 下 `run --network`：
+    `data-agent run: error: c.toml: server.mode = "cloud" holds sandbox.network at false: a single run cannot change it on the command line; set it in a config file`
+  - cloud 下 `run --type dbt --dbt-target task`：
+    `data-agent run: error: c.toml: server.mode = "cloud" holds policy.dbt_target at "scratch": a single run cannot change it on the command line; set it in a config file`
+  - `DATA_AGENT_MODE` 取值不对：`environment: DATA_AGENT_MODE: must be one of local, cloud`
+  - 401 响应：`{"detail":"this server needs Authorization: Bearer <DATA_AGENT_ADMIN_TOKEN> on every /api request"}`，响应头 `WWW-Authenticate: Bearer`。
+  - 409 的 detail：`this server's runs have no network (no WebSearch or WebFetch, no network in the sandbox): it was started with --no-network or its config turns the network off ([sandbox].network; off in cloud mode unless a config file sets it true); send the request without it`
+  - `GET /healthz` 两种模式都返回 `200 {"ready":true}`。
+
+  **需要主会话确认的理解**
+  1. cloud 下 `data-agent web --network` 也会被拒，联网只能靠配置文件打开（照 Q7"可在配置里打开"）。
+  2. 配置文件写 `[policy].dbt_target = "task"` 会解开 cloud 锁。依据是 Q7"`[policy].dbt_target = "scratch"` 为默认锁定"。
+  3. `mcp-server --sandbox local` 在 cloud 下被拒。Authority 只点名了 web 和 run，这条超出了点名范围，是 da-review 提的。
+  4. 两个旧单元测试改了断言，原来钉的是"运行不带 `env=`"：
+     - `tests/test_im_service.py::test_without_im_runs_get_the_servers_environment`
+     - `tests/test_web_trace.py::test_the_web_backend_starts_runs_in_its_own_environment`
+
+     改成：环境等于服务器的环境去掉管理令牌。Langfuse 变量照样传给运行，原意不变。另外 `test_config_limits.py` 里 web_host 那条测试只改了名字。
+  5. `/openapi.json`、`/docs`、`/redoc` 不在 `/api` 下，不要凭据，返回 200。里面只有路由的形状，不含令牌（有测试）。留给 155 写进文档、159 决定要不要关掉。
+
+  **下游影响**
+  - 159 必须扩展 `authorized()`。在那之前，所有受令牌保护的服务器，浏览器都用不了，只能用 bearer 的 curl。
+  - 在回环地址上跑 cloud、不设令牌时，所有 `/api` 都是 401，直到 159 合入（和 157 的 `test_an_empty_or_unset_admin_token_lets_no_one_in` 一致）。
+
+  **测试**
+  - 新增 `tests/test_server_mode.py`，49 条：
+    - 常数时间比较（拦截 `compare_digest` 调用来验证）；
+    - 各种错误凭据；空令牌；非 ASCII 的请求头返回 401 而不是 500；
+    - 401 先于读请求体；带错令牌的 `POST /api/runs` 不起运行；
+    - local 下表单带 `network: true` 时运行带 `--network`；
+    - 设了 `DATA_AGENT_MODE=local` 时 local 配置的 text 和 sha256 不变；
+    - 被拒的启动 stderr 里没有令牌；
+    - 链路测试：cloud 服务器交给运行的配置和参数（关/开联网、query/dbt/对话回合、模式只来自环境变量），经真实的 `data-agent run` 解析能走到会话，它的 MCP server 配置仍是 cloud。
+  - 157 分支的 settings 验收文件临时拷进 `tests/acceptance/` 跑了一次：9 passed, 87 xfailed，没有 XPASS。跑完已删，工作区干净。
+
+  **证据**
+  - `make check`：
+    - ruff：`All checks passed!`
+    - 格式：`553 files already formatted`
+    - basedpyright：`0 errors, 0 warnings, 0 notes`
+    - pytest：`3896 passed, 3 skipped, 81 deselected, 14 xfailed`
+    - web：`Test Files 32 passed (32) / Tests 465 passed (465)`，`exit 0`
+
+    完整输出在 `runs/153/make-check-final.txt`。之后只加了测试提交 `f0226c6`，跑过 ruff、basedpyright 和 `tests/test_server_mode.py`（49 passed）。
+  - `uv run pytest tests/acceptance/test_cloud_startup.py tests/acceptance/test_cloud_web_token.py tests/acceptance/test_cloud_locks.py -v`：`36 passed`，输出在 `runs/153/acceptance-v.txt`。
+
+  **审查**（1 轮）
+  - `da-review main`：1 条 P2，cloud 下 `mcp-server --sandbox local` 能绕过检查。已修（`7c80b3c`，带回归测试）。
+  - `eng:code-review main`：
+    - Spec 轴：没有缺漏，也没有错误实现。上面"需要主会话确认的理解"第 2、3 条就是它提的。
+    - Standards 轴：没有硬违规。7 条判断类问题：
+      1. 重复的 cloud 判断：已修，合成 `is_cloud`（`1212b6e`）。
+      2. `MODE_KEY` 一个常量两个用处：不修。改名不会更清楚，注释已说明。
+      3. `Lock` 用元组：不修。沿用 144 已有的锁元组形状，改了要动 144 的契约。
+      4. `web_host` 的默认参数：不修。`test_config_limits.py` 的已有调用要靠它。
+      5. `run_env` 包了一层：不修。它把两个重复的 `Popen` 分支合成了一个。
+      6. 测试用了 SDK 的私有 transport：不修。照 `tests/acceptance/cloud_support.py` 和 `test_chat_eval_unchanged.py` 已有的接缝。
+      7. docstring 提到 159：不修。工单要求"鉴权写成一个函数，159 在同一处扩展"。
+
+  **真实运行交给主会话**（`DATA_AGENT_ADMIN_TOKEN` 请换成自己生成的值）
+  1. 准备 `cloud.toml`，写入 `[server] mode = "cloud"`、`host = "0.0.0.0"`，再加一个数据源。然后运行：
+     `env -u DATA_AGENT_ADMIN_TOKEN data-agent web --runs-dir runs --config cloud.toml`
+     贴出 stderr。
+  2. 设好令牌后启动 `data-agent web --runs-dir runs --config cloud.toml --port 8899`，然后：
+     - `curl -i http://<host>:8899/api/runs` → 401
+     - `curl -i -H "Authorization: Bearer $DATA_AGENT_ADMIN_TOKEN" http://<host>:8899/api/runs` → 200
+     - `curl http://<host>:8899/healthz` → `{"ready":true}`
+  3. 先带 bearer 提交 `network: true` → 409；再提交 `network: false`：
+     `curl -H "Authorization: Bearer $DATA_AGENT_ADMIN_TOKEN" -H 'Content-Type: application/json' -d '{"task":"How many orders?","task_type":"query","data_source":"<name>","network":false}' http://<host>:8899/api/runs`
+     等它跑完。需要 Docker 和模型的 env，放服务器上跑。
+- 2026-11-28（主会话）：交回"需要主会话确认的理解"1–5 由主会话定（`decisions.md`"主会话定"第 11 条）：都照做；`/openapi.json`、`/docs`、`/redoc` 开不开留给 159。
+- 2026-11-28（主会话）：合并前真实运行（服务器 `f0226c6`，约 $0.014）：(1) cloud + `0.0.0.0` 不设令牌：退出 2，stderr 点名 `DATA_AGENT_ADMIN_TOKEN`。(2) 设了令牌：`/api/runs` 不带令牌 401 + `WWW-Authenticate: Bearer`，错令牌 401，带令牌 200；`/healthz` 200 `{"ready":true}`；`/api/options` 摘要 `name: cloud`、`network: false`。(3) `network: true` 409（detail 如上）；`network: false` 成功、答案 37，`version.config = cloud`，`config` 事件 `mode = "cloud"`、`policy.dbt_target = "scratch"`、`sandbox.network = false`、`backend = "docker"`；运行子进程 argv 带 `--sandbox docker`，另一题起的沙箱容器 `NetworkMode=none`；运行子进程、claude CLI、容器环境里 `DATA_AGENT_ADMIN_TOKEN` 计数都是 0（对照：服务器进程 1）；令牌值在日志和运行目录里 0 处。
+- 2026-11-28（主会话）：CI 绿、Codex 无意见（`f0226c6`）；真实运行见上一条。PR #160 squash 合并（`c18cc09aeca774e4fda76ac0870d1fbf3651c610`）。Status done。

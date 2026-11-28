@@ -1,6 +1,6 @@
 # 157 — 设置界面：验收测试（生效设置解析、权限、登录、播种与不一致、IM、会话查看、评测隔离）
 
-Status: in-review
+Status: done
 Blocked by: product-config 143
 Spec: ../spec.md（Testing Decisions"验收测试接缝"）；决定：`docs/adr/0012-settings-ui-and-platform-identity.md`、`.scratch/product-config/decisions.md`"设置界面 + Slack 权限"S1–S9 与 Q8
 Claimed by: claude-opus-5-5 (eng:implement, 2026-11-28)
@@ -428,3 +428,4 @@ spec"验收测试接缝"的七组行为都有验收测试，写在约定的接�
       - `settings_support.py` 文件太大：整条分支累积下来的，不在本轮范围。
       - 数据源比现在的契约更严：这是有意的，关掉的数据源位置不交给服务器。已写进上面的契约后果，交 158。
 - 2026-11-28（主会话）：第 2 轮核查：上下文干净的 Opus 子 agent 复核这一轮改动：两条阻塞都修好、可合并、无新阻塞；`--runxfail` 87 failed 全是 AssertionError，无提前 XPASS 的路径；`data_sources_of` 的"数据服务器配置里没有关掉的数据源"判为 158 做得到的纵深防御（`decisions.md`"主会话定"第 9 条）；两条非阻塞写进 158、161。
+- 2026-11-28（主会话）：CI 绿、Codex 无意见（`9dc605c`）；复核可合并。PR #158 squash 合并（`4081b142f5b1062b3e734c65d26b7c4b87774b3b`）。Status done。

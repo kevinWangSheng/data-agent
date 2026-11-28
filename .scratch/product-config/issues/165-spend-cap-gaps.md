@@ -1,10 +1,10 @@
 # 165 — 花费上限的两个缺口与模型设置的遗留（145 之后）
 
-Status: ready-for-agent
+Status: in-progress
 Blocked by: 145
 Spec: ../spec.md
-Claimed by: —
-Branch: —
+Claimed by: claude (opus 5.5, ticket agent)
+Branch: worktree-165-spend-cap-gaps
 
 ## Goal
 
@@ -45,12 +45,51 @@ Branch: —
 
 ## Ledger
 
-- Attempts:
-- Review rounds:
-- Model spend:
-- Outcome:
-- Human review minutes:
+- Attempts: 1
+- Review rounds: 1 (da-review: 3 fixed; eng:code-review: 3 fixed, 1 not fixed with reason)
+- Model spend: $0 (no model calls)
+- Outcome: in-review; one Authority exception (`web/launcher.py`) for the main session to accept or drop
+- Human review minutes: —
 
 ## Comments
 
 - 2026-11-28（主会话建票）：145 合并 146 后 `da-review` 的 2 条 P2 与 145 交回的两条已知限制。
+- 2026-11-28（工单 agent；分支 `worktree-165-spend-cap-gaps`，`54adc90`…`96fddce`）：
+  **超出 Authority 与各条做法**
+  - `src/data_agent/web/launcher.py` (one line, commit `aa79164`) is not in the ticket's Authority list. The endpoint check now judges only by whether the user wrote the value. But the config file each web run gets used to write every key, code defaults included, so they looked user-written. Without this change, any web/IM run with `main` on a custom endpoint and `small = "deepseek-flash"` (no table) would have exited 2. The run file now holds only keys the user wrote, via a new `EffectiveConfig.written()`; the run's effective config is unchanged. It is in its own commit, so it can be dropped as a unit (item 2 goes with it).
+  - I checked the settings acceptance tests 157 merged into main (still xfail) that read these run files. They only assert values the server config or a per-turn override set, so they are unaffected. One condition for 158: its per-turn overrides must enter with a non-default source (for example through command-line overrides) or they won't be written into the file.
+  - Ticket 153's branch doesn't touch the code that writes this file.
+  - `evals/dab.py` goes beyond "only the model source": the spend cap, masking and rerun check now also use the configured models. This came from Codex findings (below).
+
+  **What each item does**
+  1. **Spend cap:** when a model has a free rate (so no SDK backup cap) and a verifier transcript can't be read, the price-table cap now stays on, counting the spend it can read. With an SDK backup cap, behaviour is unchanged. The error message is true in both cases.
+     - Known limit: the unreadable verifier's own spend is not counted, so a run of cheap main calls and costly verifiers whose transcripts keep failing can pass the budget. The spec reviewer called this partial; it is written in `setup.md`. You can overrule it with "stop the run after a failed transcript". Unpriced models still have no cap at all, by decision Q8.
+  2. **Written default endpoint:** judged only by where the value came from, so a `small`/`verifier` table that writes out the DeepSeek default endpoint now exits 2 and names the key. Leaving the table out still works.
+  3. **Eval override warning:** I kept `[roles].main` in the eval configs and documented the warning as expected in `setup.md`. Reasons: `evals/profiles/` is outside Authority; keeping it leaves the snapshots and 146's request hash unchanged; and the warning is true, since it says the job's model replaced the config's. The 141 snapshot guard doesn't compare `warning` events either way.
+  4. **DAB model source:** DAB now reads its models from the effective config, as `data-agent run` does. The snapshot and isolation guards pass. Unlike `data-agent run`, DAB prints no override warning when `DATA_AGENT_MODEL` replaces `[roles].main`.
+- **Baseline:** `make check` exit 0 (3823 passed, 3 skipped, 42 xfailed; web 465 passed).
+- **Red before each fix:**
+  - Item 1: `AssertionError: assert 'price-table cap stays on' in '... the price-table cap is off for the rest of the run, which ends through the SDK (its cap still on) ...'`. It failed on the message first; with the cap off, the stop assertions after it would fail too.
+  - Item 2: `test_a_written_default_endpoint_of_a_small_or_verifier_model_is_refused[small]` and `[verifier]` both gave `Failed: DID NOT RAISE ConfigError`. The two "omitted" tests passed before and after.
+  - Item 4: `assert 'deepseek-flash' == 'acme-large'`.
+  - Codex fixes: `assert None == 3.125` (the SDK cap DAB passes for a configured priced model).
+- **Real run, $0** (temp `HOME`, placeholder key, missing workspace so no model call):
+  - Command: `data-agent run --type query --task x --config <f> --workspace <missing>`.
+  - Key written (`main = acme-large` on its own endpoint, `[models.deepseek-flash].base_url` = DeepSeek default, `small = deepseek-flash`): exit 2, `error: [roles].small = 'deepseek-flash': [models.deepseek-flash].base_url is not the main model's (acme-large); ...`.
+  - Table omitted: gets past the model check, then `error: workspace directory not found`.
+  - Real runs for items 1 and 4 fall to the main session.
+- **Review: `da-review main`** — all 3 findings fixed in `d88723e`:
+  - P1: DAB's cap was built from the model name, so a configured model's price was ignored.
+  - P1: the configured model's key was missing from DAB's masking.
+  - P2: the rerun check expected the code default's model.
+  - Side effect: resolving the models in `run_query` now skips the key check so the order of errors stays the same. `tests/test_dab.py`'s rerun "model" case now builds its config with the environment, as `evals dab` does; its assertions are unchanged.
+- **Review: `eng:code-review main`, Standards:** no hard violations.
+  - Fixed in `96fddce`: the backstop decision is computed once (`cap_on`); `mains` moved out of the loop; `secrets_of` must be given the models.
+  - Not fixed: models are resolved twice in DAB (once in `run_query` without the key check, once per run). This is deliberate, so the key error still comes after the budget check.
+- **Review: `eng:code-review main`, Spec:** the item 1 limit and the launcher Authority exception are both above. Its note that `config show` now exits 2 is wrong: `config show` doesn't run this check, as the real run showed.
+- **Final:** `make check` exit 0 (3829 passed, 3 skipped, 42 xfailed; basedpyright 0 errors; web 465 passed).
+- **Merge order:** main has moved since this branch started (157 merged). As you said, 153 and 147 also change `agent.py`/`cli.py`; whichever merges later rebases.
+- 2026-11-28（主会话）：`web/launcher.py` 一行（运行文件只写用户写的键）接受；DAB 不打覆盖警告记为已知限制。第 1 条和验收标准（花费超过预算时运行停下）不符，等 PR 上 Codex 意见一起退回。
+- 2026-11-28（主会话）：PR #161 CI 绿；Codex GitHub app 1 条 P1（`web/launcher.py` 超出 Authority）：不是代码缺陷，主会话已接受这处例外（上一条 Comment），不修。**退回（第 1 轮）：在原分支 `worktree-165-spend-cap-gaps` 上接着修**：
+  1. **第 1 条没达到验收标准**（"两件同时发生，花费超过预算时运行停下"）：现在转录读不到时价格表上限仍开，但不计那个验证器自己的花费，主调用便宜、验证器贵且转录一直读不到时会超出预算。改成：**没有 SDK 备用上限、又有验证器转录读不到时，停下运行**（`terminal_reason` 写明原因，事件和 stderr 说清"验证器 X 的花费读不到、这次运行没有别的上限"）；有 SDK 备用上限时行为不变。配修复前会失败的单元测试；`docs/setup.md` 的已知限制改成这一行为。
+  - 先 merge origin/main（153 已合入）。
