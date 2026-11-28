@@ -60,6 +60,9 @@ DEFAULT_NAME = "default"
 DEFAULT_SOURCE = "default"
 CLI = "cli"
 POLICY = "policy"
+# The sources of a value the settings store or a message's override gives (data_agent.settings,
+# ticket 158): its layer, `override` for a message's.
+STORE_SOURCES = ("org", "workspace", "channel", "user", "override")
 
 # A key whose value is a secret: it may only be a `${VAR}` reference (spec Q1). Matched on the
 # key's last part, case-insensitively and with `-` read as `_`, so an MCP server's
@@ -276,7 +279,8 @@ SCHEMA = Table(
                 "tool": Leaf("bool", True),
             }
         ),
-        "instructions": Table({"files": Leaf("list[path]", [])}),
+        # `text`: a scope's own instructions, after the files' (ticket 158).
+        "instructions": Table({"files": Leaf("list[path]", []), "text": Leaf("str")}),
         "mcp": Table(
             {
                 "servers": Named(MCP_SERVER),
@@ -285,6 +289,9 @@ SCHEMA = Table(
             }
         ),
         "plugins": Table({"dirs": Leaf("list[path]", []), "enabled": Leaf("list[str]", [])}),
+        # What a scope opens of the deployment's (ticket 158): the `[sources.*]` and the
+        # `[mcp.servers.*]` names a run may use. Unset: all of them.
+        "chat": Table({"sources": Leaf("list[str]"), "mcp": Leaf("list[str]")}),
         # The prompt fragments a config may replace (ticket 148, spec "分节" `[prompts]`). Unset,
         # the product's own (`agent.PRODUCT_ANSWER_RULE`, no `dbt_rule`, the task file note on
         # every dbt run); the evaluations' config files set what their runs had before.
@@ -314,6 +321,11 @@ SCHEMA = Table(
                 "port": Leaf("int", 8765, minimum=1, maximum=65535),
                 "runs_dir": Leaf("path"),
                 "mode": Leaf("enum", "local", choices=("local", "cloud")),
+                # The settings store (ticket 158): `data-agent web` opens it, by default
+                # `<runs_dir>/settings.sqlite`; `data-agent run` only where a file writes it.
+                "db_path": Leaf("path"),
+                # The organisation's admins, `<platform>:<user id>` (`slack:U0ROOT001`).
+                "org_admins": Leaf("list[str]"),
             }
         ),
         "policy": Table(
@@ -321,6 +333,8 @@ SCHEMA = Table(
                 "disabled_models": Leaf("list[str]"),
                 "network": Leaf("bool"),
                 "dbt_target": Leaf("enum", choices=TARGETS),
+                # The most any `limits.max_budget_usd` may be (ticket 158).
+                "max_budget_usd": Leaf("number", positive=True),
             }
         ),
     }
@@ -385,6 +399,37 @@ def node_at(key: str) -> Leaf | None:
         else:
             return None
     return node if isinstance(node, Leaf) else None
+
+
+# The two kinds of key (.scratch/settings/spec.md "设置的两类键 (S7)", ticket 158). Settings keys
+# are stored per scope in the settings store (data_agent.settings) over the files; every other key
+# is a deployment key, the files' and the environment's only. Matched on a key's leading parts.
+SETTINGS_KEYS: tuple[tuple[str, ...], ...] = (
+    ("roles",),
+    ("mcp",),
+    ("skills",),
+    ("plugins",),
+    ("sandbox", "network"),
+    ("limits",),
+    ("chat",),
+    ("instructions",),
+)
+# The settings keys about how the agent behaves, not what it may reach or spend: the only ones a
+# person's own layer counts for (spec "作用域与权限": 个人层只影响私聊里的行为类).
+BEHAVIOUR_KEYS: tuple[tuple[str, ...], ...] = (("instructions",), ("limits", "effort"))
+
+
+def is_settings_key(key: str) -> bool:
+    """Whether `key` is a settings key (S7) the schema has."""
+    return node_at(key) is not None and starts_with(parts_of(key), SETTINGS_KEYS)
+
+
+def is_behaviour_key(key: str) -> bool:
+    return is_settings_key(key) and starts_with(parts_of(key), BEHAVIOUR_KEYS)
+
+
+def starts_with(parts: Sequence[str], prefixes: Iterable[tuple[str, ...]]) -> bool:
+    return any(tuple(parts[: len(prefix)]) == prefix for prefix in prefixes)
 
 
 # --- One file -----------------------------------------------------------------------------
@@ -824,7 +869,11 @@ def check_context(config: EffectiveConfig) -> None:
 def file_of(source: str | None) -> Path | None:
     """The file a key's `source` names; None for the defaults, the environment and the command
     line."""
-    if source is None or source in (DEFAULT_SOURCE, CLI, POLICY) or source.startswith("env:"):
+    if (
+        source is None
+        or source in (DEFAULT_SOURCE, CLI, POLICY, *STORE_SOURCES)
+        or source.startswith("env:")
+    ):
         return None
     return Path(source)
 

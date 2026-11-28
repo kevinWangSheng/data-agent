@@ -34,6 +34,7 @@ from pathlib import Path
 from typing import IO, Any
 
 from data_agent.config import (
+    STORE_SOURCES,
     EffectiveConfig,
     Key,
     default_config,
@@ -42,6 +43,8 @@ from data_agent.config import (
     toml_text,
 )
 from data_agent.sandbox import Backend
+from data_agent.settings.resolve import Where, opened, resolve
+from data_agent.settings.store import SettingsError, Store
 from data_agent.web.runs import RunsDir
 from data_agent.web.sources import DataSource, check_layout, overlap, source_leaves
 from data_agent.workspace_guard import (
@@ -63,6 +66,8 @@ STOP_GRACE_SECONDS = 10.0
 WORKSPACE = "workspace"
 # Where a run's config files go, in the run's directory (`Launcher.config_args`).
 CONFIG_DIR = "config"
+# The settings store's key, never in a run's config file (`Launcher.config_args`).
+DB_PATH = ("server", "db_path")
 # A dbt run's copy of the project leaves out the build output and logs of earlier runs, and
 # every dbt profile in it, which holds the connection.
 NOT_COPIED = ("target", "logs")
@@ -80,6 +85,10 @@ working directory and returns the process."""
 NETWORK_OFF = (
     "this server was started with --no-network: its runs have no network (no WebSearch or "
     "WebFetch, no network in the sandbox); send the request without it"
+)
+STORED_NETWORK_OFF = (
+    "the settings turn the network off here (sandbox.network = false): runs have no network; "
+    "send the request without it"
 )
 
 
@@ -152,6 +161,7 @@ class Launcher:
         start_run: StartRun,
         config: EffectiveConfig | None = None,
         network: bool = True,
+        store: Store | None = None,
     ) -> None:
         check_layout(runs.path, sources)
         self.runs = runs
@@ -160,6 +170,8 @@ class Launcher:
         self.network = network
         # The server's config, which every run gets a file of (`config_args`).
         self.config = default_config() if config is None else config
+        # The settings store (ticket 158), read again when each run starts.
+        self.store = store
         self.sources = {source.name: source for source in sources}
         self.start_run = start_run
         self.current: Running | None = None
@@ -168,7 +180,23 @@ class Launcher:
         # conversation.
         self.lock = threading.Lock()
 
-    def config_args(self, run_dir: Path, network: bool) -> list[str]:
+    def settings(self, where: Where | None = None) -> EffectiveConfig:
+        """The effective settings of a run starting now at `where` (None: the organisation's):
+        the server's config under the store's layers (data_agent.settings.resolve), only what
+        its `chat.sources` and `chat.mcp` open. Refused (400) naming the key when a stored
+        value is outside the policy."""
+        try:
+            return opened(resolve(self.config, self.store, where).config)
+        except SettingsError as exc:
+            raise Refused(400, f"the settings of this run: {exc}") from exc
+
+    def config_args(
+        self,
+        run_dir: Path,
+        network: bool,
+        where: Where | None = None,
+        source: str | None = None,
+    ) -> list[str]:
         """`--config <file>`: the server's config written into the run's directory (ticket 141
         contract item 4), an explicit file, so the run merges no user-level file in again. Its
         `[sources.*]` are the server's sources, in their order, never a connection string; its
@@ -179,30 +207,62 @@ class Launcher:
         place every web run's config is made: the run form's, a conversation's and the IM
         bot's. A file's value the environment overrides (`roles.main` under `DATA_AGENT_MODEL`)
         is written as the file has it: the run inherits the server's environment, so it applies
-        the override again and warns of it (ticket 145)."""
-        raw = {**self.config.raw}
-        raw |= {key: value for key, (value, _) in self.config.overridden.items()}
+        the override again and warns of it (ticket 145).
+
+        The config is the run's settings at `where` (`settings`, ticket 158), resolved now, so a
+        change to the store reaches the next run. Only the sources and MCP servers they open are
+        in it; a run of the data source `source` that they close is refused (400). It has no
+        `[server].db_path`: the run reads no store over what was resolved here."""
+        config = self.settings(where)
+        # The server's sources (`create_app`'s, which may be given without a config) that
+        # `chat.sources` opens; unset, all.
+        chosen = config.value("chat.sources")
+        open_sources = [name for name in self.sources if chosen is None or name in chosen]
+        if source is not None and source not in open_sources:
+            raise Refused(400, f"data source {source!r} is not open to this run (chat.sources)")
+        raw = {**config.raw}
+        raw |= {key: value for key, (value, _) in config.overridden.items()}
         leaves = {
-            key: value for key, value in raw.items() if not key.startswith(("sources.", "im."))
+            key: value
+            for key, value in raw.items()
+            if not key.startswith(("sources.", "im.")) and parts_of(key) != DB_PATH
         }
-        for name, source in self.sources.items():
+        for name, entry in self.sources.items():
+            if name not in open_sources:
+                continue
             table = Key(("sources", name))
             leaves |= {
                 key: value
                 for key, value in raw.items()
                 if table_depth(parts_of(key), table) is not None
             }
-            leaves |= source_leaves([source])
+            leaves |= source_leaves([entry])
         leaves[Key(("sandbox", "network"))] = network
         return config_file(run_dir / CONFIG_DIR / f"{self.config.name()}.toml", leaves)
 
-    def network_for(self, asked: bool | None) -> bool:
+    def network_for(self, asked: bool | None, where: Where | None = None) -> bool:
         """Whether a run gets the network: as the request asks, else as the server's switch is.
         Refused (409) when the request asks for it and the switch is off: never turned off
-        quietly."""
+        quietly. A `sandbox.network` the store sets for `where` (ticket 158) is a switch too:
+        false, no run there has the network; true, a run has it unless the server's switch is
+        off."""
+        stored = self.stored_network(where)
         if asked and not self.network:
             raise Refused(409, NETWORK_OFF)
-        return self.network if asked is None else asked
+        if asked and stored is False:
+            raise Refused(409, STORED_NETWORK_OFF)
+        if asked is None:
+            return self.network and stored is not False
+        return asked
+
+    def stored_network(self, where: Where | None) -> bool | None:
+        """The `sandbox.network` a store layer gives a run at `where`; None when none does."""
+        if self.store is None:
+            return None
+        config = self.settings(where)
+        if config.source("sandbox.network") not in STORE_SOURCES:
+            return None
+        return bool(config.value("sandbox.network"))
 
     def submit(
         self,
@@ -211,6 +271,7 @@ class Launcher:
         source_name: str,
         config: str = PRODUCT_CONFIG,
         network: bool | None = None,
+        where: Where | None = None,
     ) -> str:
         """Checks the request, prepares the run's directories and starts it; returns its id. The
         run has the web tools and a sandbox with the network (`data-agent run --network`, tickets
@@ -223,7 +284,7 @@ class Launcher:
                 f"config {config!r}: a web run gets the server's config; only evaluations "
                 "run an ablation",
             )
-        network = self.network_for(network)
+        network = self.network_for(network, where)
         source = self.check(task, task_type, source_name)
 
         def prepare(run_dir: Path) -> tuple[list[str], Path]:
@@ -233,7 +294,7 @@ class Launcher:
                 f"--task={task}",
                 "--type",
                 task_type,
-                *self.config_args(run_dir, network),
+                *self.config_args(run_dir, network, where, source.name),
                 "--events-dir",
                 str(run_dir),
                 "--workspace",

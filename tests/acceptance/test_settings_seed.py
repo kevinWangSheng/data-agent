@@ -54,9 +54,6 @@ from settings_support import (
     write_file,
 )
 
-TICKET_158 = pytest.mark.xfail(
-    strict=True, raises=AssertionError, reason="ticket 158: the settings store is not built yet"
-)
 TICKET_160 = pytest.mark.xfail(
     strict=True, raises=AssertionError, reason="ticket 160: the settings API is not built yet"
 )
@@ -84,7 +81,6 @@ def serve_once(
         assert server.web is not None, f"did not start (exit {server.code!r}): {server.stderr}"
 
 
-@TICKET_158
 def test_the_first_start_seeds_the_org_layer_and_the_second_does_not(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -111,7 +107,6 @@ def test_the_first_start_seeds_the_org_layer_and_the_second_does_not(
     assert again.overrides(ORG) == org
 
 
-@TICKET_158
 def test_a_store_named_by_db_path_is_seeded_there(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -127,7 +122,6 @@ def test_a_store_named_by_db_path_is_seeded_there(
     assert store.get(ORG, "limits.effort") == "high"
 
 
-@TICKET_158
 def test_a_file_edited_after_seeding_leaves_the_store_and_is_flagged(tmp_path: Path) -> None:
     settings_attr("resolve", "resolve")
     config = shop_config(tmp_path, SEEDED)
@@ -147,7 +141,6 @@ def test_a_file_edited_after_seeding_leaves_the_store_and_is_flagged(tmp_path: P
     assert mismatches == {"limits.effort": ("low", "high")}, mismatches
 
 
-@TICKET_158
 def test_every_write_is_recorded_and_a_secret_only_as_changed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -181,7 +174,6 @@ def test_every_write_is_recorded_and_a_secret_only_as_changed(
     assert MCP_TOKEN_ENV not in repr(store.history(ORG))
 
 
-@TICKET_158
 def test_an_older_store_is_upgraded_and_keeps_its_data(tmp_path: Path) -> None:
     current = settings_attr("store", "SCHEMA_VERSION")
     assert current > 1, f"SCHEMA_VERSION {current}: no older version to upgrade from"

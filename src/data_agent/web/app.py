@@ -24,6 +24,7 @@ from fastapi.responses import (
 from pydantic import BaseModel, ConfigDict
 
 from data_agent.config import EffectiveConfig, default_config
+from data_agent.settings.store import Store
 from data_agent.web.conversations import Conversations
 from data_agent.web.launcher import TASK_TYPES, Launcher, Refused, StartRun
 from data_agent.web.runs import RunsDir
@@ -107,6 +108,7 @@ def create_app(
     ui_dir: Path = UI_DIR,
     config: EffectiveConfig | None = None,
     network: bool | None = None,
+    store: Store | None = None,
 ) -> FastAPI:
     """The app serving the runs under `runs_dir` (one subdirectory per run, named by run id, holding
     its event file), starting new runs through `start_run`, and serving the built web UI from
@@ -118,14 +120,16 @@ def create_app(
     --no-network`, ticket 140) no run has the network, and a request asking for it is refused
     (409); on, a run has it unless its request turns it off. None: the config's
     `[sandbox].network`, on when it says nothing (ADR-0010); ValueError when it is on against
-    the config's `policy.network = false`."""
+    the config's `policy.network = false`. `store`: the settings store (data_agent.settings,
+    ticket 158), whose layers over `config` each run gets as they are when it starts (None: the
+    config alone)."""
     config = default_config() if config is None else config
     if network is None:
         network = config.value("sandbox.network") is not False
     elif network and config.value("policy.network") is False:
         raise ValueError("policy.network: the config's policy turns the network off")
     runs = RunsDir(runs_dir)
-    launcher = Launcher(runs, data_sources, start_run, config, network)
+    launcher = Launcher(runs, data_sources, start_run, config, network, store)
     conversations = Conversations(runs, launcher, data_sources)
     # What `data-agent web --im` attaches (data_agent.im.service.start): started once the app
     # serves, stopped before the launcher stops the run that is left.

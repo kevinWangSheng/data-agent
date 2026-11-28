@@ -1885,9 +1885,11 @@ def source_contexts(task: Task, config: RunConfig) -> list[SourceContext]:
 
 def instruction_texts(config: RunConfig) -> list[str]:
     """The text of each `[instructions].files` entry, in order (`config.check_context` has
-    checked that each is a file)."""
+    checked that each is a file), then `[instructions].text`, a scope's own (ticket 158)."""
     files = config_value(config, "instructions.files") or []
-    return [Path(path).read_text(encoding="utf-8").strip() for path in files]
+    texts = [Path(path).read_text(encoding="utf-8").strip() for path in files]
+    text = config_value(config, "instructions.text")
+    return [*texts, str(text).strip()] if text else texts
 
 
 def context_prompt(task: Task, config: RunConfig, docker: bool) -> str:

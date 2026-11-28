@@ -100,6 +100,7 @@ def test_the_web_backend_starts_runs_in_its_own_environment(
         ui_dir: Any = None,
         config: Any = None,
         network: bool = True,
+        store: Any = None,
     ) -> object:
         captured["start_run"] = start_run
         return object()
