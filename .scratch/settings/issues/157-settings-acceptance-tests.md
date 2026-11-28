@@ -1,6 +1,6 @@
 # 157 — 设置界面：验收测试（生效设置解析、权限、登录、播种与不一致、IM、会话查看、评测隔离）
 
-Status: ready-for-agent
+Status: in-review
 Blocked by: product-config 143
 Spec: ../spec.md（Testing Decisions"验收测试接缝"）；决定：`docs/adr/0012-settings-ui-and-platform-identity.md`、`.scratch/product-config/decisions.md`"设置界面 + Slack 权限"S1–S9 与 Q8
 Claimed by: claude-opus-5-5 (eng:implement, 2026-11-28)
@@ -182,10 +182,10 @@ spec"验收测试接缝"的七组行为都有验收测试，写在约定的接�
 
 ## Ledger
 
-- Attempts: 4（第 4 次：退回第 1 轮后续做）
-- Review rounds: 3（本轮 da-review 1 次、eng:code-review 1 次，结果都处理完）
+- Attempts: 5（第 5 次：退回第 2 轮后续做）
+- Review rounds: 4（本轮 da-review 1 次、eng:code-review 1 次，结果都处理完）
 - Model spend: $0
-- Outcome: 退回第 1 轮的 3 条都做完；两道审查共 4 条意见修了，2 条写了不修的理由
+- Outcome: 退回第 2 轮的 2 条都修了，配了反向检查；Codex 没有意见；eng:code-review 修了 4 条，6 条写了不修的理由；有一条契约后果要抄进 158
 
 ## Comments
 
@@ -351,3 +351,80 @@ spec"验收测试接缝"的七组行为都有验收测试，写在约定的接�
   1. **阻塞：`test_settings_resolve.py:444` 和 141 的 `config show` 契约冲突**：断言 `sources.shop.kind` 的来源是 `"file"`，141 钉的是文件的路径（`test_config_cli.py:12-15`、`:113-114` 的 `# {project}`）。改成断言来源等于 `str(project_file)`，同时更强地证明 DIR 按项目目录读。
   2. **阻塞：没有断言运行真的只用 `chat.sources`、`chat.mcp`、`instructions.text`**（`test_settings_im.py:401-425`、`:429-449`、`:456-530`，`test_settings_resolve.py:461-498`，`test_settings_login.py:361-389` 只查这些键出现在回合的 `--config` 文件或 `config` 事件里）：今天一个回合拿到全部 `[sources.*]`、`[mcp.servers.*]`，只写键不改行为的实现也能通过。用 `config_event_of` 那条已有的重跑接缝，对重跑运行的会话加断言：`options.mcp_servers` 只有开放的 MCP 服务器、数据服务器只拿到开放的数据源、说明文本在提示词或系统提示词里。标给 158（158 已加"设置作用到运行"的范围）；在 IM 回合里的那条照旧 `TICKET_161`。配反向检查（参考实现故意把全部数据源交给运行时新断言失败）。
   - 其余非阻塞（键的归属、`/api/me` 形状、`Adapter.threads`、lifespan、回环 cloud 不要令牌）已写进下游工单，本工单不改。
+- 2026-11-28（工单 agent，退回第 2 轮续做；分支 `worktree-157-settings-acceptance-tests`，最后 `9dc605c`）：
+  **续做**
+  - 先 merge 了 origin/main（`0921b29`，没有冲突，145、148 已在里面）。
+  - `git diff origin/main...HEAD -- src/` 为空。
+
+  **退回 1（`config show` 的来源）**
+  - `test_settings_resolve.py:445` 改成断言 `sources.shop.kind` 的来源等于 `str(project_file)`，和 141 的 `test_config_cli.py:113-114` 一致。
+  - 先用今天的代码试过：`config show --workspace DIR` 打印的来源就是这个路径，原样相等（含 `/private` 前缀）。
+  - 测试说明写明了这一点。
+
+  **退回 2（运行真的只用开放的部分）**
+  - 新增重跑接缝 `settings_support.replay_run`：用运行自己的启动参数在进程内跑 `data-agent run`，只把 `--events-dir` 换掉；Docker 用替身，会话停在 SDK 客户端。会话活着的时候读数据服务器的 `--config`。
+  - `config_event_of` 改为建在它上面，断言不变。
+  - 新增三个读会话的辅助：
+    - `mcp_servers_of`：`options.mcp_servers` 去掉 `data` 之后的名字；
+    - `data_sources_of`：数据服务器 `--source` 的名字，加上它 `--config` 文件里 `[sources.*]` 的名字；
+    - `prompt_of`：系统提示词加提示词。
+  - 新增 `test_a_run_is_given_only_what_its_settings_open`，标 `TICKET_158`：
+    - 只用本地模式的网页对话回合和组织层，不需要 IM，也不需要登录；
+    - 3 个数据源里开放 2 个，3 个 MCP 服务器里开放 2 个；
+    - 断言两个集合都精确相等，`ORG-INSTRUCTIONS` 在提示词里，工作区层的说明不在。
+  - IM 回合照旧 `TICKET_161`，加在 3 条测试里：
+    - 越界覆盖那条：第 1 回合是 `{shop3}`、`{wiki}`（单数据源走 `--duckdb`）；`=default` 之后是频道开放的全部；
+    - 说明固定那条：说明值改名为 `OLD-INSTRUCTIONS` / `NEW-INSTRUCTIONS`，免得子串误中；前两回合被告知 OLD、没有 NEW，新线程反过来；
+    - 各平台作用域那条：每个回合只有自己作用域的说明，其他标记都不在。
+  - 登录那条（`TICKET_159`）：重跑运行表单的运行，断言 `ALICE-ONLY` 在、`BOB-ONLY` 不在。
+  - 契约后果，请抄进 158：数据服务器 `--config` 文件里也不能有关掉的数据源。几个数据源时 `cli.server_config` 今天会写入全部 `[sources.*]`，158 要从交给运行的生效配置里去掉它们，只过滤 `sources_task` 不够。
+
+  **检查**
+  - `make check`（在 `2f2d221` 上，输出存在 `/tmp/ref157d/make_check.txt`），exit 0：
+    - ruff：`All checks passed!`
+    - basedpyright：`0 errors, 0 warnings, 0 notes`
+    - pytest：`3832 passed, 3 skipped, 81 deselected, 129 xfailed`
+    - web：`Test Files 31 passed`，`Tests 454 passed`
+  - 之后的 `9dc605c` 只改了 `tests/acceptance/` 下的文件，`make check` 没有再整个跑。在这个提交上单独跑了：
+    - ruff：通过；basedpyright `tests/acceptance`：`0 errors`
+    - `pytest tests/acceptance/test_settings_*.py`：`9 passed, 87 xfailed`（原来 86 条，加新的 1 条），没有 XPASS。
+    - 加 `--runxfail`：`87 failed`，87 条都是 `AssertionError`。
+
+  **反向检查**
+  - 做法：手工重建参考实现，因为旧补丁在合并后打不上。它包括存储与解析、launcher 按组织层解析、run 路径按 `chat.sources` / `chat.mcp` 过滤、`instructions.text` 进提示词、`config show --im-workspace`。
+  - 装上后，新的 158 测试和 `config show` 那条都通过。
+  - 旧参考实现把来源改写成 `file`，新断言报 `('"duckdb"', 'file')`。这正好就是 141 契约冲突那个问题。
+  - 再一次做一处改动，看结果：
+
+    | 改动 | 结果 |
+    |---|---|
+    | 把全部数据源和服务器交给运行 | 报 `{'shop','shop2','shop3'} == {'shop','shop3'}` |
+    | 只去掉 MCP 过滤 | 报 `{'acme','notes','wiki'} == {'acme','wiki'}` |
+    | 只给第一个开放的数据源 | 报 `{'shop'} == {'shop','shop3'}` |
+    | `instructions.text` 不进提示词 | 报说明断言失败 |
+    | 混进工作区层 | 报说明断言失败 |
+    | `config show` 不读 `--workspace DIR`，改读当前目录 | 报 `None` |
+
+  - 用临时测试补了两种形状，都通过；把全部交给运行时都失败：
+    - 只开放一个数据源（走 `--duckdb`，和 IM 第 1 回合一样）；
+    - 重跑运行表单的运行（和登录那条一样）。
+    临时测试文件已删，没有提交。
+  - IM 和登录里的重跑断言没有端到端跑过：今天测试在 IM 适配器和登录那一步就失败了，到不了重跑。它们和 158 那条用的是同一组辅助。
+  - 参考实现备份在 `/tmp/ref157d/`，已从工作区移除，`git status` 干净。
+
+  **审查**
+  - `da-review main`（Codex）：没有意见。
+  - `eng:code-review main`：Standards 没有违反文档规定；Spec 没有缺项，也没有超出范围。
+    - 修了：
+      - `data_sources_of` 的说明写清楚了；
+      - 新测试的 import 移到文件顶部，`MCP_SERVERS` 放到常量区；
+      - `replay_run` 先检查 `--events-dir`，缺了会报清楚的错；
+      - 新测试的说明写明数据服务器的配置文件里也不能有关掉的数据源。
+    - 不修，理由：
+      - `Replay.session` 和 `Capture.only` 重复：前者带运行的退出码和 stderr，失败时用得上。
+      - 查数据服务器的代码有 4 处重复：`server_config_probe` 按替身的约定抛 `RuntimeError`，新辅助用 `assert`，失败的语义不同。
+      - "告诉了 X、没告诉 Y"没有抽成辅助：每处的失败信息带各自的回合和标记。
+      - `session_of` 是一层很薄的包装：用了 3 次，让异步测试更好读。
+      - `settings_support.py` 文件太大：整条分支累积下来的，不在本轮范围。
+      - 数据源比现在的契约更严：这是有意的，关掉的数据源位置不交给服务器。已写进上面的契约后果，交 158。
+- 2026-11-28（主会话）：第 2 轮核查：上下文干净的 Opus 子 agent 复核这一轮改动：两条阻塞都修好、可合并、无新阻塞；`--runxfail` 87 failed 全是 AssertionError，无提前 XPASS 的路径；`data_sources_of` 的"数据服务器配置里没有关掉的数据源"判为 158 做得到的纵深防御（`decisions.md`"主会话定"第 9 条）；两条非阻塞写进 158、161。

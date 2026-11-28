@@ -211,3 +211,4 @@
 6. **docs 和工作区互相包含时拒绝开跑**（148 交回）：照"调研后定"第 3 条（docs 留在工作区外、只读）；Docker 工作区挂载可写，docs 包在工作区里就保证不了只读。报错写明把 docs 移到工作区外。
 7. **147 交回的几处**：`strict_mcp_config` 只在挂了用户的 Claude Code 服务器时关（spec 写"产品运行不再设"；关着时 CLI 会自己读 `~/.claude.json` 起用户的服务器，`claude_code_config = false` 时不该起），其他时候照旧开；`[skills].dirs` 在 `tool = false` 时替换内置 Skill（146 的含义，评测冻结旧 Skill 要用）保留，写进 setup.md 作已知限制；`cli.py`、`docs/setup.md` 超出 Authority 的改动接受。
 8. **后续（排在后面）**：`[skills].preload` 能写用户自己的 Skill（现在只认内置）；Skill 文本的迁移第二步（`dbt-workflow` 的"loaded below this one"、`dbt-write` 的"Loaded at Step 2"，`sql-workflow` 没提示加载方言 Skill），改 `skills/` 时由主会话重录快照、审 diff。
+9. **"交给运行"的检验方式**（157 第 2 轮）：设置作用到运行，用运行自己的启动参数重跑 `data-agent run`、在 SDK 客户端处看会话（MCP 服务器、数据服务器的参数和配置文件、提示词）来查；所以 158/161 要在运行的参数和配置里落实，不只在网页或 IM 进程里。频道关掉的数据源也不写进数据服务器的 `--config` 文件（纵深防御；spec S1/S4 只说频道挑数据源、消息不能新开访问）。
