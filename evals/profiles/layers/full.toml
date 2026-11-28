@@ -1,0 +1,5 @@
+# Every agent layer on, with the current Skills.
+[layers]
+skill = true
+verifiers = true
+context = true

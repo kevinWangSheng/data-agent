@@ -9,6 +9,7 @@ from typing import Any
 
 import duckdb
 import pytest
+from run_configs import layer_path
 
 from data_agent import cli
 from data_agent.agent import Outcome, Task
@@ -45,7 +46,7 @@ def run_args(tmp_path: Path, **overrides: str) -> list[str]:
         "--type": "query",
         "--workspace": str(tmp_path),
         "--duckdb": str(tmp_path / "x.duckdb"),
-        "--config": "full",
+        "--config": layer_path("full"),
         "--events-dir": str(tmp_path / "events"),
     } | overrides
     return [part for pair in args.items() for part in pair]

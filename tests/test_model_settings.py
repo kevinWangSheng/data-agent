@@ -11,11 +11,11 @@ from typing import Any
 import duckdb
 import pytest
 from claude_agent_sdk import ResultMessage
+from run_configs import load_config
 
 from data_agent import agent, cli
 from data_agent.agent import ConfigError, ModelSettings, Price, Task
 from data_agent.config import default_config, load_effective_config
-from data_agent.run_config import load_config
 from data_agent.web.launcher import Launcher
 from data_agent.web.runs import RunsDir
 
@@ -360,6 +360,20 @@ async def test_data_agent_model_over_the_files_main_role_warns(
     assert [event.get("variable") for event in warned] == ["DATA_AGENT_MODEL"]
     assert warned[0]["model"] == "acme-other" and warned[0]["overridden"] == "acme-large"
     assert warned[0]["file"] == str(path)
+
+
+async def test_the_override_warning_leaves_config_the_second_event(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Ticket 146's `config` event stays second (after `version`, decisions.md Q8) when the run
+    warns that `DATA_AGENT_MODEL` overrides the file's `[roles].main`."""
+    path = main_role_file(tmp_path)
+    env = {KEY_ENV: KEY, "DATA_AGENT_MODEL": "acme-other"}
+    run = ModelSettings.from_config(load_effective_config([path], env, {}), env)
+    events = await run_query(tmp_path, monkeypatch, run)
+    types = [event["type"] for event in events]
+    assert types[:2] == ["version", "config"]
+    assert "warning" in types[2:]
 
 
 async def test_data_agent_model_without_a_files_main_role_does_not_warn(

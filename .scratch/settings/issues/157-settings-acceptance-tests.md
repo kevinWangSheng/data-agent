@@ -1,6 +1,6 @@
 # 157 — 设置界面：验收测试（生效设置解析、权限、登录、播种与不一致、IM、会话查看、评测隔离）
 
-Status: ready-for-human
+Status: ready-for-agent
 Blocked by: product-config 143
 Spec: ../spec.md（Testing Decisions"验收测试接缝"）；决定：`docs/adr/0012-settings-ui-and-platform-identity.md`、`.scratch/product-config/decisions.md`"设置界面 + Slack 权限"S1–S9 与 Q8
 Claimed by: claude-opus-5-5 (eng:implement, 2026-11-28)
@@ -284,3 +284,7 @@ spec"验收测试接缝"的七组行为都有验收测试，写在约定的接�
     - 覆盖语法：消息开头写 `model= / effort= / source= / mcp=a,b`，空格分隔，`=default` 撤销；只有覆盖、没有正文的消息只确认，不起回合。
     - 看不到的运行回 403；会话索引里没有的运行只有组织管理员能看（同第 18 条）。
   - 新提议的键：`chat.sources`、`chat.mcp`、`chat.require_mention`、`instructions.text`、`[server].db_path`、`[server].org_admins`、`[server].public_url`、`[policy].max_budget_usd`、`[policy].behavior_admins_only`、`[im.slack].team_id`。
+- 2026-11-28（主会话）：交回的两条按 `decisions.md`"主会话定"第 2–5 条处理。**退回（第 1 轮）：在原分支 `worktree-157-settings-acceptance-tests` 上接着做**：
+  1. `test_settings_resolve.py`：工作区作用域用 `config show --im-workspace`（`--workspace DIR` 是 143 的意思，不动），补上这条测试，改文件说明里的冲突说明。
+  2. `test_settings_im.py`：补一条读真实 `config` 事件的测试（146 已合入，事件格式照 141 的 `test_config_event.py`），断言线程里的临时覆盖进了这次运行的 `config` 事件，标 `TICKET_161`（161 已加 Blocked by 146）；现有断言 `--config` 文件内容的测试保留。契约 9 的说明随之改。
+  3. 契约细节（第 17 条）照你提的定了，不用改；先 merge origin/main（146、144 已合入），确认 9 条守门照旧通过、无 XPASS。

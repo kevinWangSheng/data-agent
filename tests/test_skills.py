@@ -5,11 +5,11 @@ import shutil
 from pathlib import Path
 
 import duckdb
+from run_configs import load_config
 
 from data_agent.agent import MCP_SERVER, QUERY_SKILLS, SKILLS_DIR
 from data_agent.gateway import DuckDBGateway
 from data_agent.mcp_server import build_server
-from data_agent.run_config import load_config
 
 # SignalPilot MCP tools the upstream Skills call (docs/research/2026-09-21-signalpilot-mcp-reuse.md)
 UPSTREAM_TOOLS = {

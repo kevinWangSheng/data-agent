@@ -127,8 +127,9 @@ def test_a_runs_skills_name_the_scripts_where_its_sandbox_sees_them(
     tmp_path: Path, backend: str
 ) -> None:
     """Ticket 100: under the docker backend's mount, else at their real path."""
+    from run_configs import load_config
+
     from data_agent import agent
-    from data_agent.run_config import load_config
     from data_agent.sandbox import SandboxRun
 
     task = agent.Task(text="t", type="dbt", workspace=tmp_path, duckdb=tmp_path / "x.duckdb")

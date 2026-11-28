@@ -55,7 +55,7 @@ from data_agent.external_mcp import (
 from data_agent.external_mcp import load as load_mcp_servers
 from data_agent.gateway import DuckDBGateway, Gateway, PostgresGateway, SourceLimits
 from data_agent.mcp_server import build_multi_server, build_server
-from data_agent.run_config import CONFIG_NAMES, RunConfig, load_config
+from data_agent.run_config import LAYER_NAMES, RunConfig, load_config
 from data_agent.sandbox import (
     BACKENDS,
     CPUS,
@@ -72,25 +72,20 @@ from data_agent.web.sources import DataSource, config_sources
 
 EXIT_OK, EXIT_UNFINISHED, EXIT_ERROR = 0, 1, 2
 LANGFUSE_BASE_URL_ENV = LANGFUSE_ENV[2]
-# `--config` (ticket 143, decisions.md Q8): a config file, repeatable. Until ticket 146 moves the
-# evaluation entries to config files, `run` and `mcp-server` also take an old run config's name:
-# a value that is exactly one of `CONFIG_NAMES` is the name (given alone), anything else a path
-# (`./full` for a file named `full`).
+# `--config` (ticket 143, decisions.md Q8): a config file, repeatable. An ablation's name
+# (`full`, ...) is the evaluation entries' only (ticket 146): they pass its files
+# (`run_config.profile_files`).
 CONFIG_HELP = (
     "a config file (TOML); repeat for several, later ones winning. Without it, "
     "~/.data-agent/config.toml and <workspace>/.data-agent/config.toml are merged, or the one "
     "file DATA_AGENT_CONFIG names is read"
-)
-OLD_CONFIG_HELP = (
-    CONFIG_HELP + ". Until the evaluation entries move to config files it also takes an old run "
-    "config's name, alone: " + ", ".join(CONFIG_NAMES)
 )
 # `data-agent web` listens on `[server].host`, this by default; until cloud-deploy ticket 153 asks
 # for a token, any other address than this machine's loopback is refused (`web_host`).
 WEB_HOST = "127.0.0.1"
 WEB_PORT = 8765
 # What a run takes when neither the command line nor the config says (ticket 144): today's
-# defaults, so an evaluation run (an old run config's name, no config file read) is as it was.
+# defaults, so an evaluation run (whose config files leave these out) is as it was.
 DEFAULT_BACKEND = "docker"
 DEFAULT_DBT_TARGET = "scratch"
 DEFAULT_TRACE_TIER = "full"
@@ -487,41 +482,24 @@ def run_config(
     given: Sequence[str],
     workspace: Path | None,
     overrides: Mapping[str, Any] | None = None,
-) -> tuple[RunConfig, EffectiveConfig | None, EffectiveConfig]:
-    """The run config `--config` asks for, the effective config and the run's settings (the
-    config its options are read from, `run_settings`). An old run config's name reads no config
-    file, so the evaluation entries' runs stay as they were: its settings are the code defaults
-    under `overrides`, and it has no effective config. Else the effective config, whose
-    `[limits]` give the run config its turn and spend caps, is the settings too."""
-    names = [value for value in given if value in CONFIG_NAMES]
-    if names:
-        if len(given) > 1:
+) -> tuple[RunConfig, EffectiveConfig]:
+    """The run config of the `--config` files and the effective config, whose `[layers]`,
+    `[limits]` and `[skills]` give the run config (`run_config.from_effective`) and whose other
+    keys the run's options (`run_settings`). An ablation's name is no file (ticket 146): the
+    evaluation entries pass its files."""
+    for value in given:
+        if value in LAYER_NAMES and not Path(value).is_file():
             parser.error(
-                f"--config {names[0]} is an old run config's name, which goes alone; give a "
-                f"file of that name as ./{names[0]}"
+                f"--config {value}: an ablation's name is the evaluation entries' only; give "
+                "config files (an evaluation passes evals/profiles/<benchmark>.toml and "
+                f"evals/profiles/layers/{value}.toml)"
             )
-        try:
-            config = load_config(names[0])
-            # No environment, no file: what the user keeps never reaches an evaluation.
-            settings = load_effective_config((), {}, overrides or {})
-        except (ValueError, ConfigFileError) as exc:
-            parser.error(str(exc))
-        return config, None, settings
     effective = effective_config(parser, given, workspace, overrides)
     check_policy(parser, effective)
-    return with_limits(load_config(effective), effective), effective, effective
-
-
-def with_limits(config: RunConfig, effective: EffectiveConfig) -> RunConfig:
-    """`config` with the turn and spend caps of `[limits]`."""
-    return dataclasses.replace(
-        config,
-        max_turns={
-            kind: int(setting(effective, f"limits.max_turns.{kind}", config.max_turns[kind]))
-            for kind in ("dbt", "query", "large")
-        },
-        max_budget_usd=float(setting(effective, "limits.max_budget_usd", config.max_budget_usd)),
-    )
+    try:
+        return load_config(effective), effective
+    except ValueError as exc:
+        parser.error(str(exc))
 
 
 def server_config(
@@ -590,7 +568,7 @@ def main(argv: list[str] | None = None) -> None:
     commands = parser.add_subparsers(dest="command", required=True)
 
     serve = commands.add_parser("mcp-server", help="serve the data tools over MCP stdio")
-    serve.add_argument("--config", required=True, action="append", help=OLD_CONFIG_HELP)
+    serve.add_argument("--config", required=True, action="append", help=CONFIG_HELP)
     add_database(serve, server=True)
     serve.add_argument(
         "--workspace", type=Path, help="keep the tools' file reads inside this directory"
@@ -636,7 +614,7 @@ def main(argv: list[str] | None = None) -> None:
     run_cmd.add_argument("--type", required=True, choices=("dbt", "query"))
     run_cmd.add_argument("--workspace", required=True, type=Path, help="working directory")
     add_database(run_cmd, server=False)
-    run_cmd.add_argument("--config", action="append", default=[], help=OLD_CONFIG_HELP)
+    run_cmd.add_argument("--config", action="append", default=[], help=CONFIG_HELP)
     run_cmd.add_argument("--events-dir", required=True, type=Path, help="where the event file goes")
     run_cmd.add_argument(
         "--data-source-name",
@@ -705,13 +683,12 @@ def main(argv: list[str] | None = None) -> None:
     )
     run_cmd.add_argument("--charts", action="store_true", help=CHARTS_HELP)
     # Ticket 144: a product run reuses the value dictionary of a catalog it has seen before; an
-    # evaluation entry passes this (an old run config's name implies it), so each trial builds
-    # its own as before.
+    # evaluation entry passes this (ticket 146), so each trial builds its own as before.
     run_cmd.add_argument(
         "--no-dictionary-cache",
         action="store_true",
         help="build the value dictionary afresh, as an evaluation does, rather than reuse one "
-        "built before on the same catalog (an old run config's name implies it)",
+        "built before on the same catalog",
     )
 
     check = commands.add_parser(
@@ -797,7 +774,7 @@ def main(argv: list[str] | None = None) -> None:
     # `run`'s are: started by hand, it may not open what the policy locks (a run's server gets
     # the choices `run` already checked, so it passes the same check).
     overrides = given_overrides(args) if args.command == "run" else server_overrides(args)
-    config, effective, settings = run_config(command, args.config, args.workspace, overrides)
+    config, settings = run_config(command, args.config, args.workspace, overrides)
     check_database(command, args)
     if args.command == "mcp-server":
         if args.workspace is not None and not args.workspace.is_dir():
@@ -841,7 +818,7 @@ def main(argv: list[str] | None = None) -> None:
         ).run("stdio")
         return
 
-    models = model_settings(run_cmd, effective, args.effort)
+    models = model_settings(run_cmd, settings, args.effort)
     if args.agent_timeout_sec is not None and not args.agent_timeout_sec > 0:
         run_cmd.error(f"--agent-timeout-sec must be positive, got {args.agent_timeout_sec}")
     if not args.workspace.is_dir():
@@ -853,9 +830,7 @@ def main(argv: list[str] | None = None) -> None:
         text = args.task_file.read_text()
     turn = conversation_turn(run_cmd, args)
     if args.duckdb is None and args.postgres_env is None:
-        if effective is None:
-            run_cmd.error("an old run config's name takes --duckdb or --postgres-env")
-        task = sources_task(run_cmd, args, text, effective)
+        task = sources_task(run_cmd, args, text, settings)
     else:
         task = Task(
             text=text,
@@ -866,18 +841,13 @@ def main(argv: list[str] | None = None) -> None:
             data_source=args.data_source_name,
         )
     # The run's own files from the config, which our MCP server and the stdio wrapper read.
-    scratch = None if effective is None else Path(tempfile.mkdtemp(prefix="data-agent-config-"))
+    scratch = Path(tempfile.mkdtemp(prefix="data-agent-config-"))
     try:
-        external = None
-        if effective is not None and scratch is not None:
-            external = config_mcp(run_cmd, effective, scratch)
-            config = server_config(config, effective, scratch, task)
-        outcome = run_task(
-            run_cmd, args, task, config, settings, effective, started, turn, external, models
-        )
+        external = config_mcp(run_cmd, settings, scratch)
+        config = server_config(config, settings, scratch, task)
+        outcome = run_task(run_cmd, args, task, config, settings, started, turn, external, models)
     finally:
-        if scratch is not None:
-            shutil.rmtree(scratch, ignore_errors=True)
+        shutil.rmtree(scratch, ignore_errors=True)
     print(outcome.answer)
     for error in outcome.errors:
         print(f"error: {error}", file=sys.stderr)
@@ -888,25 +858,19 @@ def main(argv: list[str] | None = None) -> None:
 
 
 def model_settings(
-    parser: argparse.ArgumentParser, config: EffectiveConfig | None, effort: str | None
+    parser: argparse.ArgumentParser, config: EffectiveConfig, effort: str | None
 ) -> ModelSettings:
-    """The run's models: the effective config's, or without one (an old run config's name) the
-    code defaults' and the environment's. Exit 2 when the main model's `efforts` do not take
-    `--effort` or `[limits].effort`, before any session starts. A missing key is the run's to
-    refuse (`agent.run`), after the arguments are checked."""
+    """The run's models, the effective config's. Exit 2 when the main model's `efforts` do not
+    take `--effort` or `[limits].effort`, before any session starts. A missing key is the run's
+    to refuse (`agent.run`), after the arguments are checked."""
     try:
-        models = (
-            ModelSettings.from_env(os.environ, require_key=False)
-            if config is None
-            else ModelSettings.from_config(config, os.environ, require_key=False)
-        )
+        models = ModelSettings.from_config(config, os.environ, require_key=False)
     except ConfigError as exc:
         parser.error(str(exc))
     if effort is not None and (error := models.effort_error(effort)):
         parser.error(f"--effort: {error}")
-    configured = None if config is None else config.value("limits.effort")
-    error = None if configured is None else models.effort_error(str(configured))
-    if config is not None and error:
+    configured = config.value("limits.effort")
+    if configured is not None and (error := models.effort_error(str(configured))):
         parser.error(f"{config.source('limits.effort')}: limits.effort: {error}")
     return models
 
@@ -929,7 +893,6 @@ def run_task(
     task: Task,
     config: RunConfig,
     settings: EffectiveConfig,
-    effective: EffectiveConfig | None,
     started: float,
     turn: ConversationTurn | None,
     external: ExternalServers | None,
@@ -944,13 +907,9 @@ def run_task(
         # reads it. A cancelled run is stopped by signal, so its stdin is read no more.
         steering = None if turn is None else stdin_lines(STDIN_FD)
         limits = run_source_limits(settings, task)
-        # A product run reuses its value dictionaries; an evaluation (an old run config's name, or
-        # `--no-dictionary-cache`) builds each afresh.
-        cache = (
-            None
-            if args.no_dictionary_cache or effective is None
-            else dictionary_cache_dir(os.environ)
-        )
+        # A product run reuses its value dictionaries; an evaluation (`--no-dictionary-cache`,
+        # which every evaluation entry passes) builds each afresh.
+        cache = None if args.no_dictionary_cache else dictionary_cache_dir(os.environ)
         outcome = asyncio.run(
             run(
                 task,

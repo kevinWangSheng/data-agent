@@ -200,3 +200,12 @@
 2. 模型有一项单价是 0 时，不给 SDK 备用上限，只剩价格表的上限（SDK 用自己的兜底价会提前停）。
 3. `small`/`verifier` 写了和 `main` 不同的端点或密钥时拒绝（退出码 2，点名键），不悄悄忽略。
 4. `DATA_AGENT_MODEL` 盖过了文件里设的 `[roles].main` 时，运行打一条警告（stderr 加 `warning` 事件），`config show` 也标出来；优先级不变。
+
+## 主会话定（2026-11-28，照"主会话只编排、推不出的选择记下供人事后看"；人可推翻）
+
+1. **SDK 备用上限的算法**（145 退回第 2 轮，Codex P2）：每项单价的比例取 max(兜底价, 本模型价) ÷ 本模型价，输入一侧先乘缓存写入系数 1.25。和 145 验收第 4 条"按兜底价与该模型价之比的最大值放大"字面不同，只在所有单价都不低于兜底价（Claude 模型）时有差别；保住"备用上限不先于预算停下"的本意，DeepSeek 默认值和所有验收断言不变。
+2. **`config show` 选看工作区作用域的参数叫 `--im-workspace`**（157 交回第 1 条）：`--workspace DIR` 保留 143 的意思（找项目级配置的目录，141 已钉）；工作区按 S5 可以是 Slack 工作区、Discord 服务器或一个 Telegram bot，名字不写死 Slack。158 照这个名字做。
+3. **覆盖记进 `config` 事件**（157 交回第 2 条）：161 加 Blocked by 146；157 在退回时补一条读真实 `config` 事件的验收测试（标 `TICKET_161`，事件格式照 141 的 `test_config_event.py`），现有"断言每回合 `--config` 文件内容"的替代断言保留。
+4. **157 提的契约细节照提议定**（定的细节第 17 条）：路由 `/auth/slack/login`、`/auth/slack/callback`、`/auth/token`、`GET /api/me`、`/api/settings`（含 `/history`、`/use-file`）；OIDC `state` 不对 400、没登记的工作区 403；Cookie `data_agent_session`，`HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=604800`；覆盖语法 `model= / effort= / source= / mcp=a,b` 放消息开头、空格分隔、`=default` 撤销、只有覆盖没有正文的消息只确认不起回合；看不到的运行 403；新键 `chat.sources`、`chat.mcp`、`chat.require_mention`、`instructions.text`、`[server].db_path`、`[server].org_admins`、`[server].public_url`、`[policy].max_budget_usd`、`[policy].behavior_admins_only`、`[im.slack].team_id`。
+5. **157 的反向检查缺口**：160–162 组没有参考实现可做反向检查，接受；合并前的上下文干净复核专门查这三组有没有恒真或误报的守门。
+6. **docs 和工作区互相包含时拒绝开跑**（148 交回）：照"调研后定"第 3 条（docs 留在工作区外、只读）；Docker 工作区挂载可写，docs 包在工作区里就保证不了只读。报错写明把 docs 移到工作区外。

@@ -71,10 +71,10 @@ Branch: worktree-145-model-settings
 
 ## Ledger
 
-- Attempts: 4（前两次被内存不足中断；退回第 1 轮修复 1 次）
-- Review rounds: 4（首轮：da-review 1 轮，eng:code-review 1 轮加 1 次后续修复；退回第 1 轮：da-review 1 轮，eng:code-review 1 轮）
+- Attempts: 5 (two runs interrupted by low memory; return round 1 fixed once; return round 2 fixed once)
+- Review rounds: 6 (first round: da-review 1 round, eng:code-review 1 round plus 1 follow-up fix; return round 1: da-review 1 round, eng:code-review 1 round; return round 2: da-review 1 round, eng:code-review 1 round)
 - Model spend: $0
-- Outcome: 两条退回项已修，da-review 的 2 条已修；`make check` 通过；(c)(d) 真实运行待主会话代跑
+- Outcome: the return round 2 item is fixed; da-review's 1 P2 is fixed; eng:code-review's 2 findings and 2 cleanups are fixed; `make check` passes
 - Human review minutes: —
 
 ## Comments
@@ -189,3 +189,31 @@ Branch: worktree-145-model-settings
   4. **`da-review main`**（输出 `/tmp/145-merge-review.txt`）：只有 1 条 P2，和退回第 2 轮第 1 条是同一个问题。
      - 内容：`classify.py:544-545` 没有账本时分类批次串行，Codex 本地复现 500 行、10 批、最多同时 1 批。
      - `classify.py` 不在冲突里，所以合并解冲突部分没有意见。这条留给退回第 2 轮修。
+- 2026-11-28 (ticket agent, opus-5-5, return round 2 fix):
+  1. **Merged origin/main**: brought in `f80842f` (ticket file only), no conflicts.
+  2. **Return round 2: without a ledger, classify batches ran serially.** Fixed in `8e1603f`.
+     - Fix: `classify.py` adds `budgeted = setup.ledger is not None`. The submit condition becomes `not budgeted or per_call is not None or not running`. With no ledger, the first batch no longer runs alone to learn a call's cost, and up to `MAX_CONCURRENT_BATCHES` run at once. With a ledger the condition is exactly as before. The docstring is updated to match.
+     - Test that fails before the fix: `tests/test_classify.py::test_without_a_ledger_batches_run_concurrently`. A fake model call records how many batches are in flight, and a two-party `threading.Barrier` meets them. Before the fix the result was `assert 1 > 1` (peak 1). After the fix it passes.
+  3. **`da-review main`** (`/tmp/145-r2-review.txt`) gave 1 P2. It is real and fixed (`05a3682`, `c127e01`).
+     - [P2] `agent.backstop_usd` scaled each rate by fallback ÷ ours. For a configured Claude model priced above the CLI fallback (Opus 4.1 at 15 / 1.5 / 75), a $1 budget gave the SDK a backstop of only $0.42, so the run stopped before reaching its budget.
+     - Fix: each rate's ratio is now max(fallback, ours) ÷ ours. On input, "ours" is first multiplied by `SDK_CACHE_WRITE_FACTOR = 1.25`, because our input rate also covers cache writes and the CLI bills those at 1.25× input (the source of the fallback table's $6.25 / $5).
+     - Before the fix, the Opus test value was `0.4167`. It is now 1.25. In the mixed-price case (one rate below the fallback) the backstop is still scaled by that rate's ratio.
+     - When any rate is below the fallback, the result is the same as before. So the DeepSeek defaults, the acceptance test's 3.125, and the 141 snapshot gate (`max_budget_usd: 83.33…`) are all unchanged.
+     - The `docs/setup.md` "花费" entry gained a sentence: a Claude model should be filled in at its real price.
+  4. **`eng:code-review main`** (this round's diff, opus, Standards and Spec):
+     - Spec: the return item is fully covered. With a ledger, behaviour is unchanged. No acceptance test or fixture was changed.
+     - Both reviewers noted that the first version of the backstop fix gave Opus exactly 1.0×, so a run heavy in cache writes could still be stopped slightly early by the SDK. Fixed in `c127e01` with the cache-write factor. This ticket's own unit test `test_a_free_rate_leaves_no_backstop` used to assert 1.0 for a model priced exactly at the fallback; it now asserts 1.25 (a looser backstop). It is not an acceptance test.
+     - Standards: no hard violations. Fixed: renamed `gated` to `budgeted`; `contextlib` is now imported one way only (`from contextlib import asynccontextmanager, suppress`).
+     - Not fixed:
+       - Hand-zipping the `Price` fields: this is the existing pattern, and adding a helper is beyond this round.
+       - The 2 s barrier timeout in the test: it only costs time when the test fails, and passing is unaffected.
+  5. **Needs the main session's confirmation (a new rule the spec didn't state):** the backstop fix departs from the literal text of acceptance item 4, "by the largest ratio of the CLI's fallback rates to the model's". It differs only when every rate is at or above the fallback (Claude models). No assertion changes. Record it as an accepted deviation, or give it to a follow-up ticket.
+  6. **Known limitations:**
+     - The 1.25 factor is the CLI's 5-minute cache-write rate. Whether the bundled CLI uses 1-hour cache writes (2×) for Claude models is unconfirmed. It does not affect today's DeepSeek defaults.
+     - A Claude model filled in below its CLI price still gets a backstop that is too low. `docs/setup.md` says to fill in the real price.
+  7. **Evidence:**
+     - `make check`: `3701 passed, 3 skipped, 81 deselected, 65 xfailed`; web `454 passed`; `exit=0`. Output is in `/tmp/145-r2-final-check.txt`.
+     - `uv run pytest tests/test_model_settings.py tests/acceptance/test_config_models.py -q`: `30 passed`.
+     - `git diff origin/main...HEAD -- tests/acceptance tests/fixtures | grep '^[-+]' | grep -v '^[-+][-+]'`: only the 5 lines of `TICKET_145 = pytest.mark.xfail(...)`, `pytestmark = TICKET_145` and one blank line are deleted.
+     - No real run this round: the fix is in concurrency and cap arithmetic, which the unit tests cover. If you want to confirm the speedup, run classify with an unpriced model and check the timing of concurrent requests to the endpoint.
+- 2026-11-28（主会话）：退回第 2 轮核查：CI 绿、Codex 当前 head 无意见（`c127e01`）。备用上限算法和验收第 4 条字面不同，主会话按本意接受（`decisions.md`"主会话定"第 1 条）。146 已合入（PR #155），本分支又在 `docs/setup.md`、`agent.py`、`cli.py` 冲突：**接着做：合并 origin/main、解冲突**（146 的 `config` 事件、`[skills].preload`、评测入口的 `--config` 两个文件和 `--no-dictionary-cache` 都保留；注意本工单的 `DATA_AGENT_MODEL` 警告事件不能把 `config` 挤出第二个事件的位置）。不算退回轮次。

@@ -10,8 +10,8 @@ from typing import Any
 import pytest
 from claude_agent_sdk import HookMatcher
 from claude_agent_sdk.types import HookEvent
+from run_configs import load_config
 
-from data_agent.run_config import load_config
 from data_agent.verifier_v2 import parse_report, record_report, run_hooks, stop_decision
 from data_agent.verifier_v2.dispatch import UNVERIFIED_HEADING
 from data_agent.verifier_v2.hooks import MAX_OUTSTANDING_DISPATCHES

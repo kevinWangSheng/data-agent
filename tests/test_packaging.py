@@ -82,16 +82,31 @@ def test_installed_wheel_loads_its_skills(tmp_path: Path, installed_wheel: Path)
     assert Path(proc.stdout.strip()).is_relative_to(installed_wheel)
 
 
-def test_installed_wheel_loads_every_run_config(tmp_path: Path, installed_wheel: Path) -> None:
+def test_installed_wheel_loads_every_evaluation_config(
+    tmp_path: Path, installed_wheel: Path
+) -> None:
+    """Every benchmark's base config with every layer file loads from the wheel, its Skill
+    directory inside the wheel: `full-old-skill`'s path, counted from the layer file, lands on the
+    packaged skills-frozen/ (ticket 146)."""
     probe = (
-        "from data_agent.run_config import CONFIG_NAMES, load_config; "
-        "configs = [load_config(name) for name in CONFIG_NAMES]; "
-        "assert len(configs) == 6, CONFIG_NAMES; "
-        "print(*{c.skills_dir for c in configs}, sep='\\n')"
+        "from data_agent.run_config import BENCHMARKS, LAYER_NAMES, PROFILES_DIR, load_config, "
+        "profile_config; "
+        "assert len(LAYER_NAMES) == 6, LAYER_NAMES; "
+        "configs = {(b, n): load_config(profile_config(b, n)) "
+        "for b in BENCHMARKS for n in LAYER_NAMES}; "
+        "print(PROFILES_DIR); "
+        "print(configs['data-eng-bench', 'full-old-skill'].skills_dir); "
+        "print(*{c.skills_dir for c in configs.values()}, sep='\\n')"
     )
     proc = run_installed(tmp_path, installed_wheel, probe)
     assert proc.returncode == 0, proc.stderr
-    assert all(Path(line).is_relative_to(installed_wheel) for line in proc.stdout.splitlines())
+    profiles, frozen, *dirs = proc.stdout.splitlines()
+    assert Path(profiles) == installed_wheel / "data_agent" / "evals" / "profiles"
+    assert (
+        Path(frozen).resolve()
+        == (installed_wheel / "data_agent" / "skills-frozen" / "fa6028eef62b").resolve()
+    )
+    assert all(Path(line).resolve().is_relative_to(installed_wheel.resolve()) for line in dirs)
 
 
 def test_installed_wheel_reports_the_commit_it_was_built_from(

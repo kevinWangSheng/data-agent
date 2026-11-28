@@ -1,0 +1,57 @@
+# data-eng-bench: dbt tasks on DuckDB (Harbor); also `evals jaffle`'s dbt cases on Postgres.
+#
+# An evaluation's base config (.scratch/product-config/spec.md "评测配置文件"; ADR-0011), in the
+# format of a user's config.toml. Every evaluation entry passes it as the first `--config` of
+# `data-agent run`, then a layer file (layers/<ablation>.toml), which wins. Migration step 1
+# (decisions.md Q5): each value reproduces what the runs did before the config files, so the
+# snapshot guard (tests/acceptance/test_config_snapshot.py) stays equal. No ${VAR} reference:
+# the hosts load these files without the model's variables (evals.ablate's request hash).
+
+[layers]
+skill = true
+verifiers = true
+context = true
+
+[models.deepseek-flash]
+base_url = "https://api.deepseek.com/anthropic"
+input_price = 0.30
+cache_read_price = 0.006
+output_price = 1.2
+
+[models.deepseek-v4-pro]
+base_url = "https://api.deepseek.com/anthropic"
+input_price = 1.32
+cache_read_price = 1.32
+output_price = 3.96
+
+[roles]
+main = "deepseek-flash"
+
+[limits]
+max_budget_usd = 1.0
+
+[limits.max_turns]
+dbt = 200
+query = 50
+# A query on a large database (SignalPilot's 75); evals/dab.py says what is large.
+large = 75
+
+# Every Skill of the task type in the system prompt and the Skill tool off, as before the Skill
+# tool (migration step 1). A dialect Skill stands for the dialect Skill of each of the run's
+# databases (duckdb-sql on DuckDB, postgres-sql on jaffle's Postgres).
+[skills]
+dirs = []
+preload = ["dbt-workflow", "dbt-write", "dbt-debugging", "duckdb-sql"]
+tool = false
+
+# No user MCP server or plugin reaches an evaluation (spec Q4).
+[mcp]
+claude_code_config = false
+
+[plugins]
+dirs = []
+enabled = []
+
+# An evaluation stays offline (AGENTS.md: no --network on any evaluation entry).
+[policy]
+network = false

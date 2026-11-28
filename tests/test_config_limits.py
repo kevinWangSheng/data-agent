@@ -12,10 +12,11 @@ import duckdb
 import pytest
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import CallToolResult, TextContent
+from run_configs import load_config
 
 from data_agent import agent, cli, sandbox
 from data_agent.config import ConfigFileError, EffectiveConfig, load_effective_config
-from data_agent.run_config import load_config
+from data_agent.run_config import profile_files
 
 
 def write(path: Path, text: str) -> Path:
@@ -206,13 +207,13 @@ def test_every_turn_cap_comes_from_the_limits(tmp_path: Path) -> None:
     config = load(
         write(tmp_path / "config.toml", "[limits.max_turns]\ndbt = 9\nquery = 8\nlarge = 7\n")
     )
-    limited = cli.with_limits(load_config(config), config)
+    limited = load_config(config)
     assert limited.max_turns == {"dbt": 9, "query": 8, "large": 7}
 
 
 def test_without_limits_the_turn_caps_are_todays() -> None:
     config = load()
-    limited = cli.with_limits(load_config(config), config)
+    limited = load_config(config)
     assert limited.max_turns == {"dbt": 200, "query": 50, "large": 75}
     assert limited.max_budget_usd == 1.0
 
@@ -326,11 +327,16 @@ def test_a_product_run_gets_the_cache_and_an_evaluation_none(
     config = write(tmp_path / "config.toml", "[layers]\nskill = true\n")
     assert exit_of(run_argv(tmp_path, shop)) == 0
     assert exit_of(run_argv(tmp_path, shop, "--config", str(config))) == 0
-    # An evaluation names an old run config (`evals/`), or turns the cache off.
-    assert exit_of(run_argv(tmp_path, shop, "--config", "full")) == 0
-    assert exit_of(run_argv(tmp_path, shop, "--config", str(config), "--no-dictionary-cache")) == 0
+    # An evaluation (`evals/`) gives its config files and turns the cache off (ticket 146);
+    # its files alone do not.
+    files = [
+        arg for path in profile_files("data-eng-bench", "full") for arg in ("--config", str(path))
+    ]
+    assert exit_of(run_argv(tmp_path, shop, *files, "--no-dictionary-cache")) == 0
+    assert exit_of(run_argv(tmp_path, shop, *files)) == 0
     caches = [kwargs["dictionary_cache"] for kwargs in run_kwargs]
-    assert caches == [tmp_path / "xdg" / "data-agent" / "dictionaries"] * 2 + [None, None]
+    product = tmp_path / "xdg" / "data-agent" / "dictionaries"
+    assert caches == [product, product, None, product]
 
 
 def test_the_deadline_margin_is_the_longest_query_timeout(

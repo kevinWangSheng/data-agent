@@ -12,6 +12,7 @@ import pytest
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 from mcp.types import CallToolResult, TextContent
+from run_configs import layer_path
 
 from data_agent import verifier_tools
 from data_agent.db_facts import load_catalog
@@ -45,7 +46,7 @@ def project(tmp_path: Path) -> Path:
 async def mcp_server(db: Path, *extra: str) -> AsyncIterator[ClientSession]:
     params = StdioServerParameters(
         command=str(DATA_AGENT),
-        args=["mcp-server", "--config", "full", "--duckdb", str(db), *extra],
+        args=["mcp-server", "--config", layer_path("full"), "--duckdb", str(db), *extra],
         env=dict(os.environ),
     )
     async with stdio_client(params) as (read, write), ClientSession(read, write) as session:

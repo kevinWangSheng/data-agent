@@ -18,6 +18,7 @@ import pytest
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 from mcp.types import CallToolResult, TextContent
+from run_configs import layer_path, load_config
 
 from data_agent import agent
 from data_agent.agent import Task
@@ -31,7 +32,6 @@ from data_agent.context_tools import (
     build_interruptible,
 )
 from data_agent.gateway import DuckDBGateway, DuckDBSession, QueryResult
-from data_agent.run_config import load_config
 
 SHOP_SQL = Path(__file__).resolve().parent / "fixtures" / "shop.sql"
 DATA_AGENT = Path(sys.executable).with_name("data-agent")
@@ -383,7 +383,9 @@ async def test_server_searches_the_dictionary_file_it_is_given(tmp_path: Path) -
     planted = {"ref": "main.t", "column": "kind", "distinct": 1, "values": [["planted", 3]]}
     data["entries"] = [planted]
     path.write_text(json.dumps(data))
-    async with mcp_server("--config", "full", "--duckdb", str(db), "--dictionary", str(path)) as s:
+    async with mcp_server(
+        "--config", layer_path("full"), "--duckdb", str(db), "--dictionary", str(path)
+    ) as s:
         result = await s.call_tool("dictionary_search", {"keyword": "plant"})
     assert "main.t.kind: 'planted' (3)" in text_of(result)
 
@@ -391,7 +393,7 @@ async def test_server_searches_the_dictionary_file_it_is_given(tmp_path: Path) -
 async def test_standalone_server_builds_at_startup_and_searches_without_the_file(
     shop: Path,
 ) -> None:
-    async with mcp_server("--config", "full", "--duckdb", str(shop)) as session:
+    async with mcp_server("--config", layer_path("full"), "--duckdb", str(shop)) as session:
         shop.rename(shop.with_name("gone.duckdb"))
         result = await session.call_tool("dictionary_search", {"keyword": "gold"})
     assert "raw.customers.tier: 'Gold' (2)" in text_of(result)
@@ -448,5 +450,5 @@ async def test_run_without_the_context_layer_builds_no_dictionary(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, config: str
 ) -> None:
     events, options = await run_config(monkeypatch, tmp_path, config)
-    assert [event["type"] for event in events] == ["version", "task", "answer", "result"]
+    assert [event["type"] for event in events] == ["version", "config", "task", "answer", "result"]
     assert "--dictionary" not in options.mcp_servers["data"]["args"]

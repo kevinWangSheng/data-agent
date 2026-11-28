@@ -13,10 +13,10 @@ import anyio
 import pytest
 from claude_agent_sdk import ClaudeAgentOptions, CLIConnectionError
 from claude_agent_sdk._internal.transport.subprocess_cli import SubprocessCLITransport
+from run_configs import load_config
 
 from data_agent import agent
 from data_agent.agent import ConversationTurn, Task
-from data_agent.run_config import load_config
 
 SETTINGS = agent.ModelSettings.from_env({"DATA_AGENT_API_KEY": "sk-test"})
 

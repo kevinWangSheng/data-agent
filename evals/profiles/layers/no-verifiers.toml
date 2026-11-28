@@ -1,0 +1,5 @@
+# Ablation: full with the verifier subagents and their tools off.
+[layers]
+skill = true
+verifiers = false
+context = true

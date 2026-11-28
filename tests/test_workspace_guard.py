@@ -8,10 +8,10 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from run_configs import load_config
 
 from data_agent import agent
 from data_agent.agent import ModelSettings, Task
-from data_agent.run_config import load_config
 from data_agent.workspace_guard import GREP_TYPES, credential_files, workspace_guard
 
 
