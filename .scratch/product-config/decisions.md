@@ -214,3 +214,4 @@
 9. **"交给运行"的检验方式**（157 第 2 轮）：设置作用到运行，用运行自己的启动参数重跑 `data-agent run`、在 SDK 客户端处看会话（MCP 服务器、数据服务器的参数和配置文件、提示词）来查；所以 158/161 要在运行的参数和配置里落实，不只在网页或 IM 进程里。频道关掉的数据源也不写进数据服务器的 `--config` 文件（纵深防御；spec S1/S4 只说频道挑数据源、消息不能新开访问）。
 10. **插件自带的 MCP 服务器**（147 退回第 1 轮，Codex P2）：先拒绝声明了 MCP 服务器的插件（插件里的 `.mcp.json` 或清单的 `mcpServers`），退出 2、点名插件和文件。理由：挂了 Claude Code 服务器时 `strict_mcp_config` 关着，插件的 stdio 服务器可能被 CLI 起来、拿到 CLI 的整个环境，且它的工具不在允许列表里（`dontAsk` 下会被拒，用不了）。"支持插件的 MCP 服务器（定允许列表规矩、实测 CLI 的命名）"进后续清单。
 11. **153 交回的理解**：cloud 下 `web --network` 也拒（联网只能在配置文件里开，Q7）；文件写 `[policy].dbt_target = "task"` 解开 cloud 的 dbt 锁（Q7"默认锁定"）；cloud 下 `mcp-server --sandbox local` 也拒；`/openapi.json`、`/docs`、`/redoc` 不要凭据（只有路由形状），要不要关归 159。
+12. **文件工具可读 Skill 和插件目录**（147 退回第 2 轮，Codex）：Skill 工具开时，`workspace_guard` 的 `read_dirs` 加上每个 Skill 挂载（Skill 写的路径和真实路径）和启用的插件目录；只读，凭据文件照旧拒绝。Skill 要读自己的文件；本地运行不对这些目录查 DuckDB 文件，同 148 的 docs。
