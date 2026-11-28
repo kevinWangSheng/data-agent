@@ -163,6 +163,9 @@ allowed_users = ["U012ABCDEF"]
   - 系统提示词写出它的绝对路径（`Docs: <路径>`）；
   - 文件工具的守卫让 Read、Glob、Grep 进这个目录，Write、Edit 拒绝；目录里的凭据文件（`.env*`、密钥等，和工作区同一套规则）照样不能读，Grep 要带跳过它们的过滤；
   - Docker 沙箱把它只读挂到 `/docs/<名字>`（名字里路径不能用的字符换成 `-`），提示词一并写出这个路径。目录里有凭据文件或 DuckDB 文件、或路径里有逗号时，Docker 运行拒绝开跑。local 沙箱直接用宿主路径（local 只用在本身就是隔离容器的地方）。
+  - Docker 运行还拒绝本次运行自己的 DuckDB 文件（不管叫什么名字）在 docs 目录里。
+  - docs 目录和工作区互相包含（含相同）时，任何沙箱后端都拒绝开跑：在工作区里的 docs 能被文件工具和沙箱改掉，就不再只读。CLI 在 dbt 项目里跑、docs 又是项目的 `docs/` 时，要把 docs 放到项目外。
+  - 网页 dbt 运行复制 `dbt_project` 时跳过 docs 目录（和指向它的链接），agent 读原处的；`dbt_project` 就是 docs 目录或在它里面时，提交返回 400。
   - 开跑前检查它是一个目录，不是就退出码 2。
   - 已知限制：小文件不自动放进提示词，要放进提示词的内容写进 `description` 或 `[instructions].files`。
 
