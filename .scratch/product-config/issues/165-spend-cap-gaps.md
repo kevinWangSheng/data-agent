@@ -1,6 +1,6 @@
 # 165 — 花费上限的两个缺口与模型设置的遗留（145 之后）
 
-Status: in-review
+Status: in-progress
 Blocked by: 145
 Spec: ../spec.md
 Claimed by: claude (opus 5.5, ticket agent)
@@ -90,3 +90,6 @@ Branch: worktree-165-spend-cap-gaps
 - **Final:** `make check` exit 0 (3829 passed, 3 skipped, 42 xfailed; basedpyright 0 errors; web 465 passed).
 - **Merge order:** main has moved since this branch started (157 merged). As you said, 153 and 147 also change `agent.py`/`cli.py`; whichever merges later rebases.
 - 2026-11-28（主会话）：`web/launcher.py` 一行（运行文件只写用户写的键）接受；DAB 不打覆盖警告记为已知限制。第 1 条和验收标准（花费超过预算时运行停下）不符，等 PR 上 Codex 意见一起退回。
+- 2026-11-28（主会话）：PR #161 CI 绿；Codex GitHub app 1 条 P1（`web/launcher.py` 超出 Authority）：不是代码缺陷，主会话已接受这处例外（上一条 Comment），不修。**退回（第 1 轮）：在原分支 `worktree-165-spend-cap-gaps` 上接着修**：
+  1. **第 1 条没达到验收标准**（"两件同时发生，花费超过预算时运行停下"）：现在转录读不到时价格表上限仍开，但不计那个验证器自己的花费，主调用便宜、验证器贵且转录一直读不到时会超出预算。改成：**没有 SDK 备用上限、又有验证器转录读不到时，停下运行**（`terminal_reason` 写明原因，事件和 stderr 说清"验证器 X 的花费读不到、这次运行没有别的上限"）；有 SDK 备用上限时行为不变。配修复前会失败的单元测试；`docs/setup.md` 的已知限制改成这一行为。
+  - 先 merge origin/main（153 已合入）。
