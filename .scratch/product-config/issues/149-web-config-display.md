@@ -1,6 +1,6 @@
 # 149 — 网页：运行详情显示生效配置（哈希、配置文件名、可展开的完整配置）
 
-Status: in-review
+Status: in-progress
 Blocked by: 146
 Spec: ../spec.md（"生效配置的记录（Q6）"最后一条）
 Claimed by: —
@@ -108,3 +108,8 @@ Branch: —
   - **Notes for later:**
     - Online replay: `evals/export.py` scrubs every exported file with `evals scrub`'s rules (`--home`, `--user`, `--hostname`). The absolute paths in `config.files` and `file_hashes` get the same scrub. This ticket did not change the export.
     - `git diff HEAD...main --stat -- web/src/run-view web/src/run-page` is empty: main has not touched these two directories, so the merge should not conflict there.
+- 2026-11-28（主会话）：前端工单，PR #159 由上下文干净的 Opus 子 agent 审（不走 Codex）：无 must-fix，字段映射、旧运行、多个 `config` 事件、在线回放、Authority 都对。**退回（第 1 轮）：在原分支 `worktree-149-web-config-display` 上接着修**：
+  1. **should-fix**：`web/src/run-page/EffectiveConfig.tsx:54` 的 "effective config (TOML)" 默认收起却看不出能点开（`index.css:697-703` 隐藏了原生箭头，这里没有 `<Caret />`）。照 `Detail.tsx:445` 加 `<Caret />` 和 `flex items-center gap-1`；配测试。
+  2. nit（顺手）：复制按钮的可访问名称只有 "Copy"（`CopyButton` 的 `label` 同时是 `aria-label`），改成 `label="Copy hash"`。
+  3. nit（顺手）：`model.test.ts` 加一条：有多个 `config` 事件时取第一个（`model.ts:382-386`）。
+  4. 截图换成真实运行：146 的冒烟运行事件文件在主会话 scratchpad（路径见派工提示），挑一个带 `config` 事件的（如 DAB 那个），复制到临时 runs 目录用 `data-agent web` 打开截图；截图里不出现密钥（事件里的密钥已打码）。
