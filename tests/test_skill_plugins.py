@@ -545,3 +545,109 @@ def test_only_the_mounted_plugin_directories_are_checked(tmp_path: Path) -> None
     )
     with pytest.raises(agent.ConfigError, match=r"plugins\.dirs .*other"):
         agent.check_skill_mounts(task, config_of(tmp_path, f"[plugins]\ndirs = {dirs}\n"))
+
+
+# --- Review fixes (PR #157, returned round 2) -----------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("dialects", "preload", "disabled", "named"),
+    [
+        (("postgres",), ["duckdb-sql"], ["postgres-sql"], "postgres-sql"),
+        (("postgres",), ["duckdb-sql"], ["data-agent:postgres-sql"], "postgres-sql"),
+        (("duckdb", "postgres"), ["sql-workflow", "duckdb-sql"], ["postgres-sql"], "postgres-sql"),
+        (("duckdb", "postgres"), ["postgres-sql"], ["data-agent:duckdb-sql"], "duckdb-sql"),
+    ],
+)
+def test_a_preload_whose_dialect_swap_names_a_disabled_skill_is_refused(
+    tmp_path: Path, dialects: tuple[str, ...], preload: list[str], disabled: list[str], named: str
+) -> None:
+    """Codex on return 1: the config check compares the names as written, so `duckdb-sql`
+    preloaded and `postgres-sql` disabled passes it, and a Postgres run then swaps in the Skill
+    disabled names and puts its whole text in the system prompt. Refused, not skipped."""
+    config = config_of(
+        tmp_path, f"[skills]\npreload = {json.dumps(preload)}\ndisabled = {json.dumps(disabled)}\n"
+    )
+    with pytest.raises(agent.ConfigError, match=rf"skills\.preload: {named}\b.*skills\.disabled"):
+        agent.injected_skills("query", config, dialects)
+
+
+def test_a_preload_whose_dialect_swap_leaves_out_the_disabled_skill_is_kept(
+    tmp_path: Path,
+) -> None:
+    config = config_of(tmp_path, '[skills]\npreload = ["postgres-sql"]\ndisabled = ["duckdb-sql"]')
+    assert agent.injected_skills("query", config, ("postgres",)) == ("postgres-sql",)
+
+
+async def test_a_run_whose_preload_swaps_in_a_disabled_skill_is_refused_before_its_events(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(agent, "query", lambda **_: pytest.fail("the session started"))
+    config = config_of(tmp_path, '[skills]\npreload = ["postgres-sql"]\ndisabled = ["duckdb-sql"]')
+    db = tmp_path / "x.duckdb"
+    duckdb.connect(str(db)).close()
+    (tmp_path / "ws").mkdir()
+    task = Task(text="q", type="query", workspace=tmp_path / "ws", duckdb=db)
+    env = {"DATA_AGENT_API_KEY": "sk-test", "DATA_AGENT_BASE_URL": "https://llm.example/x"}
+    with pytest.raises(agent.ConfigError, match=r"skills\.preload: duckdb-sql"):
+        await agent.run(task, config, tmp_path / "events", env, sandbox="local")
+    assert not (tmp_path / "events").exists()
+
+
+def plugin_with_servers(tmp_path: Path, how: str) -> tuple[Path, Path]:
+    """A copy of the user plugin declaring an MCP server `how`: in `.mcp.json` or in its
+    manifest's `mcpServers`; and the file that declares it."""
+    plugin = tmp_path / "acme"
+    shutil.copytree(PLUGIN, plugin)
+    servers = {"acme": {"command": "acme-mcp"}}
+    if how == "file":
+        declared = plugin / ".mcp.json"
+        declared.write_text(json.dumps({"mcpServers": servers}))
+    else:
+        declared = plugin / ".claude-plugin" / "plugin.json"
+        manifest = json.loads(declared.read_text())
+        declared.write_text(json.dumps({**manifest, "mcpServers": servers}))
+    return plugin, declared
+
+
+@pytest.mark.parametrize("tool", ["true", "false"])
+@pytest.mark.parametrize("how", ["file", "manifest"])
+def test_a_plugin_declaring_mcp_servers_is_refused(tmp_path: Path, how: str, tool: str) -> None:
+    """decisions.md 主会话定 10: the CLI may start a plugin's stdio server with its whole
+    environment, and its tools are not in the allow list; refused until that is supported."""
+    plugin, declared = plugin_with_servers(tmp_path, how)
+    config = config_of(
+        tmp_path, f"[skills]\ntool = {tool}\n\n[plugins]\ndirs = [{json.dumps(str(plugin))}]\n"
+    )
+    with pytest.raises(agent.ConfigError, match="'acme-tools'") as raised:
+        agent.run_plugins(config, None)
+    assert str(declared) in str(raised.value)
+    with pytest.raises(agent.ConfigError, match="'acme-tools'"):
+        agent.check_plugin_servers(config)
+
+
+def test_a_plugin_enabled_leaves_out_may_declare_mcp_servers(tmp_path: Path) -> None:
+    plugin, _ = plugin_with_servers(tmp_path, "file")
+    (plugin / ".claude-plugin" / "plugin.json").write_text('{"name": "other"}')
+    dirs = json.dumps([str(PLUGIN), str(plugin)])
+    config = config_of(tmp_path, f'[plugins]\ndirs = {dirs}\nenabled = ["acme-tools"]\n')
+    agent.check_plugin_servers(config)
+    plugins = agent.run_plugins(config, None)
+    assert plugins is not None
+    assert plugin not in plugins.paths
+
+
+async def test_a_run_with_a_plugin_declaring_mcp_servers_is_refused_before_its_events(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(agent, "query", lambda **_: pytest.fail("the session started"))
+    plugin, declared = plugin_with_servers(tmp_path, "file")
+    config = config_of(tmp_path, f"[plugins]\ndirs = [{json.dumps(str(plugin))}]\n")
+    db = tmp_path / "x.duckdb"
+    duckdb.connect(str(db)).close()
+    (tmp_path / "ws").mkdir()
+    task = Task(text="q", type="query", workspace=tmp_path / "ws", duckdb=db)
+    env = {"DATA_AGENT_API_KEY": "sk-test", "DATA_AGENT_BASE_URL": "https://llm.example/x"}
+    with pytest.raises(agent.ConfigError, match=str(declared)):
+        await agent.run(task, config, tmp_path / "events", env, sandbox="local")
+    assert not (tmp_path / "events").exists()

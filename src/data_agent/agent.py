@@ -1798,18 +1798,29 @@ def skill_names(task_type: str, dialects: Sequence[str]) -> tuple[str, ...]:
 def injected_skills(task_type: str, config: RunConfig, dialects: Sequence[str]) -> tuple[str, ...]:
     """The Skills the main agent's system prompt holds, in order; none when the layer is off.
     `[skills].preload` names them when set (an evaluation's config), its dialect Skill swapped for
-    those of `dialects`; unset, the task type's (`skill_names`)."""
+    those of `dialects`; unset, the task type's (`skill_names`). ConfigError when the swapped
+    preload names a Skill `[skills].disabled` names (`disabled_skill`): the config check
+    (`config.check_skill_keys`) sees the names only as written, before the run's databases."""
     if not config.skill:
         return ()
+    disabled = setting_list(config, "skills.disabled")
     if config.preload is None and skill_tool(config):
         workflow = WORKFLOW_SKILLS[task_type]
-        off = disabled_skill(f"{PLUGIN_NAME}:{workflow}", setting_list(config, "skills.disabled"))
+        off = disabled_skill(f"{PLUGIN_NAME}:{workflow}", disabled)
         return () if off else (workflow,)
     if config.preload is None:
         return skill_names(task_type, dialects)
-    return with_dialects(
+    names = with_dialects(
         config.preload, [DIALECT_SKILLS[d] for d in dialects], DIALECT_SKILLS.values()
     )
+    off = [name for name in names if disabled_skill(f"{PLUGIN_NAME}:{name}", disabled)]
+    if off:
+        raise ConfigError(
+            f"skills.preload: {', '.join(off)} (the run's dialect Skill for "
+            f"{', '.join(dialects)}, in place of the preload's) is also in skills.disabled; "
+            "take it out of one of them"
+        )
+    return names
 
 
 def with_dialects(
@@ -1935,6 +1946,34 @@ def disabled_skill(skill: str, disabled: Container[str]) -> bool:
     return skill in disabled or skill.split(":", 1)[-1] in disabled
 
 
+def plugin_servers(directory: Path) -> Path | None:
+    """The file that declares MCP servers of the plugin at `directory`: its `.mcp.json`, or its
+    manifest when that has `mcpServers`; None when it declares none."""
+    if (directory / ".mcp.json").exists():
+        return directory / ".mcp.json"
+    return directory / PLUGIN_MANIFEST if "mcpServers" in plugin_manifest(directory) else None
+
+
+def check_plugin_servers(config: RunConfig) -> None:
+    """ConfigError naming the plugin and the file when a plugin the run loads (`run_plugins`:
+    each `[plugins].dirs` directory `[plugins].enabled` keeps, whatever the Skill tool) declares
+    MCP servers (`plugin_servers`). Not supported yet (decisions.md 主会话定 10): the CLI could
+    start such a stdio server with its whole environment, and its tools are in no allow list."""
+    enabled = setting_list(config, "plugins.enabled")
+    for item in setting_list(config, "plugins.dirs"):
+        directory = Path(item)
+        name = plugin_name(directory)
+        if enabled and name not in enabled:
+            continue
+        declared = plugin_servers(directory)
+        if declared is not None:
+            raise ConfigError(
+                f"plugins.dirs: the plugin {name!r} declares MCP servers ({declared}), which "
+                "a run does not support yet; remove them from the plugin, or leave it out "
+                "(plugins.enabled), and add the servers under [mcp]"
+            )
+
+
 def run_plugins(config: RunConfig, root: Path | None) -> RunPlugins | None:
     """The run's plugins. Each `[plugins].dirs` directory as it is (only those
     `[plugins].enabled` names, when it names any), whatever the Skill tool. With the Skill tool
@@ -1943,7 +1982,8 @@ def run_plugins(config: RunConfig, root: Path | None) -> RunPlugins | None:
     own directory); the SDK's `skills` are then every Skill found but those `[skills].disabled`
     names (`disabled_skill`). None when the run has no plugin (the Skill tool off and no
     `[plugins].dirs`: every evaluation). ConfigError on a plugin `enabled` names that is not
-    there, or two plugins of one name."""
+    there, two plugins of one name, or one that declares MCP servers (`check_plugin_servers`)."""
+    check_plugin_servers(config)
     tool = skill_tool(config)
     paths: list[Path] = [config.skills_dir] if tool else []
     skills = [f"{PLUGIN_NAME}:{name}" for name in plugin_skills(config.skills_dir)] if tool else []
@@ -3085,6 +3125,9 @@ async def run(
     langfuse = LangfuseSettings.from_env(env)
     contexts = source_contexts(task, config)
     check_docs_outside(task, contexts)
+    # Before the events, as the checks below: each raises what the run would only meet later.
+    injected_skills(task.type, config, task.dialects)
+    check_plugin_servers(config)
     if sandbox == "docker":
         # Looked up on the module, so a test can stand in for the docker CLI (fake_docker.py).
         if not sandboxes.docker_on_path():
