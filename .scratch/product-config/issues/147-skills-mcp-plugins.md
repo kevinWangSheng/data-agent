@@ -87,10 +87,10 @@ Branch: worktree-147-skills-mcp-plugins
 
 ## Ledger
 
-- Attempts: 1
-- Review rounds: 2
+- Attempts: 2
+- Review rounds: 2（初次实现）；退回第 1 轮：1（da-review + eng:code-review）
 - Model spend: $0
-- Outcome: implemented; acceptance tests green; waiting for the main session's real runs.
+- Outcome：退回两条已修，Codex P1 和 code-review 的发现已修；Codex P2（插件 MCP server 接入）待主会话定。
 
 ## Comments
 
@@ -175,3 +175,45 @@ Branch: worktree-147-skills-mcp-plugins
 - 2026-11-28（主会话）：PR #157 CI 绿；Codex GitHub app 1 条 P2，主会话对照代码核实属实。**退回（第 1 轮）：原因如下，在原分支 `worktree-147-skills-mcp-plugins` 上接着修**。
   1. **同名服务器的权限被合并**（`src/data_agent/external_mcp.py:151-172`）：`[mcp].file` 里的服务器和 Claude Code 的服务器同名时，`sdk_servers()` 按名字覆盖、只留 Claude Code 的连接，`allowed_tools()` 却把两边的允许列表都留下。例：文件里允许 `notes.delete`，`[mcp.servers.notes]` 把 Claude Code 的 `notes` 收窄到 `search`，结果连的是 Claude Code 的 `notes`、`delete` 和 `search` 都放行，收窄失效、可能放出写操作。改成跨来源的同名服务器拒绝（退出 2，点名名字和两处来源），和本工单已有的"同名插件拒绝"一致；配修复前会失败的单元测试。
   2. **合并 origin/main、解冲突**：148（PR #156，`4e0f512`）已合入，本分支在 `docs/setup.md`、`agent.py`、`cli.py`、`sandbox.py` 冲突。148 的 `[prompts]`、`## Data sources`/`## Instructions`、docs 只读守卫和 `/docs/<名字>` 挂载，与本工单的 Skill 挂载都保留；`test_config_prompts.py`、`test_config_skills.py`、快照与隔离守门都要全过、无 XPASS。
+- **2026-11-28（工单 agent，退回第 1 轮）：**
+  1. **同名服务器拒绝**（`external_mcp.with_claude_code`，`cli.config_mcp` 转成 `parser.error`）：`[mcp].file` 里的服务器和 Claude Code 配置里的服务器同名时退出 2，报出名字和两个文件。只出现在收窄表里、没挂上的 Claude Code 服务器也算同名。
+     - 测试 `test_a_file_server_named_like_a_claude_code_server_is_refused` 在旧代码上失败（`DID NOT RAISE SystemExit`），修后通过。
+     - 真实运行（$0，`--sandbox local`）：`data-agent run: error: [mcp]: MCP server 'notes' is both in <tmp>/servers.json and in your Claude Code MCP config (<tmp>/home/.claude.json); rename one`，退出 2，没有生成事件目录。
+     - `docs/setup.md` 补了这条。
+  2. **合并 origin/main**：中途 main 动了两次，一共合了三次。
+     - 148（`4df9437`）：`sandbox.py` 两种挂载都保留（`skill_mounts` 和 `docs`）；`cli.server_sandbox` 两个参数都传；`agent.py` 改成 `skills_root=SKILLS_MOUNT if docker and not tool`，import 合并；`docs/setup.md` 两节都留。
+     - 145（`0b64096`）：import 合并（加上 `BUILTIN_PLUGIN`、`SdkPluginConfig`）；`SKILL_MOUNTS_ENV` 和 145 无条件的 `server_env |= settings.tool_env()` 都留；`show_config` 用 145 的 overridden 注记，后面接 147 的 Claude Code 服务器列表。
+     - 149（`e3407f0`）：只改 `web/`，没有冲突。
+     - 合并后 `test_config_prompts.py`、`test_config_skills.py`、快照、隔离、`test_config_models.py` 全过，没有 XPASS。
+- **`da-review main`（Codex），2 条：**
+  - **P1 修了**：Docker 运行开跑前也检查挂进沙箱的 Skill 目录，有凭据文件、DuckDB 文件（按名字），或本次运行自己的 DuckDB 文件，就拒绝。
+    - 和 148 的 `check_docs` 共用新函数 `check_mounted`。
+    - 检查范围：`/skills` 那个目录（包括 `tool = false` 时代替内置 Skill 的 `[skills].dirs` 目录）；Skill 工具开时还有 `enabled` 选中的 `[plugins].dirs` 和 `[skills].dirs` 里的每个 Skill。路径先 resolve。
+    - 测试：参数化 7 个用例，在 `71b6541` 的 `agent.py` 上全部失败，现在全过。
+    - 内置 `skills/` 和 `skills-frozen/` 里没有凭据文件，也没有 `.duckdb` 文件，所以评测不会被这个检查拦。
+  - **P2 没修**：插件自带的 MCP server 用不了。
+    - 理由：spec 第 54 行只放行 `[mcp].servers` 和 `claude_code_config` 两处来源。要接上插件的服务器，得定允许列表的规矩，还得实测 CLI 对插件服务器的命名（`未确认`），这是 spec 层面的决定，交主会话定。
+    - 改成在 `docs/setup.md` 写实情：工具不在允许列表里，`dontAsk` 下会被拒绝；CLI 会不会启动这种服务器标 `未确认`；挂了 Claude Code 服务器时 `strict_mcp_config` 是关的，插件的 stdio 服务器可能被启动并拿到 CLI 的整个环境。
+- **`eng:code-review main`：**
+  - **Standards 修了：**
+    - 检查原先在 `EventLog` 打开之后才跑，被拒的运行会留下一个空事件文件；现在挪到 `check_docs` 旁边，从配置算，不再依赖 `RunPlugins`。
+    - `/skills` 挂载原先没检查，现在检查。
+    - 按目录来源反推 key 的代码，和对 `None` 的多余判断，都去掉了。
+    - 测试里的局部 import 挪到文件顶部。
+  - **Standards 没修**：`declared` 每次调用都重算，开销很小。
+  - **Spec 没有缺项。** 没修的两条：
+    - `config show` 不提示同名冲突：spec 只要求列出服务器和工具。
+    - 那句 CLI 行为没有实测：已标 `未确认`。
+  - 最后一个提交（`688f8c9`：resolve 路径、跳过 `enabled` 没选中的插件目录、文档标 `未确认`）是看过审查后自己补的，两道审查都没看过。
+- **超出 Authority、请主会话接受：**
+  - 把 148 的 `check_docs` 拆出 `check_mounted`：行为不变，提示文字只把"什么目录"做成参数。
+  - `run` 开跑前多了一项 Docker 检查，每次 Docker 运行都会走，包括评测。
+- **证据：**
+  - `make check` 最后一次：3875 passed、3 skipped、34 xfailed、exit 0（`e3407f0`）。
+  - `git diff main...HEAD -- tests/acceptance tests/fixtures` 只有删掉的 6 行 `TICKET_147` 标记和 1 个空行。
+- **过程说明**：`make check` 一次只跑一份，但前后跑了 5 次，原因是 main 动了两次、审查又带出修改。有两次跑到一半我改了工作区；其中一次结果作废，另一次中途停掉，最后两次是在干净的已提交状态上跑的。
+- 2026-11-28（主会话）：`check_mounted` 从 148 拆出、Docker 运行多一项开跑前检查，接受。Codex P2（插件自带的 MCP 服务器）由主会话定（`decisions.md`"主会话定"第 10 条）：声明了 MCP 服务器的插件拒绝（退出 2，点名插件和文件），支持插件的 MCP 服务器进后续清单；等 PR 上 Codex 对当前 head 的意见一起作为退回第 2 轮。
+- 2026-11-28（主会话）：退回第 1 轮核查：CI 绿（`e3407f0`）；Codex 在当前 head 1 条新 P2（另一条是第 1 轮已修的旧意见）。**退回（第 2 轮，最后一轮）：在原分支 `worktree-147-skills-mcp-plugins` 上接着修**：
+  1. **方言替换后注入了被禁用的 Skill**（`src/data_agent/config.py:808` 附近）：Postgres 运行 `preload = ["duckdb-sql"]`、`disabled = ["postgres-sql"]` 时，配置检查只比字面名字、放行，`injected_skills()` 经 `with_dialects()` 把 `duckdb-sql` 换成 `postgres-sql`，把明确禁用的 Skill 全文注入系统提示词；带插件前缀的禁用名和多数据库运行同理。改成在知道运行的方言后，用替换后的预载列表对照禁用列表：命中时拒绝（退出 2，点名 Skill 和键），不悄悄跳过。配修复前会失败的单元测试（含带前缀、多数据库）。
+  2. **声明了 MCP 服务器的插件拒绝**（`decisions.md`"主会话定"第 10 条）：插件目录里有 `.mcp.json` 或清单里有 `mcpServers` 时退出 2，点名插件和文件；`docs/setup.md` 改写这一节（去掉"可能被启动、拿到整个环境"的未确认描述，写明现在拒绝、支持在后续清单）。配单元测试。
+  - 先 merge origin/main（157 已合入，只有 `tests/acceptance/` 和工单文件）。
