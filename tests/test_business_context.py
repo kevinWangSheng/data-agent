@@ -18,7 +18,8 @@ from data_agent.agent import ConfigError, ModelSettings, Task
 from data_agent.config import ConfigFileError, check_context, load_effective_config
 from data_agent.run_config import RunConfig, profile_config
 from data_agent.sandbox import SandboxRun
-from data_agent.web.sources import config_sources, source_leaves
+from data_agent.web import launcher
+from data_agent.web.sources import DataSource, config_sources, source_leaves
 from data_agent.workspace_guard import workspace_guard
 
 DOCS_MARKER = "DOCS-MARKER"
@@ -285,12 +286,68 @@ def test_a_docker_run_refuses_docs_with_credential_or_database_files(
     (tmp_path / "docs" / "sub").mkdir()
     (tmp_path / "docs" / "sub" / name).write_text("x")
     with pytest.raises(ConfigError, match=r"\[sources\.shop\]\.docs"):
-        agent.check_docs(agent.source_contexts(source_task(tmp_path), config))
+        task = source_task(tmp_path)
+        agent.check_docs(task, agent.source_contexts(task, config))
 
 
 def test_docs_without_such_files_pass(tmp_path: Path) -> None:
     config = context_config(tmp_path)
-    agent.check_docs(agent.source_contexts(source_task(tmp_path), config))
+    task = source_task(tmp_path)
+    agent.check_docs(task, agent.source_contexts(task, config))
+    agent.check_docs_outside(task, agent.source_contexts(task, config))
+
+
+def test_a_docker_run_refuses_docs_holding_its_own_database_under_any_name(
+    tmp_path: Path,
+) -> None:
+    """Codex on ticket 148: a declared DuckDB file without the `.duckdb` suffix is found by its
+    path, not its name."""
+    docs = docs_dir(tmp_path)
+    db = docs / "shop.db"
+    duckdb.connect(str(db)).close()
+    config = run_config_of(
+        config_file(tmp_path, f'[sources.shop]\nkind = "duckdb"\npath = "{db}"\ndocs = "{docs}"\n')
+    )
+    (tmp_path / "ws").mkdir()
+    task = Task(text="t", type="query", workspace=tmp_path / "ws", duckdb=db, data_source="shop")
+    with pytest.raises(ConfigError, match="the run's DuckDB file"):
+        agent.check_docs(task, agent.source_contexts(task, config))
+
+
+@pytest.mark.parametrize("inside", ["docs-in-workspace", "workspace-in-docs"])
+def test_docs_and_workspace_that_contain_one_another_are_refused(
+    tmp_path: Path, inside: str
+) -> None:
+    """Codex on ticket 148: docs inside the workspace stay writable through it."""
+    root = tmp_path / "project"
+    docs = docs_dir(root)
+    workspace = root if inside == "docs-in-workspace" else docs / "ws"
+    workspace.mkdir(exist_ok=True)
+    db = shop(tmp_path / "data")
+    config = run_config_of(
+        config_file(tmp_path, f'[sources.shop]\nkind = "duckdb"\npath = "{db}"\ndocs = "{docs}"\n')
+    )
+    task = Task(text="t", type="dbt", workspace=workspace, duckdb=db, data_source="shop")
+    with pytest.raises(ConfigError, match="contain one another"):
+        agent.check_docs_outside(task, agent.source_contexts(task, config))
+
+
+def test_a_web_dbt_runs_copy_of_the_project_leaves_the_docs_behind(tmp_path: Path) -> None:
+    """Codex on ticket 148: docs inside `dbt_project` are not copied into the run's workspace,
+    neither as the directory nor through a link to it."""
+    project = tmp_path / "project"
+    (project / "models").mkdir(parents=True)
+    (project / "models" / "orders.sql").write_text("select 1")
+    (project / "dbt_project.yml").write_text("name: shop\n")
+    docs = docs_dir(project)
+    (project / "models" / "glossary_link").symlink_to(docs)
+    source = DataSource("shop", postgres_env="SHOP_URL", dbt_project=project, docs=docs)
+    workspace = tmp_path / "runs" / "r1" / "workspace"
+    workspace.parent.mkdir(parents=True)
+    launcher.prepare_workspace(workspace, source, "dbt", tmp_path / "runs")
+    assert (workspace / "models" / "orders.sql").is_file()
+    assert not (workspace / "docs").exists()
+    assert not (workspace / "models" / "glossary_link").exists()
 
 
 # --- The data sources the web server offers ------------------------------------------------

@@ -2481,16 +2481,39 @@ def check_no_credentials(task: Task) -> None:
         )
 
 
-def check_docs(contexts: Sequence[SourceContext]) -> None:
+def check_docs_outside(task: Task, contexts: Sequence[SourceContext]) -> None:
+    """ConfigError when a data source's docs directory and the workspace contain one another
+    (ticket 148): docs inside the workspace could be changed there, by the file tools and the
+    sandbox, though the agent is told they are read-only."""
+    workspace = task.workspace.resolve()
+    for context in contexts:
+        if context.docs is not None and (
+            context.docs.is_relative_to(workspace) or workspace.is_relative_to(context.docs)
+        ):
+            raise ConfigError(
+                f"[sources.{context.name}].docs {context.docs} and the workspace {workspace} "
+                "contain one another; the docs stay read-only only outside the workspace, so "
+                "move them out of it"
+            )
+
+
+def check_docs(task: Task, contexts: Sequence[SourceContext]) -> None:
     """ConfigError when a data source's docs directory, which the docker sandbox mounts
-    read-only (ticket 148), holds a credential file or a DuckDB file (the sandbox holds no
-    credentials and no database, ADR-0010), or has a comma in its path (docker's `--mount` would
-    split it)."""
+    read-only (ticket 148), holds a credential file, a DuckDB file by name or one of the run's
+    own DuckDB files under any name (the sandbox holds no credentials and no database,
+    ADR-0010), or has a comma in its path (docker's `--mount` would split it)."""
+    declared = [source.duckdb.resolve() for source in task.databases if source.duckdb]
     for context in contexts:
         docs = context.docs
         if docs is None:
             continue
         where = f"[sources.{context.name}].docs {docs}"
+        held = [path for path in declared if path.is_relative_to(docs)]
+        if held:
+            raise ConfigError(
+                f"{where} holds the run's DuckDB file {held[0]}, which the docker sandbox would "
+                "mount; keep database files out of the docs directory"
+            )
         if "," in str(docs):
             raise ConfigError(f"{where}: the docker sandbox cannot mount a path with a comma")
         found = credential_files(docs)
@@ -2558,6 +2581,7 @@ async def run(
         raise ConfigError("dbt is not on PATH; dbt tasks run the dbt the environment provides")
     settings = ModelSettings.from_env(env)
     langfuse = LangfuseSettings.from_env(env)
+    check_docs_outside(task, source_contexts(task, config))
     if sandbox == "docker":
         # Looked up on the module, so a test can stand in for the docker CLI (fake_docker.py).
         if not sandboxes.docker_on_path():
@@ -2566,7 +2590,7 @@ async def run(
             )
         check_databases_outside(task)
         check_no_credentials(task)
-        check_docs(source_contexts(task, config))
+        check_docs(task, source_contexts(task, config))
     database_env: dict[str, str] = {}
     for variable in task.postgres_envs:
         # The URL variable goes into the SDK env on top of `sdk_env()`: a name a local sandbox
