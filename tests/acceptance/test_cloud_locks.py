@@ -56,10 +56,6 @@ from cloud_support import (
 )
 from fastapi.testclient import TestClient
 
-TICKET_153 = pytest.mark.xfail(
-    strict=True, raises=AssertionError, reason="ticket 153: [server].mode is not wired yet"
-)
-
 pytestmark = pytest.mark.usefixtures(isolated.__name__)
 
 NETWORK = "--network"
@@ -75,7 +71,6 @@ def config(root: Path, text: str) -> Path:
 # --- `data-agent run` -----------------------------------------------------------------------
 
 
-@TICKET_153
 def test_cloud_run_refuses_the_network(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -85,7 +80,6 @@ def test_cloud_run_refuses_the_network(
     assert_run_refused(run, sessions, "network")
 
 
-@TICKET_153
 def test_cloud_run_refuses_the_task_dbt_target(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -148,7 +142,6 @@ def assert_started(response: Any) -> None:
     assert response.status_code == 201, f"{response.status_code}: {response.text}"
 
 
-@TICKET_153
 @pytest.mark.parametrize("route", list(ROUTES))
 def test_cloud_web_refuses_the_network_and_runs_without_it(
     tmp_path: Path,
@@ -165,7 +158,6 @@ def test_cloud_web_refuses_the_network_and_runs_without_it(
         assert NETWORK not in server.only().args
 
 
-@TICKET_153
 def test_cloud_im_turn_runs_without_the_network(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -182,7 +174,6 @@ def test_cloud_im_turn_runs_without_the_network(
         assert NETWORK not in server.only().args
 
 
-@TICKET_153
 @pytest.mark.parametrize("route", list(ROUTES))
 def test_cloud_web_gives_the_network_only_when_the_config_opens_it(
     tmp_path: Path,
@@ -200,7 +191,6 @@ def test_cloud_web_gives_the_network_only_when_the_config_opens_it(
     assert closed.status_code == 409, f"{closed.status_code}: {closed.text}"
 
 
-@TICKET_153
 @pytest.mark.parametrize("route", list(ROUTES))
 def test_a_cloud_run_gets_no_admin_token(
     tmp_path: Path,

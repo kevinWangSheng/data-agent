@@ -8,6 +8,7 @@ The runs the app starts are recorded and replayed through `data-agent run`'s arg
 `run` itself stood in for.
 """
 
+import os
 import subprocess
 import sys
 import time
@@ -100,6 +101,7 @@ def test_the_web_backend_starts_runs_in_its_own_environment(
         ui_dir: Any = None,
         config: Any = None,
         network: bool = True,
+        admin_token: str | None = None,
     ) -> object:
         captured["start_run"] = start_run
         return object()
@@ -116,4 +118,6 @@ def test_the_web_backend_starts_runs_in_its_own_environment(
 
     monkeypatch.setattr(cli.subprocess, "Popen", record)
     captured["start_run"](["--task=x"], tmp_path)
-    assert "env" not in popen  # inherited: the server's Langfuse variables reach the run
+    # The server's environment (its Langfuse variables reach the run), without the admin token
+    # only (cloud-deploy ticket 153).
+    assert popen["env"] == {k: v for k, v in os.environ.items() if k != "DATA_AGENT_ADMIN_TOKEN"}
