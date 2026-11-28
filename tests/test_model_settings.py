@@ -389,7 +389,7 @@ def launched_settings(tmp_path: Path, text: str, env: Mapping[str, str]) -> Mode
     loaded = load_effective_config([server], env, {})
     run_dir = tmp_path / "run"
     run_dir.mkdir()
-    [_, path] = Launcher(RunsDir(runs), [], start_run, loaded).config_args(run_dir)
+    [_, path] = Launcher(RunsDir(runs), [], start_run, loaded).config_args(run_dir, True)
     return ModelSettings.from_config(load_effective_config([Path(path)], env, {}), env)
 
 
