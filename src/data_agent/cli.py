@@ -32,12 +32,12 @@ from data_agent.agent import (
     stdin_lines,
 )
 from data_agent.config import (
-    CLOUD,
     ConfigFileError,
     EffectiveConfig,
     Key,
     check_context,
     in_section_order,
+    is_cloud,
     load_effective_config,
     parts_of,
     toml_key,
@@ -484,7 +484,7 @@ def check_mode(
     backend, which runs the agent's commands on the server itself (cloud-deploy spec Q7): the
     config's `sandbox.backend`, or `mcp-server`'s own `--sandbox` (`sandbox`), which sets no
     config key."""
-    if config.value("server.mode") != CLOUD:
+    if not is_cloud(config):
         return
     if config.value("sandbox.backend") == "local":
         where = f"{config.source('sandbox.backend')}: sandbox.backend"
@@ -1099,7 +1099,7 @@ def serve_web(
     token's variable."""
     token = os.environ.get(ADMIN_TOKEN_ENV, "").strip()
     host = web_host(parser, str(setting(config, "server.host", WEB_HOST)), bool(token))
-    guarded = config.value("server.mode") == CLOUD or not is_loopback(host)
+    guarded = is_cloud(config) or not is_loopback(host)
     if runs_dir is None:
         runs_dir = config.value("server.runs_dir")
     if runs_dir is None:

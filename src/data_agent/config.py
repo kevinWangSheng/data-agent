@@ -793,6 +793,11 @@ def load_effective_config(
     )
 
 
+def is_cloud(config: EffectiveConfig) -> bool:
+    """Whether the config is cloud mode's: `[server].mode`, or `DATA_AGENT_MODE` (ticket 153)."""
+    return config.value(MODE_KEY) == CLOUD
+
+
 # A held key: (its value, the policy key that holds it, the file that sets that key; None when
 # the environment does: `DATA_AGENT_MODE`).
 Lock = tuple[Any, str, Path | None]
