@@ -163,3 +163,29 @@ Branch: worktree-145-model-settings
 - 2026-11-28（主会话）：144 已合入（PR #153，`5927c69`），本分支和 main 在 `docs/setup.md`、`agent.py`、`cli.py`、`config.py`、`web/launcher.py` 冲突。**接着做：合并 origin/main、解冲突**（`build_options` 的 `max_budget_usd=` 改成 `backstop_usd(budget, spend.price)`，预算值来自 144 的 `[limits]`；144 的 `Launcher.config_args`、值字典缓存、`[limits].effort` 接线都保留）。不算退回轮次。
 - 2026-11-28（主会话）：PR #154 在 `9a6e71a` 上 CI 绿；Codex GitHub app 1 条 P2，主会话对照代码核实属实。合并 main 那一步做完后**退回（第 2 轮）**：
   1. **没价格的运行里分类批次串行**（`src/data_agent/classify.py:545` 附近）：`setup.ledger is None` 时 `state` 恒为 None，`per_call` 永远不被填，提交循环的条件 `per_call is not None or not running` 让每批都等上一批跑完，`MAX_CONCURRENT_BATCHES = 8` 失效，大分类慢约 8 倍。没有账本（没价格、没预算可预留）时跳过首批估价这道门，照常并发；有账本时行为不变。配修复前会失败的单元测试（假的分类调用记录同时在跑的批数，无账本时 > 1）。
+- 2026-11-28（工单 agent，opus-5-5，合并 144 后解冲突，不算退回轮次）：
+  1. **合并**：`cabbd14` 合入 origin/main（144，`5927c69`）。之后 main 又多了一个只改工单的提交 `8cd97d6`，`2214ff3` 再合一次，没有冲突。
+  2. **冲突怎么解的**（5 个文件，两边的行为都保留）：
+     - `agent.py`：
+       - import：两边的都保留（本工单的 `data_agent.config` 那组，144 的 `context_tools`、`db_facts`）。
+       - `run()` 的参数：`models=` 和 144 的 `deadline_margin`、`source_limits`、`dictionary_cache`、`dictionary_origins` 都保留。docstring 两段合在一起。
+       - `build_options` 的 `max_budget_usd=` 没有冲突，自动合并结果就是 `None if spend is None else backstop_usd(config.max_budget_usd, spend.price)`。预算值来自 144 的 `with_limits`（`[limits].max_budget_usd` → `RunConfig.max_budget_usd`）。`sdk_budget_usd` 在 `src`、`evals` 里已经没有引用。
+     - `cli.py`：
+       - `run_task` 同时收 144 的 `settings`、`effective` 和本工单的 `models`。`run(...)` 两边的关键字参数都传。
+       - `--effort` 去掉了 144 的 `choices=EFFORTS`，因为按主模型的 `efforts` 校验（`model_settings`），help 写成"default: [limits].effort, else the Claude Code CLI's"。
+       - `RunSettings.effort` 从 `Effort | None` 加 `cast` 改成 `str | None`。原因是别的模型可以有 `medium` 之类的取值，`cast` 写的类型是假的。
+       - `model_settings(run_cmd, effective, args.effort)` 照旧：`effective` 已经含命令行覆盖，`--effort` 先校验，`[limits].effort` 报错仍点名文件。
+     - `config.py`：`agent_timeout_sec` 用 144 的 `positive=True`，注释用本工单的（按主模型 `efforts` 在 `cli.model_settings` 校验）。
+     - `web/launcher.py`：用 144 的 `config_args(run_dir, network)`，加上本工单写回 `overridden` 原值那两行。`overridden` 只记 `env:DATA_AGENT_MODEL`，不影响 `sandbox.network`。docstring 两段合在一起。
+     - `docs/setup.md`：
+       - 第一段用 144 的接线清单，加上"`[models.*]`、`[roles]` 见下面的'模型'（145）"。
+       - "模型"一节和 144 的"上限……"一节都保留，网页后端那行用 144 的。
+       - 144 表里 `limits.max_budget_usd` 改成"运行的花费上限；交给 SDK 的是按它放大的备用上限，模型没价格时没有上限"。
+       - `limits.effort` 加上"要在主模型的 `efforts` 里"。
+     - 另外改了本工单自己的单元测试 `tests/test_model_settings.py:392`：144 给 `config_args` 加了 `network` 参数，这里改成 `config_args(run_dir, True)`，否则 basedpyright 报错。验收测试没改。
+  3. **证据**：
+     - `make check`：`3699 passed, 3 skipped, 81 deselected, 65 xfailed`；web `454 passed`；`exit=0`。输出存在 `/tmp/145-merge-check.txt`。
+     - `uv run pytest tests/acceptance/test_config_models.py tests/acceptance/test_config_wiring.py -q -rxX`：`23 passed`，没有 xfail，也没有 XPASS。
+  4. **`da-review main`**（输出 `/tmp/145-merge-review.txt`）：只有 1 条 P2，和退回第 2 轮第 1 条是同一个问题。
+     - 内容：`classify.py:544-545` 没有账本时分类批次串行，Codex 本地复现 500 行、10 批、最多同时 1 批。
+     - `classify.py` 不在冲突里，所以合并解冲突部分没有意见。这条留给退回第 2 轮修。
