@@ -620,7 +620,7 @@ def run_models(config: RunConfig, env: dict[str, str], require_key: bool = True)
     return ModelSettings.from_config(config.effective, env, require_key)
 
 
-def secrets_of(env: dict[str, str], models: ModelSettings | None = None) -> list[str]:
+def secrets_of(env: dict[str, str], models: ModelSettings) -> list[str]:
     """What the trace, the submission and DAB's logs mask: the agent's own secrets (the run's
     `models`' keys and endpoints among them) plus the database settings DAB's tools read from the
     environment (a driver error may quote them), longest first so a URL is masked whole before
@@ -631,8 +631,7 @@ def secrets_of(env: dict[str, str], models: ModelSettings | None = None) -> list
     values = [v for v in values if v and v not in LOOPBACK]
     # The Langfuse keys too: a shell may hold them, traced or not (ticket 112).
     values += langfuse_keys(env)
-    if models is not None:
-        values += models.secrets()
+    values += models.secrets()
     return sorted(set(known_secrets(env)) | set(values), key=len, reverse=True)
 
 

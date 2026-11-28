@@ -1732,7 +1732,7 @@ def test_database_connection_settings_are_masked_too() -> None:
         "MONGO_URI": "mongodb://mongo.example.internal:27017/",
         "MYSQL_HOST": "localhost",  # a loopback name is no server address and stays readable
     }
-    secrets = dab.secrets_of(env)
+    secrets = dab.secrets_of(env, agent.ModelSettings.from_env(env))
     text = dab.mask(
         "could not connect to pg.example.internal with pg-pass-123; "
         "mongodb://mongo.example.internal:27017/ and mongo.example.internal; localhost",

@@ -800,7 +800,7 @@ class Spend:
                     source="spend",
                     error=f"{exc}; the price-table cap is off for the rest of the run, which "
                     "ends through the SDK (its cap still on) and is priced from its model_usage"
-                    if self.backstop() is not None
+                    if not self.cap_on()
                     else f"{exc}; the run has no SDK cap (a free rate), so the price-table cap "
                     "stays on, counting the spend it can read: this verifier's is not counted",
                 )
@@ -871,13 +871,14 @@ class Spend:
         """The cap handed to the SDK (`backstop_usd`), None for none."""
         return backstop_usd(self.budget, self.price)
 
-    def capping(self) -> bool:
-        """Whether this cap is on: always, but after a failed transcript with an SDK cap."""
+    def cap_on(self) -> bool:
+        """Whether this cap is on. It goes off only when a transcript failed and the SDK has a
+        cap of its own (`backstop`) to end the run under."""
         return not self.transcript_failed or self.backstop() is None
 
     def passed(self) -> bool:
         """Whether spend is over the budget, the cap being on."""
-        return self.capping() and self.cost_usd() > self.budget
+        return self.cap_on() and self.cost_usd() > self.budget
 
     def check(self) -> bool:
         """Whether the run is to stop now: the cap may be checked and spend is over it."""
@@ -1534,9 +1535,9 @@ class ModelSettings:
         # `base_url`) does not, the same value written out does (ticket 165; the file a web run
         # gets leaves the code defaults out, `Launcher.config_args`).
         base_url, api_key = endpoint(main)
+        mains = {"base_url": base_url, "api_key": api_key}
         for role in ("small", "verifier"):
             name = roles[role]
-            mains = {"base_url": base_url, "api_key": api_key}
             other = [
                 key
                 for key in ("base_url", "api_key")
