@@ -51,8 +51,10 @@ from data_agent.external_mcp import (
     LAUNCH_COMMAND,
     ExternalServers,
     McpConfigError,
+    claude_code_config,
     launch,
     load_servers,
+    with_claude_code,
 )
 from data_agent.external_mcp import load as load_mcp_servers
 from data_agent.gateway import DuckDBGateway, Gateway, PostgresGateway, SourceLimits
@@ -70,6 +72,7 @@ from data_agent.sandbox import (
     LocalSandbox,
     Sandbox,
     is_docs_target,
+    skill_mounts,
 )
 from data_agent.tracing import LANGFUSE_ENV, TRACE_TIERS, TraceTier
 from data_agent.web.sources import DataSource, config_sources
@@ -246,6 +249,8 @@ def server_sandbox(
         cpus=CPUS if cpus is None else f"{cpus:g}",
         memory=setting(settings, "sandbox.memory", MEMORY),
         max_seconds=max_seconds,
+        # The run's Skill directories at the paths its Skills name (ticket 147).
+        skill_mounts=skill_mounts(os.environ),
         docs=tuple(docs),
     )
 
@@ -583,9 +588,37 @@ def config_mcp(
 ) -> ExternalServers | None:
     """The config's `[mcp]` servers by ticket 116's rules, checked before any session starts:
     `[mcp].file` as it is; `[mcp.servers]` written to `scratch` as an `mcpServers` file for the
-    stdio wrapper to read (only checked when `scratch` is None). None when it names none."""
+    stdio wrapper to read (only checked when `scratch` is None). With `claude_code_config` the
+    user's Claude Code servers join them (`external_mcp.claude_code_config`; a table of the same
+    name narrows one). None when it names none."""
     path = config.value("mcp.file")
-    servers = config.raw_value("mcp.servers")
+    servers = dict(config.raw_value("mcp.servers") or {})
+    claude_code = None
+    if config.value("mcp.claude_code_config"):
+        try:
+            claude_code = claude_code_config(os.environ, servers)
+        except McpConfigError as exc:
+            parser.error(f"[mcp]: {exc}")
+        servers = {name: spec for name, spec in servers.items() if name not in claude_code.names()}
+    external = own_mcp(parser, path, servers, scratch)
+    if claude_code is None:
+        return external
+    try:
+        mounted = with_claude_code(external, claude_code)
+    except McpConfigError as exc:
+        parser.error(f"[mcp]: {exc}")
+    for warning in claude_code.warnings:
+        print(warning, file=sys.stderr)
+    return mounted
+
+
+def own_mcp(
+    parser: argparse.ArgumentParser,
+    path: str | None,
+    servers: dict[str, Any],
+    scratch: Path | None,
+) -> ExternalServers | None:
+    """`config_mcp`'s servers of `[mcp].file` or `[mcp.servers]` (ticket 116)."""
     if path is not None and servers:
         parser.error("[mcp]: give the servers inline ([mcp.servers.<name>]) or as a file, not both")
     if path is not None:
@@ -943,6 +976,25 @@ def show_config(config: EffectiveConfig) -> None:
             written, file = config.overridden[key]
             note = f" (overrides {toml_value(written)} from {file})"
         print(f"{dotted} = {toml_value(config.raw[key])}  # {config.source(key)}{note}")
+    if config.value("mcp.claude_code_config"):
+        for line in claude_code_lines(config):
+            print(line)
+
+
+def claude_code_lines(config: EffectiveConfig) -> list[str]:
+    """`config show`'s comment lines for the user's Claude Code MCP servers (spec "已定" 1): each
+    server's name and the tools it allows (`*`: every one), or why none could be read."""
+    try:
+        found = claude_code_config(os.environ, config.raw_value("mcp.servers") or {})
+    except McpConfigError as exc:
+        return [f"# mcp: Claude Code MCP config not usable: {exc}"]
+    if not found.servers:
+        return [f"# mcp: no Claude Code MCP server in {found.path}"]
+    return [
+        f"# mcp: Claude Code MCP server {server.name} ({found.path}): allowed tools "
+        f"{', '.join(server.listed_tools())}"
+        for server in found.servers
+    ]
 
 
 def run_task(

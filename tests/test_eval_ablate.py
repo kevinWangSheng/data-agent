@@ -1019,8 +1019,11 @@ def test_the_config_hash_follows_every_config_file(
 
     before = ablate.configs_sha256("data-eng-bench")
     assert before != ablate.configs_sha256("livesqlbench")
-    profiles = tmp_path / "profiles"
+    # Laid out as in the checkout: `full-old-skill.toml`'s Skill directory counts from the file,
+    # and a config's Skill directory must be there (ticket 147).
+    profiles = tmp_path / "evals" / "profiles"
     shutil.copytree(run_config.PROFILES_DIR, profiles)
+    (tmp_path / "skills-frozen").symlink_to(run_config.REPO_ROOT / "skills-frozen")
     layer = profiles / "layers" / "no-context.toml"
     layer.write_text(layer.read_text().replace("verifiers = true", "verifiers = false"))
     monkeypatch.setattr(run_config, "PROFILES_DIR", profiles)

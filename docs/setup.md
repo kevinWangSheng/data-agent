@@ -199,6 +199,42 @@ small = "acme-small"
 
 **请求哈希**：`evals ablate` 把 `configs_sha256(<榜单>)`（6 个消融各自"基础配置 + 层文件"在主机上读出的 sha256 合起来的哈希）写进 `OUT/request.json` 的 `config_sha256`；同一 `--out` 哈希不同就拒绝续跑（换一个 `--out`）。`evals board` 记它那一个消融的哈希。工单 146 之前写的 `request.json` 没有哈希：照 agent kwargs 的先例照旧能续跑（迁移第一步的快照守门证明运行参数不变），从那次起记上哈希。这个哈希不等于 trial 里 `config` 事件的 `sha256`：trial 的生效配置还叠了它自己的环境（`DATA_AGENT_BASE_URL`）和命令行参数。
 
+### Skill、MCP、插件（工单 147）
+
+产品运行打开 Claude Code 的 Skill 工具（spec "Skill、MCP、插件"）；评测配置文件写 `[skills] tool = false`，行为和迁移前一样（下面"Skill 工具关时"）。
+
+```toml
+[skills]
+dirs = ["~/my-skills"]                  # 每个目录放 <名字>/SKILL.md；每个目录包成本次运行的一个本地插件
+disabled = ["dbt-debugging"]            # 不给 Skill 工具的 Skill：`<插件>:<名字>`，或只写 `<名字>`（关掉每个插件里同名的 Skill）
+preload = ["sql-workflow", "duckdb-sql"]  # 全文进系统提示词的 Skill；不写 = 本任务类型的工作流 Skill
+tool = true                             # Skill 工具，默认开
+
+[plugins]
+dirs = ["~/plugins/acme-tools"]         # 每个目录照原样作为本地插件（.claude-plugin/plugin.json + skills/）
+enabled = []                            # 只加载这些名字的插件；空 = dirs 里的全部
+
+[mcp]
+claude_code_config = true               # 另挂使用者 Claude Code 的 MCP server（默认 false）
+
+[mcp.servers.cc-notes]                  # 和 Claude Code 里的 server 同名：只能写 allowedTools，用来收窄
+allowedTools = ["search"]
+```
+
+- **内置 Skill** 是本地插件 `data-agent`（`skills/.claude-plugin/plugin.json`，`"skills": "./"` 让插件根目录就是 `skills/`；不写这个字段 CLI 一个 Skill 都列不出，CLI 2.1.330 实测）。SDK 的 `skills` 是找到的全部 Skill 减去 `disabled`，名字是 `<插件>:<目录名>`（CLI 按目录名列，不看 frontmatter 的 `name`，实测）；`tools` 里有 `Skill`。模型从第一条消息里的 Skill 列表挑，经 Skill 工具读全文。`preload` 的 Skill 仍在 `skills` 里。
+- **默认 `preload`**：查数是 `sql-workflow`，dbt 是 `dbt-workflow`；方言 Skill、`dbt-write`、`dbt-debugging` 按需加载。`preload` 和 `disabled` 不能有同一个 Skill；方言 Skill 按运行的库换过之后也不能（Postgres 运行里 `preload = ["duckdb-sql"]` 换成 `postgres-sql`，`disabled` 里有 `postgres-sql` 或 `data-agent:postgres-sql` 时拒绝开始，退出 2，不悄悄跳过）。`preload` 只认内置 Skill 目录里的名字（`run_config.from_effective` 校验），使用者目录里的 Skill 只能按需加载。
+- **`[skills].dirs`**：每个目录复制（不是链接）进一个本地插件，插件名是目录名（小写，只留字母、数字、`-`，重名加 `-2`），Skill 名如 `user-skills:acme-sql`。单次运行的插件放在临时目录 `data-agent-plugins-*`，运行结束就删；对话放在 `<对话目录>/plugins/`，每轮开始重新生成、结束后保留（续上的会话里，前几轮读过的 Skill 全文写的是这个路径）。目录里没有 `<名字>/SKILL.md` 时运行拒绝开始。
+- **`[plugins].dirs`**：插件名取清单的 `name`，没有清单取目录名；Skill 在 `skills/<名字>/SKILL.md` 和清单 `skills` 字段列的目录下。`enabled` 写了不存在的插件名时拒绝开始。插件里链到插件外的 Skill 目录（或清单 `skills` 指向插件外），Docker 沙箱另把它的真实目录按真实路径只读挂进去，开跑前同样查凭据和 DuckDB 文件。Skill 工具开着时，文件工具（Read、Glob、Grep）可以读挂进沙箱的每个目录（内置 Skill 目录、`[plugins].dirs` 的整个插件目录、`[skills].dirs` 的每个 Skill，Skill 列出的路径和真实路径都算），不能写；凭据文件照旧拒绝；和 docs 目录一样，DuckDB 文件的检查只在 Docker 运行开跑前做。加载的插件（`enabled` 选中的，Skill 工具开不开都算）声明了 MCP server 时运行拒绝开始（退出 2，报出插件名和声明它的文件：插件根目录的 `.mcp.json`，或清单里的 `mcpServers`）；要用这个 server 就从插件里拿掉、写进 `[mcp]`。支持插件自带的 MCP server（定允许列表的规矩、实测 CLI 对它的命名）在后续清单里（decisions.md"主会话定"第 10 条）。插件里的 hooks、agents 交给 CLI 照 Claude Code 的规矩处理（是否加载没有实测，`未确认`），不在只读保证之内。
+- **`${CLAUDE_SKILL_DIR}`**：SDK 填宿主路径；预加载的全文也换成宿主路径。Docker 沙箱把每个 Skill 目录按原路径只读挂进容器（142 方案 A：`source` 是真实路径，`target` 是给 SDK 的路径），经 MCP server 的环境变量 `DATA_AGENT_SKILL_MOUNTS` 传过去；所以 `[skills].dirs`、`[plugins].dirs` 的路径不能有逗号（`--mount` 用逗号分字段，加载配置时拒绝）；和 `docs` 目录一样，挂进去的目录里有凭据文件或 DuckDB 文件时 Docker 运行拒绝开跑。colima 只共享家目录，目录要在家目录下。容器里跑沙箱（cloud）时内置 Skill 挂不进去，改成复制进沙箱归工单 163。
+- **事件**：模型每调一次 Skill 工具写一条 `skill` 事件（`skill` 是调用的名字，`plugin` 是 `:` 前的插件，没有插件前缀时为 `null`，有 `args` 时带上）；是否加载成功看同一 `tool_use_id` 的 `tool_end`（不在 `skills` 里的被拒，`is_error: true`）。Skill 工具开着时，`version` 事件加 `plugins`（插件路径）和 `skill_tool_skills`（给 Skill 工具的 Skill）。
+- **`skill_version`** 不算插件清单（`.claude-plugin/`，decisions.md Q8）；`config` 事件的 `file_hashes` 算（内置 Skill 目录和 `[plugins].dirs` 下的每个文件）。
+- **Skill 工具关时**（`tool = false` 或 `[layers] skill = false`，所有评测配置文件）：不给 `Skill` 工具、`skills = []`、不传内置插件和 `[skills].dirs`（`[plugins].dirs` 照样传给 SDK，Skill 用不了，声明了 MCP server 的同上一条拒绝；评测配置文件里它为空，所以评测不传 `plugins`），`preload` 不写时照旧注入任务类型的全部 Skill，Docker 下全文写挂载路径 `/skills`；`tool = false` 时 `[skills].dirs` 里唯一的目录代替内置 `skills/`（`full-old-skill` 用它冻结旧 Skill）。
+- **使用者 Claude Code 的 MCP server**（`claude_code_config = true`，spec"已定"1）：读 `$CLAUDE_CONFIG_DIR/.claude.json`，没设这个变量时读 `~/.claude.json`，取顶层 `mcpServers`（user scope）。官方文档（https://code.claude.com/docs/en/mcp ，2026-11-28 读）说 user 和 local scope 都存在 `~/.claude.json`；顶层键名和 `CLAUDE_CONFIG_DIR` 会换这个文件的位置，文档里没写（`未确认`），是 CLI 2.1.330 实测（不设 `strict_mcp_config` 时 CLI 自己就读这两个位置的顶层 `mcpServers`）。不读 local scope（`projects.<路径>.mcpServers`；实测 CLI 在这种运行里也不加载）和项目的 `.mcp.json`。
+  - 每个 server 照原样交给 CLI，默认放行全部工具（`mcp__<名字>`）；`[mcp.servers.<同名>]` 只写 `allowedTools` 时收窄到那几个（写了别的字段拒绝）。`[]` 时一个工具都不放行、打警告，但 CLI 仍可能从你的 Claude Code 配置自己启动它（下一条）；不想要就从 Claude Code 里删掉。`${VAR}` 和 `${VAR:-默认值}` 由 CLI 从它自己的环境展开（照 Claude Code，不限 `DATA_AGENT_MCP_` 前缀；实测 CLI 会展开 `command`、`args`）。名字是 `data` 或含 `__` 的 server 拒绝；`[mcp].file` 里有和 Claude Code 配置同名的 server 时拒绝（退出 2，点名名字和两个文件：合在一起会连一边的 server、放行两边的工具）。
+  - 只有挂了 Claude Code 的 server 时运行才不设 `strict_mcp_config`；其他运行照旧设上。实测（CLI 2.1.330，`setting_sources=["user"]`）：不设时 CLI 会自己加载使用者 `.claude.json` 的 server（和我们传的同名 server 合成一个），所以 `claude_code_config = false` 的运行必须设上；不设时 claude.ai 连接器、使用者级插件的 MCP server 会不会一起加载，`未确认`；工作区的 `.mcp.json` 和 `.claude/` 两种情况下都不读。
+  - `config show` 在最后列出这些 server 和放行的工具（`# mcp: Claude Code MCP server <名字> (<文件>): allowed tools *`）；`version` 事件的 `external_mcp_servers` 里它们带 `"source": "claude_code"`。事件文件遮掉它们 `env`、`headers` 里的字面值和引用的变量的值。
+  - 风险：这些 server 不经 `data-agent mcp-launch`，stdio server 拿到 CLI 的整个环境（含模型密钥）；写工具不经确认就跑。见 README "Limitations"。
+
 ### 提示词与业务上下文（工单 148）
 
 产品提示词不带评测的东西；使用者可以放自己的答题规则、业务规则和数据源说明（spec "分节"，decisions.md Q2、Q8、"调研后定"第 3 条）。
