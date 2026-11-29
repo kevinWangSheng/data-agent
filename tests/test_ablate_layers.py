@@ -9,6 +9,7 @@ import argparse
 import hashlib
 import importlib
 import json
+import os
 import re
 import shlex
 import subprocess
@@ -325,7 +326,7 @@ def test_the_wheel_has_the_lsb_skills_under_the_same_skill_version(tmp_path: Pat
     out = tmp_path / "dist"
     subprocess.run(
         ["uv", "--directory", str(REPO_ROOT), "build", "--wheel", "--out-dir", str(out)],
-        env={**__import__("os").environ, "DATA_AGENT_WHEEL_UI": "0"},
+        env={**os.environ, "DATA_AGENT_WHEEL_UI": "0"},
         check=True,
         capture_output=True,
     )

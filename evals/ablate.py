@@ -81,6 +81,7 @@ Harbor run, infrastructure errors left, a scrub that could not check everything)
 """
 
 import argparse
+import functools
 import hashlib
 import io
 import json
@@ -225,8 +226,8 @@ def check_layers(values: list[Path], configs: list[str], benchmark: str) -> list
             )
         stems.add(path.stem)
         found.append(path.relative_to(profiles).as_posix())
-    with_dirs = [item for item in found if skill_dirs(PROFILES_DIR / item)]
-    clashing = [c for c in configs if skill_dirs(profile_files(benchmark, c)[1])]
+    with_dirs = [item for item in found if sets_skill_dirs(PROFILES_DIR / item)]
+    clashing = [c for c in configs if sets_skill_dirs(profile_files(benchmark, c)[1])]
     if with_dirs and clashing:
         raise ValueError(
             f"--layer {with_dirs[0]} sets [skills].dirs, as --config {clashing[0]}'s layer file "
@@ -235,14 +236,14 @@ def check_layers(values: list[Path], configs: list[str], benchmark: str) -> list
     return found
 
 
-def skill_dirs(path: Path) -> list[Any]:
-    """The `[skills].dirs` a config file sets (empty when it sets none). ValueError when the
-    file is no TOML."""
+def sets_skill_dirs(path: Path) -> bool:
+    """Whether a config file sets a non-empty `[skills].dirs`. ValueError when the file is no
+    TOML."""
     try:
         data = tomllib.loads(path.read_text())
     except (OSError, tomllib.TOMLDecodeError) as exc:
         raise ValueError(f"cannot read {path}: {exc}") from exc
-    return list((data.get("skills") or {}).get("dirs") or [])
+    return bool((data.get("skills") or {}).get("dirs"))
 
 
 def layered_config(
@@ -1195,12 +1196,8 @@ def run(args: argparse.Namespace) -> int:
             prepared.append(True)
             warnings: list[dict[str, str]] = []
             if smoke_tasks:
-
-                def run_args(
-                    a: argparse.Namespace, jobs: Path, config: str, tasks: list[str], k: int
-                ) -> list[str]:  # the smoke runs with the --layers too
-                    return harbor_run_args(a, jobs, config, tasks, k, layers=layers)
-
+                # The smoke runs with the --layers too.
+                run_args = functools.partial(harbor_run_args, layers=layers)
                 warnings = smoke(args, configs, smoke_tasks[0], stamp, run_args)
                 checked.extend(readiness.SMOKE_CHECKS)
             readiness.record(args.out, stamp, checked, warnings, resources)
