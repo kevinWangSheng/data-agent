@@ -117,10 +117,6 @@ from settings_support import (
     workspace,
 )
 
-TICKET_161 = pytest.mark.xfail(
-    strict=True, raises=AssertionError, reason="ticket 161: settings in IM are not built yet"
-)
-
 ALLOWED = (ALICE, BOB, ADMIN, TELEGRAM_USER, DISCORD_USER)
 BY = platform_user("U0ROOT001")
 SERVER = f'[server]\npublic_url = "{PUBLIC_URL}"\n\n'
@@ -200,7 +196,6 @@ def links_to(text: str, scope: str) -> bool:
     return unquote(rest) == scope
 
 
-@TICKET_161
 @pytest.mark.parametrize(
     ("platform", "text", "chat", "team", "person"),
     [
@@ -226,7 +221,6 @@ async def test_configure_answers_only_the_person_with_the_channel_s_settings_lin
     assert bot.conversations.created == []
 
 
-@TICKET_161
 async def test_configure_on_telegram_without_a_private_chat_asks_for_one_first(
     tmp_path: Path,
 ) -> None:
@@ -253,7 +247,6 @@ async def test_configure_on_telegram_without_a_private_chat_asks_for_one_first(
 # --- Channel changes are announced --------------------------------------------------------------
 
 
-@TICKET_161
 async def test_a_channel_change_is_announced_in_that_channel(tmp_path: Path) -> None:
     config, store = settings_only(tmp_path)
     fake = FakePlatform("slack")
@@ -271,7 +264,6 @@ async def test_a_channel_change_is_announced_in_that_channel(tmp_path: Path) -> 
 # --- Overrides (contract 4) -----------------------------------------------------------------------
 
 
-@TICKET_161
 async def test_overrides_hold_for_the_thread_until_changed(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -337,7 +329,6 @@ async def session_of(
     return (await replayed(root, args, capsys, monkeypatch)).session()
 
 
-@TICKET_161
 async def test_a_thread_s_overrides_are_in_its_runs_config_events(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -370,7 +361,6 @@ async def test_a_thread_s_overrides_are_in_its_runs_config_events(
             assert effort != "high", f"the other thread's turn: {event}"
 
 
-@TICKET_161
 async def test_an_override_of_only_settings_starts_no_turn_and_holds(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -384,7 +374,6 @@ async def test_an_override_of_only_settings_starts_no_turn_and_holds(
         assert p.turn(0).get("roles.main") == "deepseek-v4-pro"
 
 
-@TICKET_161
 @pytest.mark.parametrize(
     "words",
     [
@@ -447,7 +436,6 @@ async def test_an_override_out_of_bounds_is_refused_and_nothing_runs(
     assert (data_sources_of(run), mcp_servers_of(run)) == (set(opened_sources), set(opened_mcp))
 
 
-@TICKET_161
 async def test_instructions_are_pinned_when_the_thread_starts(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -481,7 +469,6 @@ async def test_instructions_are_pinned_when_the_thread_starts(
 # --- Where a message's settings come from (S2, S5, S6) --------------------------------------------
 
 
-@TICKET_161
 async def test_each_platform_s_message_resolves_to_its_own_scopes(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -567,7 +554,6 @@ async def test_each_platform_s_message_resolves_to_its_own_scopes(
         assert others == [], f"turn {index + 1} is told {others}"
 
 
-@TICKET_161
 async def test_two_slack_workspaces_each_resolve_to_their_own_layer(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -612,7 +598,6 @@ async def test_two_slack_workspaces_each_resolve_to_their_own_layer(
 # --- The answer's link and the session index (S8, details 3, 7) -----------------------------------
 
 
-@TICKET_161
 async def test_the_answer_links_the_run_s_page_and_the_index_records_the_turn(
     tmp_path: Path,
 ) -> None:
@@ -647,7 +632,6 @@ async def test_the_answer_links_the_run_s_page_and_the_index_records_the_turn(
 # --- Whether the mention is needed (detail 8) -----------------------------------------------------
 
 
-@TICKET_161
 async def test_a_channel_can_drop_the_mention(tmp_path: Path) -> None:
     config, store = settings_only(tmp_path)
     store.set(channel(SALES), "chat.require_mention", False, by=platform_user(BOB))
@@ -676,7 +660,6 @@ async def test_without_settings_a_channel_message_still_needs_the_mention(tmp_pa
     assert len(bot.conversations.created) == 1
 
 
-@TICKET_161
 def test_slack_s_message_event_gives_its_team_as_the_workspace_id() -> None:
     from data_agent.im.platform import Incoming
 

@@ -251,7 +251,7 @@ MCP_SERVER = Table(
 )
 
 
-def im_platform(*token_keys: str, **extra: Leaf) -> Table:
+def im_platform(*token_keys: str, **extra: Node) -> Table:
     # The token keys hold the variable's name (`im.config.TOKEN_KEYS`), not the token.
     return Table(
         {**{key: Leaf("str") for key in token_keys}, "allowed_users": Leaf("users"), **extra}
@@ -351,8 +351,22 @@ SCHEMA = Table(
         "im": Table(
             {
                 # `team_id`: the Slack workspace the bot is in, whose people sign in to the web
-                # UI (settings ticket 159).
-                "slack": im_platform("bot_token_env", "app_token_env", team_id=Leaf("str")),
+                # UI (settings ticket 159). `workspaces`: one bot per Slack workspace, each its
+                # team id and its tokens' variables (settings ticket 161, spec S5).
+                "slack": im_platform(
+                    "bot_token_env",
+                    "app_token_env",
+                    team_id=Leaf("str"),
+                    workspaces=Named(
+                        Table(
+                            {
+                                "team_id": Leaf("str"),
+                                "bot_token_env": Leaf("str"),
+                                "app_token_env": Leaf("str"),
+                            }
+                        )
+                    ),
+                ),
                 "telegram": im_platform("bot_token_env"),
                 "discord": im_platform("bot_token_env"),
             },

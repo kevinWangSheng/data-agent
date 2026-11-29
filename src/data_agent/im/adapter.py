@@ -72,21 +72,55 @@ created for it stays mapped, so the next message in the thread goes to it and no
 conversation is left for each try.
 
 The bot writes in English, as the web UI does.
+
+Settings (settings ticket 161; .scratch/settings/spec.md "IM", "临时覆盖"; contracts 3, 4, 7, 8
+and 9 of ticket 157), only with the server's effective config (`config`) and, for what is
+stored, the settings store (`store`); without them the adapter is as above:
+
+- Scope (S2, S5, S6): a channel's message is in `channel:<platform>:<workspace>:<chat>` (its
+  workspace the message's `workspace_id`, else the platform's), a direct chat's in its
+  workspace and `user:<platform>:<user>`. Each turn is started with its scope (`Where`), so the
+  run's config is that scope's settings (`Conversations.send`, `Launcher.settings`).
+- `chat.require_mention = false` on a channel: any message there starts a turn, as a mention
+  would; unset (or true), the rule above.
+- `!configure` (Slack, the bot mentioned) and `/configure` (Telegram, Discord): the settings
+  page of the message's scope, `<[server].public_url>/settings?scope=<scope id>`, sent to the
+  person only (`send_private`), nothing in the chat. When the platform cannot write to them
+  privately: one reply in the chat saying to message the bot privately first, without the link.
+- Overrides (`parse_overrides`, contract 4): `model=`, `effort=`, `source=`, `mcp=a,b` words at
+  the start of a message hold for the thread's every turn until set again (`=default` drops
+  one). They are checked as the turn's run would be (`[policy]`, the scope's open sources and
+  servers, the main model's efforts) before anything is kept or run; refused, the bot says
+  which and nothing changes. A message of overrides only is confirmed, no turn. The thread's
+  Skills and instructions are pinned at its first turn (S4) and go with every later one; `/new`
+  starts the thread over (no overrides, pinned again). Both are kept in the session index
+  (`Store.save_thread`), so a restart keeps them.
+- Every turn is recorded in the session index (`Store.record_run`, contract 9): the thread
+  `<platform>:<chat>:<thread or ''>`, its channel scope, or the person in a direct chat.
+- A turn's answer, or what the thread is told of a turn without one, ends with the run's page,
+  `<[server].public_url>/runs/<run id>` (S8).
+- A change of a channel's setting, wherever it was written (`Store.changes_after`), is announced
+  in that channel at the next `poll`: who, which key, before and after (a secret: only that it
+  changed).
 """
 
 import asyncio
 import json
 import logging
 import os
+import re
 import threading
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
-from typing import Any, Protocol
+from typing import Any, Protocol, cast
 
-from data_agent.im.format import format_answer, split_message
-from data_agent.im.platform import Button, Incoming, Outgoing, Platform, Press
+from data_agent.config import EffectiveConfig
+from data_agent.im.format import format_answer, run_link, settings_link, split_message
+from data_agent.im.platform import Button, Incoming, Outgoing, Platform, Press, PrivatePlatform
 from data_agent.im.progress import failed, failure_cause, find_result, status_text
+from data_agent.settings.resolve import Pinned, Where, resolve
+from data_agent.settings.store import Change, SettingsError, Store, parse_scope
 from data_agent.web.launcher import Refused
 from data_agent.web.runs import RunsDir
 
@@ -121,6 +155,35 @@ MAP_LOCK = threading.Lock()
 Key = tuple[str, str, str | None]
 """Platform, chat id, thread id."""
 
+CONFIGURE = ("!configure", "/configure")
+# An override's word (contract 4) and the key it sets.
+OVERRIDE_KEYS = {
+    "model": "roles.main",
+    "effort": "limits.effort",
+    "source": "chat.sources",
+    "mcp": "chat.mcp",
+}
+# The keys whose value is a list of names (`mcp=a,b`).
+LIST_KEYS = ("chat.sources", "chat.mcp")
+# An override's value that drops it.
+DEFAULT = "default"
+OVERRIDE_WORD = re.compile(r"\s*(?P<word>model|effort|source|mcp)=(?P<value>\S+)(?=\s|$)")
+# What starts a reference to the environment (`${VAR}`), which no override may hold.
+REFERENCE_MARK = "$"
+# How much of a value a channel change's announcement shows.
+SHOWN_VALUE_CHARS = 200
+
+# When the settings link cannot go to the person only: Telegram's case (detail 14), and any
+# other platform's.
+PRIVATE_FIRST = (
+    "I could not message you privately. Open a private chat with me and send me any message "
+    "first, then try again."
+)
+PRIVATE_FAILED = "I could not send you the settings link privately; try again later."
+NO_PUBLIC_URL = (
+    "The settings page's address is not configured ([server].public_url); ask whoever runs the bot."
+)
+
 
 class ConversationsLike(Protocol):
     """What the adapter uses of `data_agent.web.conversations.Conversations`."""
@@ -132,6 +195,77 @@ class ConversationsLike(Protocol):
     def send(self, conversation: str, text: str) -> dict[str, Any]: ...
 
     def cancel(self, conversation: str) -> dict[str, Any]: ...
+
+
+class ScopedConversations(Protocol):
+    """`Conversations.send` with a turn's settings (ticket 161), used only with a config."""
+
+    def send(
+        self,
+        conversation: str,
+        text: str,
+        *,
+        where: Where | None = None,
+        overrides: Mapping[str, Any] | None = None,
+        pinned: Pinned | None = None,
+    ) -> dict[str, Any]: ...
+
+
+@dataclass
+class ThreadSettings:
+    """A thread's scope and what it keeps across its turns (S4): its overrides by dotted key,
+    and its Skills and instructions as its first turn had them."""
+
+    where: Where
+    overrides: dict[str, Any] = field(default_factory=dict)
+    pinned: Pinned | None = None
+
+    def channel(self) -> str | None:
+        return self.where.channel
+
+    def owner(self) -> str | None:
+        return self.where.user if self.where.channel is None else None
+
+    def workspace(self) -> str | None:
+        if self.where.channel is not None:
+            return parse_scope(self.where.channel).workspace_scope()
+        return self.where.workspace
+
+
+def parse_overrides(text: str) -> tuple[dict[str, Any], str]:
+    """The overrides at the start of `text` (contract 4) by dotted key (None: back to the
+    default), and the rest of it, the question. A word that is no override ends them."""
+    asked: dict[str, Any] = {}
+    rest = text
+    while match := OVERRIDE_WORD.match(rest):
+        key = OVERRIDE_KEYS[match["word"]]
+        value: Any = match["value"]
+        if value.lower() == DEFAULT:
+            value = None
+        elif key in LIST_KEYS:
+            value = [name for name in value.split(",") if name]
+        asked[key] = value
+        rest = rest[match.end() :]
+    return asked, rest.strip()
+
+
+def override_words(asked: Mapping[str, Any]) -> str:
+    """The overrides as a message writes them."""
+    words = {key: word for word, key in OVERRIDE_KEYS.items()}
+    shown: list[str] = []
+    for key, value in asked.items():
+        if value is None:
+            value = DEFAULT
+        elif isinstance(value, list):
+            value = ",".join(str(name) for name in cast(list[Any], value))
+        shown.append(f"{words[key]}={value}")
+    return " ".join(shown)
+
+
+def thread_name(key: Key) -> str:
+    """The session index's thread (contract 9): `<platform>:<chat id>:<thread id>`."""
+    platform, chat, thread = key
+    return f"{platform}:{chat}:{thread or ''}"
 
 
 @dataclass
@@ -154,6 +288,8 @@ class Turn:
     concluded: bool = False
     final_tries: int = 0
     errors: int = 0
+    # The run's page (`<[server].public_url>/runs/<run id>`), None without a public address.
+    link: str | None = None
 
 
 @dataclass(frozen=True)
@@ -174,14 +310,26 @@ class Adapter:
         runs: RunsDir,
         allowed_users: Iterable[str],
         clock: Clock = time.monotonic,
+        *,
+        store: Store | None = None,
+        config: EffectiveConfig | None = None,
     ) -> None:
         """Reads the thread map back from `runs`. The conversation calls are synchronous and
-        hold the launcher's lock, so the adapter makes them in a worker thread."""
+        hold the launcher's lock, so the adapter makes them in a worker thread. `store` and
+        `config`: the settings store and the server's effective config (contract 7; the
+        module's docstring); None, the adapter keeps to what it did before them."""
         self.platform = platform
         self.conversations = conversations
         self.runs = runs
         self.allowed = frozenset(allowed_users)
         self.clock = clock
+        self.store = store
+        self.config = config
+        # A platform bound to one workspace (a Slack workspace's bot) keeps its own entries.
+        self.workspace_id: str | None = getattr(platform, "workspace_id", None)
+        self.settings: dict[Key, ThreadSettings] = {}
+        # The change records announced up to here: those before the adapter started are not.
+        self.announced = store.last_change() if store is not None else 0
         self.map_file = runs.path / IM_DIR / THREADS_FILE
         self.threads: dict[Key, str] = {}
         # The threads the bot is in (keys with a thread id), with a conversation or after `/new`.
@@ -217,6 +365,10 @@ class Adapter:
         (`RunsDir.read` from where it stopped) and sends or edits what they call for; a turn
         that has ended (a `result`, or `RunsDir.ended`) is followed no more."""
         async with self.lock:
+            try:
+                await self.announce()
+            except Exception:
+                log.exception("%s: announcing channel changes failed", self.platform.name)
             for turn in list(self.turns.values()):
                 try:
                     await self.advance(turn)
@@ -242,7 +394,12 @@ class Adapter:
         chat, thread = message.chat_id, message.thread_id
         conversation = self.threads.get(key)
         in_bots_thread = thread is not None and key in self.joined
-        if not (message.direct or message.mentioned or in_bots_thread):
+        if not (
+            message.direct
+            or message.mentioned
+            or in_bots_thread
+            or await self.answers_unmentioned(message)
+        ):
             return
         if message.user_id not in self.allowed:
             if message.direct:
@@ -259,22 +416,51 @@ class Adapter:
                 del self.threads[key]
                 await self.write_map()
                 conversation = None
+            if self.config is not None:
+                # A new conversation starts the thread over: no overrides, pinned again; in
+                # the scope it had when the message names none (a command without a workspace).
+                where = self.where_of(message)
+                known = await self.known_settings(key)
+                if where == Where() and known is not None:
+                    where = known.where
+                await self.save_settings(key, ThreadSettings(where))
             if not text:
                 await self.reply(chat, thread, NEW_CONVERSATION)
                 return
         if text.lower() == STOP:
             await self.stop_turn(conversation, chat, thread)
             return
+        if self.config is not None and text.lower() in CONFIGURE:
+            await self.configure(message)
+            return
         if not text:
             await self.reply(chat, thread, EMPTY)
             return
+        question = message.text
+        settings: ThreadSettings | None = None
+        if self.config is not None:
+            settings = await self.thread_settings(key, message)
+            asked, question = parse_overrides(text)
+            if asked:
+                # The thread starts with its first message, overrides only or not (S4).
+                if settings.pinned is None and not await self.pin(settings, key, chat, thread):
+                    return
+                if not await self.take_overrides(settings, key, asked, chat, thread):
+                    return
+                if not question:
+                    if thread is not None and key not in self.joined:
+                        # The bot is in the thread now: its next message needs no mention.
+                        self.joined.add(key)
+                        await self.write_map()
+                    await self.reply(chat, thread, f"This thread now uses {override_words(asked)}.")
+                    return
         if conversation is None:
             conversation = await asyncio.to_thread(self.conversations.create)
             self.threads[key] = conversation
             if thread is not None:
                 self.joined.add(key)
             await self.write_map()
-        await self.send_turn(conversation, message.text, chat, thread)
+        await self.send_turn(conversation, question, chat, thread, key, settings)
 
     async def handle_press(self, press: Press) -> None:
         if press.user_id not in self.allowed:
@@ -294,14 +480,41 @@ class Adapter:
             )
             return
         option = question.options[int(number) - 1]
+        key: Key = (press.platform, chat, question.thread_id)
+        # A press names no workspace: the thread's settings are those its messages gave it.
+        settings = await self.known_settings(key) if self.config is not None else None
         # A refused answer (another run going) leaves the question open, its buttons on.
-        await self.send_turn(question.conversation, option, chat, question.thread_id)
+        await self.send_turn(question.conversation, option, chat, question.thread_id, key, settings)
 
-    async def send_turn(self, conversation: str, text: str, chat: str, thread: str | None) -> bool:
+    async def send_turn(
+        self,
+        conversation: str,
+        text: str,
+        chat: str,
+        thread: str | None,
+        key: Key | None = None,
+        settings: ThreadSettings | None = None,
+    ) -> bool:
         """Whether `send()` took the message (a turn or a steer); a refusal is told. A taken
-        message, pressed or typed, answers the conversation's open questions, so they close."""
+        message, pressed or typed, answers the conversation's open questions, so they close.
+        With the thread's `settings` (a config given), the turn is started at its scope with its
+        overrides and what it pinned, its first turn pinning them; a new turn is recorded in the
+        session index."""
         try:
-            sent = await asyncio.to_thread(self.conversations.send, conversation, text)
+            if settings is not None and key is not None:
+                if settings.pinned is None and not await self.pin(settings, key, chat, thread):
+                    return False
+                scoped = cast(ScopedConversations, self.conversations)
+                sent = await asyncio.to_thread(
+                    scoped.send,
+                    conversation,
+                    text,
+                    where=settings.where,
+                    overrides=dict(settings.overrides),
+                    pinned=settings.pinned,
+                )
+            else:
+                sent = await asyncio.to_thread(self.conversations.send, conversation, text)
         except Refused as exc:
             await self.reply(chat, thread, exc.detail)
             return False
@@ -309,6 +522,9 @@ class Adapter:
         if sent.get("kind") != "turn":
             return True
         turn = Turn(conversation, chat, thread, str(sent["run_id"]), edited_at=self.clock())
+        turn.link = self.run_link(turn.run_id)
+        if settings is not None and key is not None:
+            await self.record_run(turn.run_id, key, settings)
         if self.platform.capabilities.edit:
             turn.shown = status_text([])
             turn.status_id = await self.send(
@@ -316,6 +532,238 @@ class Adapter:
             )
         self.turns[turn.run_id] = turn
         return True
+
+    # --- settings (ticket 161) -------------------------------------------------------------
+
+    def where_of(self, message: Incoming) -> Where:
+        """The scope of a message (S2, S5, S6): a channel's (in its workspace), or the person's
+        in their workspace in a direct chat. A channel whose workspace is not known has the
+        organisation's settings."""
+        platform = message.platform
+        team = message.workspace_id or self.workspace_id
+        workspace = f"workspace:{platform}:{team}" if team else None
+        if message.direct:
+            return Where(workspace=workspace, user=f"user:{platform}:{message.user_id}")
+        if team is None:
+            log.warning("%s: a channel message without a workspace id", self.platform.name)
+            return Where()
+        return Where(channel=f"channel:{platform}:{team}:{message.chat_id}")
+
+    async def answers_unmentioned(self, message: Incoming) -> bool:
+        """Whether the message's channel sets `chat.require_mention = false` (detail 8)."""
+        if self.config is None or message.direct:
+            return False
+        where = self.where_of(message)
+        if where.channel is None:
+            return False
+        try:
+            settings = await asyncio.to_thread(resolve, self.config, self.store, where)
+        except SettingsError:
+            return False
+        return settings.value("chat.require_mention") is False
+
+    async def thread_settings(self, key: Key, message: Incoming) -> ThreadSettings:
+        """The thread's settings: kept, or new at the message's scope."""
+        known = await self.known_settings(key)
+        if known is not None:
+            return known
+        settings = ThreadSettings(self.where_of(message))
+        self.settings[key] = settings
+        return settings
+
+    async def known_settings(self, key: Key) -> ThreadSettings | None:
+        """The thread's settings this adapter keeps, else the session index's (a restart);
+        None when the thread has none."""
+        if key in self.settings:
+            return self.settings[key]
+        if self.store is None:
+            return None
+        session = await asyncio.to_thread(self.store.session, thread_name(key))
+        if session is None:
+            return None
+        if session.scope is not None and parse_scope(session.scope).kind == "channel":
+            where = Where(channel=session.scope)
+        else:
+            where = Where(workspace=session.workspace, user=session.scope)
+        pinned = None if session.pinned is None else Pinned.from_json(session.pinned)
+        settings = ThreadSettings(where, dict(session.overrides), pinned)
+        self.settings[key] = settings
+        return settings
+
+    async def save_settings(self, key: Key, settings: ThreadSettings) -> None:
+        self.settings[key] = settings
+        if self.store is None:
+            return
+        await asyncio.to_thread(
+            self.store.save_thread,
+            thread_name(key),
+            scope=settings.channel() or settings.where.user,
+            workspace=settings.workspace(),
+            owner=settings.owner(),
+            pinned=None if settings.pinned is None else settings.pinned.to_json(),
+            overrides=settings.overrides,
+        )
+
+    async def take_overrides(
+        self,
+        settings: ThreadSettings,
+        key: Key,
+        asked: Mapping[str, Any],
+        chat: str,
+        thread: str | None,
+    ) -> bool:
+        """The thread's overrides with `asked` over them, when the turn's run would take them;
+        else the bot says why, and nothing changes."""
+        referenced = [
+            override_words({name: value})
+            for name, value in asked.items()
+            if REFERENCE_MARK in json.dumps(value)
+        ]
+        if referenced:
+            # A message's value is a name; a `${VAR}` would be expanded against the server's
+            # environment, and a refusal would show what it holds.
+            await self.reply(
+                chat,
+                thread,
+                f"Not allowed: {', '.join(referenced)}: an override names a model, an effort, a "
+                "data source or an MCP server; it holds no `$`. Nothing was run, and this "
+                "thread's settings stay as they were.",
+            )
+            return False
+        overrides = dict(settings.overrides)
+        for name, value in asked.items():
+            if value is None:
+                overrides.pop(name, None)
+            else:
+                overrides[name] = value
+        error = await asyncio.to_thread(self.override_error, settings, overrides, asked)
+        if error is not None:
+            await self.reply(
+                chat,
+                thread,
+                f"Not allowed: {error}. Nothing was run, and this thread's settings stay as "
+                "they were.",
+            )
+            return False
+        settings.overrides = overrides
+        await self.save_settings(key, settings)
+        return True
+
+    def override_error(
+        self, settings: ThreadSettings, overrides: Mapping[str, Any], asked: Mapping[str, Any]
+    ) -> str | None:
+        """Why a turn's run would not take the thread's `overrides` (`asked` the message's
+        own): the policy, the scope's open sources and servers, the main model's efforts, or a
+        model the server's environment fixes. None when it would."""
+        assert self.config is not None
+        source = self.config.source("roles.main") or ""
+        if asked.get("roles.main") is not None and source.startswith("env:"):
+            return (
+                f"model={asked['roles.main']}: the deployment fixes the model through "
+                f"{source.removeprefix('env:')}"
+            )
+        try:
+            resolved = resolve(self.config, self.store, settings.where, overrides, settings.pinned)
+        except SettingsError as exc:
+            return str(exc)
+        effort = resolved.value("limits.effort")
+        if effort is None or not {"roles.main", "limits.effort"} & set(asked):
+            return None
+        # Imported here: the agent module is the run's, not the bot's.
+        from data_agent.agent import ConfigError, ModelSettings
+
+        try:
+            models = ModelSettings.from_config(resolved.config, os.environ, require_key=False)
+        except ConfigError:
+            # The run says what is wrong with the models' config.
+            return None
+        error = models.effort_error(str(effort))
+        return None if error is None else f"limits.effort: {error}"
+
+    async def pin(self, settings: ThreadSettings, key: Key, chat: str, thread: str | None) -> bool:
+        """The thread's Skills and instructions as they are now, kept for its every turn (S4);
+        False when the settings are refused (the bot says why)."""
+        assert self.config is not None
+        try:
+            resolved = await asyncio.to_thread(
+                resolve, self.config, self.store, settings.where, settings.overrides
+            )
+        except SettingsError as exc:
+            await self.reply(chat, thread, f"The settings of this run: {exc}")
+            return False
+        settings.pinned = resolved.pin()
+        await self.save_settings(key, settings)
+        return True
+
+    async def record_run(self, run_id: str, key: Key, settings: ThreadSettings) -> None:
+        """The turn in the session index (contract 9); a failure is logged, the turn goes on."""
+        if self.store is None:
+            return
+        try:
+            await asyncio.to_thread(
+                self.store.record_run,
+                run_id,
+                thread=thread_name(key),
+                channel=settings.channel(),
+                owner=settings.owner(),
+                workspace=settings.workspace(),
+            )
+        except Exception:
+            log.exception("%s: run %s is not in the session index", self.platform.name, run_id)
+
+    def public_url(self) -> str | None:
+        value = self.config.value("server.public_url") if self.config is not None else None
+        if value is None:
+            return None
+        return str(value).strip() or None
+
+    def run_link(self, run_id: str) -> str | None:
+        base = self.public_url()
+        return None if base is None else run_link(base, run_id)
+
+    async def configure(self, message: Incoming) -> None:
+        """`!configure` / `/configure`: the scope's settings page, to the person only."""
+        chat, thread = message.chat_id, message.thread_id
+        where = self.where_of(message)
+        scope = where.channel or where.user
+        base = self.public_url()
+        if scope is None:
+            text = "I cannot tell which workspace this channel is in, so it has no settings page."
+        elif base is None:
+            text = NO_PUBLIC_URL
+        else:
+            text = f"This {'channel' if where.channel else 'chat'}'s settings: " + settings_link(
+                base, scope
+            )
+        failed = PRIVATE_FIRST if message.platform == "telegram" else PRIVATE_FAILED
+        if not hasattr(self.platform, "send_private"):
+            await self.reply(chat, thread, failed)
+            return
+        private = cast(PrivatePlatform, self.platform)
+        try:
+            await private.send_private(chat, thread, message.user_id, Outgoing(text))
+        except Exception as exc:
+            log.warning(
+                "%s: a private message could not be sent (%s)",
+                self.platform.name,
+                type(exc).__name__,
+            )
+            await self.reply(chat, thread, failed)
+
+    async def announce(self) -> None:
+        """Each channel change since the last one announced, in its channel (S1)."""
+        if self.store is None:
+            return
+        prefix = f"channel:{self.platform.name}:"
+        if self.workspace_id is not None:
+            prefix += f"{self.workspace_id}:"
+        changes = await asyncio.to_thread(self.store.changes_after, self.announced, prefix)
+        for number, change in changes:
+            # Never announced twice, whether or not it could be sent.
+            self.announced = number
+            chat = parse_scope(change.scope).name
+            if chat is not None:
+                await self.reply(chat, None, announcement(change, self.platform.name))
 
     async def close_questions(self, conversation: str) -> None:
         """Forgets the conversation's open questions and, where the platform edits, takes
@@ -412,7 +860,10 @@ class Adapter:
     async def conclude(self, turn: Turn) -> None:
         """The answer, or what the thread is told of a turn that ended without one."""
         result = find_result(turn.events)
-        where = f"Run `{turn.run_id}` in the web UI."
+        if turn.link is not None:
+            where = f"Run `{turn.run_id}`: {turn.link}"
+        else:
+            where = f"Run `{turn.run_id}` in the web UI."
         if result is None:
             if turn.ended == "cancelled":
                 text = f"Stopped. {where}"
@@ -425,7 +876,14 @@ class Adapter:
             if answers:
                 text = str(answers[-1].get("text", ""))
                 limit = self.platform.limits.max_chars
-                for part in format_answer(text, turn.events, limit):
+                parts = format_answer(text, turn.events, limit)
+                if turn.link is not None:
+                    line = f"Open in the web UI: {turn.link}"
+                    if parts and len(parts[-1]) + 2 + len(line) <= limit:
+                        parts[-1] += "\n\n" + line
+                    else:
+                        parts.append(line)
+                for part in parts:
                     await self.send(turn.chat_id, turn.thread_id, Outgoing(part))
                 return
             if any(event.get("type") == "clarification" for event in turn.events):
@@ -472,7 +930,7 @@ class Adapter:
     def read_map(self) -> None:
         """This platform's entries of `threads.json` into `threads` and `joined`."""
         for entry in read_entries(self.map_file):
-            if entry.get("platform") != self.platform.name:
+            if not owns(entry, self.platform.name, self.workspace_id):
                 continue
             key: Key = (entry["platform"], entry["chat_id"], entry["thread_id"])
             if entry.get("conversation") is not None:
@@ -488,10 +946,43 @@ class Adapter:
                 "chat_id": chat,
                 "thread_id": thread,
                 "conversation": self.threads.get((platform, chat, thread)),
+                # A workspace's bot's own entries (several Slack bots share the file).
+                **({"workspace_id": self.workspace_id} if self.workspace_id else {}),
             }
             for platform, chat, thread in keys
         ]
-        await asyncio.to_thread(write_entries, self.map_file, self.platform.name, mine)
+        await asyncio.to_thread(
+            write_entries, self.map_file, self.platform.name, mine, self.workspace_id
+        )
+
+
+def owns(entry: Mapping[str, Any], platform: str, workspace_id: str | None) -> bool:
+    """Whether a map entry is the adapter's: its platform's, and its workspace's when the
+    adapter's platform is bound to one (an entry of no workspace is the platform's one bot's)."""
+    return entry.get("platform") == platform and entry.get("workspace_id") == workspace_id
+
+
+def announcement(change: Change, platform: str) -> str:
+    """A channel's change as its channel is told it: who, which key, before and after; a secret
+    only that it changed (S9)."""
+    who = change.user.removeprefix(f"{platform}:")
+    key = f"`{change.key}`"
+    if change.secret:
+        return f"{who} changed this channel's {key}."
+    if change.after is None:
+        return f"{who} removed this channel's {key} (it was {shown(change.before)})."
+    if change.before is None:
+        return f"{who} set this channel's {key} to {shown(change.after)}."
+    return (
+        f"{who} changed this channel's {key} from {shown(change.before)} to {shown(change.after)}."
+    )
+
+
+def shown(value: Any) -> str:
+    text = json.dumps(value, ensure_ascii=False)
+    if len(text) > SHOWN_VALUE_CHARS:
+        text = text[: SHOWN_VALUE_CHARS - 1] + "…"
+    return text
 
 
 def read_entries(path: os.PathLike[str]) -> list[dict[str, Any]]:
@@ -507,10 +998,16 @@ def read_entries(path: os.PathLike[str]) -> list[dict[str, Any]]:
     return [entry for entry in threads or [] if isinstance(entry, dict)]
 
 
-def write_entries(path: os.PathLike[str], platform: str, mine: list[dict[str, Any]]) -> None:
-    """Replaces `platform`'s entries of the map with `mine`, whole, keeping the others'."""
+def write_entries(
+    path: os.PathLike[str],
+    platform: str,
+    mine: list[dict[str, Any]],
+    workspace_id: str | None = None,
+) -> None:
+    """Replaces `platform`'s entries of the map (those of `workspace_id`'s bot, when it is one
+    workspace's) with `mine`, whole, keeping the others'."""
     with MAP_LOCK:
-        others = [entry for entry in read_entries(path) if entry.get("platform") != platform]
+        others = [entry for entry in read_entries(path) if not owns(entry, platform, workspace_id)]
         target = os.fspath(path)
         os.makedirs(os.path.dirname(target), exist_ok=True)
         tmp = target + ".tmp"
