@@ -15,7 +15,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -38,6 +38,7 @@ from data_agent.config import (
     Key,
     check_context,
     in_section_order,
+    is_cloud,
     load_effective_config,
     parts_of,
     toml_key,
@@ -51,8 +52,10 @@ from data_agent.external_mcp import (
     LAUNCH_COMMAND,
     ExternalServers,
     McpConfigError,
+    claude_code_config,
     launch,
     load_servers,
+    with_claude_code,
 )
 from data_agent.external_mcp import load as load_mcp_servers
 from data_agent.gateway import DuckDBGateway, Gateway, PostgresGateway, SourceLimits
@@ -70,6 +73,7 @@ from data_agent.sandbox import (
     LocalSandbox,
     Sandbox,
     is_docs_target,
+    skill_mounts,
 )
 from data_agent.settings.resolve import Settings, Where, opened, resolve
 from data_agent.settings.store import SettingsError, Store, StoreError, open_store, read_store
@@ -86,9 +90,12 @@ CONFIG_HELP = (
     "~/.data-agent/config.toml and <workspace>/.data-agent/config.toml are merged, or the one "
     "file DATA_AGENT_CONFIG names is read"
 )
-# `data-agent web` listens on `[server].host`, this by default; until cloud-deploy ticket 153 asks
-# for a token, any other address than this machine's loopback is refused (`web_host`).
+# `data-agent web` listens on `[server].host`, this by default; any other address than this
+# machine's loopback needs the admin token (`web_host`, cloud-deploy ticket 153).
 WEB_HOST = "127.0.0.1"
+# The web server's one token (ADR-0012; decisions.md "建 settings 工单时主会话定的细节" 1): the
+# bearer every `/api` request carries in cloud mode or off the loopback address. No run gets it.
+ADMIN_TOKEN_ENV = "DATA_AGENT_ADMIN_TOKEN"
 WEB_PORT = 8765
 # What a run takes when neither the command line nor the config says (ticket 144): today's
 # defaults, so an evaluation run (whose config files leave these out) is as it was.
@@ -245,6 +252,8 @@ def server_sandbox(
         cpus=CPUS if cpus is None else f"{cpus:g}",
         memory=setting(settings, "sandbox.memory", MEMORY),
         max_seconds=max_seconds,
+        # The run's Skill directories at the paths its Skills name (ticket 147).
+        skill_mounts=skill_mounts(os.environ),
         docs=tuple(docs),
     )
 
@@ -476,6 +485,27 @@ def check_policy(parser: argparse.ArgumentParser, config: EffectiveConfig) -> No
             )
 
 
+def check_mode(
+    parser: argparse.ArgumentParser, config: EffectiveConfig, sandbox: str | None = None
+) -> None:
+    """Exit 2 when cloud mode (`[server].mode`, or `DATA_AGENT_MODE`) has the local sandbox
+    backend, which runs the agent's commands on the server itself (cloud-deploy spec Q7): the
+    config's `sandbox.backend`, or `mcp-server`'s own `--sandbox` (`sandbox`), which sets no
+    config key."""
+    if not is_cloud(config):
+        return
+    if config.value("sandbox.backend") == "local":
+        where = f"{config.source('sandbox.backend')}: sandbox.backend"
+    elif sandbox == "local":
+        where = "--sandbox"
+    else:
+        return
+    parser.error(
+        f'{where} = "local" is refused in cloud mode (server.mode from '
+        f"{config.source('server.mode')}): cloud runs the sandbox backend in docker only"
+    )
+
+
 def server_overrides(args: argparse.Namespace) -> dict[str, Any]:
     """`mcp-server`'s `--network` and `--dbt-target` given, as the config keys `run`'s set."""
     overrides: dict[str, Any] = {}
@@ -521,6 +551,7 @@ def run_config(
     if apply_store is not None:
         effective = apply_store(effective)
     check_policy(parser, effective)
+    check_mode(parser, effective)
     return loaded(parser, effective), effective
 
 
@@ -584,13 +615,41 @@ def config_mcp(
 ) -> ExternalServers | None:
     """The config's `[mcp]` servers by ticket 116's rules, checked before any session starts:
     `[mcp].file` as it is; `[mcp.servers]` written to `scratch` as an `mcpServers` file for the
-    stdio wrapper to read (only checked when `scratch` is None). None when it names none."""
+    stdio wrapper to read (only checked when `scratch` is None). With `claude_code_config` the
+    user's Claude Code servers join them (`external_mcp.claude_code_config`; a table of the same
+    name narrows one). None when it names none."""
     path = config.value("mcp.file")
-    servers = config.raw_value("mcp.servers")
+    servers = dict(config.raw_value("mcp.servers") or {})
+    claude_code = None
+    if config.value("mcp.claude_code_config"):
+        try:
+            claude_code = claude_code_config(os.environ, servers)
+        except McpConfigError as exc:
+            parser.error(f"[mcp]: {exc}")
+        servers = {name: spec for name, spec in servers.items() if name not in claude_code.names()}
+    external = own_mcp(parser, path, servers, scratch)
+    if claude_code is None:
+        return open_servers(parser, config, external)
+    try:
+        mounted = with_claude_code(external, claude_code)
+    except McpConfigError as exc:
+        parser.error(f"[mcp]: {exc}")
+    for warning in claude_code.warnings:
+        print(warning, file=sys.stderr)
+    return open_servers(parser, config, mounted, claude_code.names())
+
+
+def own_mcp(
+    parser: argparse.ArgumentParser,
+    path: str | None,
+    servers: dict[str, Any],
+    scratch: Path | None,
+) -> ExternalServers | None:
+    """`config_mcp`'s servers of `[mcp].file` or `[mcp.servers]` (ticket 116)."""
     if path is not None and servers:
         parser.error("[mcp]: give the servers inline ([mcp.servers.<name>]) or as a file, not both")
     if path is not None:
-        return open_servers(parser, config, external_servers(parser, Path(path)))
+        return external_servers(parser, Path(path))
     if not servers:
         return None
     if scratch is None:
@@ -608,22 +667,29 @@ def config_mcp(
 
 
 def open_servers(
-    parser: argparse.ArgumentParser, config: EffectiveConfig, external: ExternalServers | None
+    parser: argparse.ArgumentParser,
+    config: EffectiveConfig,
+    external: ExternalServers | None,
+    claude_code: Iterable[str] = (),
 ) -> ExternalServers | None:
-    """The `[mcp].file` servers `chat.mcp` opens (ticket 158; the inline ones are left out of
-    the config itself, `settings.resolve.opened`); exit 2 when it names one the file lacks."""
+    """The servers `chat.mcp` opens (ticket 158), of `[mcp].file` and of the user's Claude Code
+    config (`claude_code`: every name it has, a narrowed one too); the inline ones it closes are
+    already out of the config (`settings.resolve.opened`). Exit 2 when it names one that none of
+    them has."""
     names = config.value("chat.mcp")
     if names is None or external is None:
         return external
-    known = [server.name for server in external.servers]
+    known = {server.name for server in external.servers} | set(claude_code)
     unknown = [name for name in names if name not in known]
     if unknown:
         parser.error(
             f"{config.source('chat.mcp')}: chat.mcp: no MCP server {', '.join(unknown)} in "
-            f"{external.path}"
+            f"{external.path}" + (" or the Claude Code MCP config" if claude_code else "")
         )
     return dataclasses.replace(
-        external, servers=tuple(server for server in external.servers if server.name in names)
+        external,
+        servers=tuple(server for server in external.servers if server.name in names),
+        claude_code=tuple(server for server in external.claude_code if server.name in names),
     )
 
 
@@ -938,6 +1004,7 @@ def main(argv: list[str] | None = None) -> None:
         overrides = {} if args.network is None else {"sandbox.network": args.network}
         config = effective_config(web, args.config, Path.cwd(), overrides)
         check_policy(web, config)
+        check_mode(web, config)
         serve_web(web, args.runs_dir, args.port, config)
         return
     # The deadline counts from the earliest point the process can see (ticket 54).
@@ -952,6 +1019,7 @@ def main(argv: list[str] | None = None) -> None:
     config, settings = run_config(command, args.config, args.workspace, overrides, stored)
     check_database(command, args)
     if args.command == "mcp-server":
+        check_mode(serve, settings, args.sandbox)
         if args.workspace is not None and not args.workspace.is_dir():
             serve.error(f"workspace directory not found: {args.workspace}")
         sandbox = server_sandbox(serve, args, config, settings)
@@ -1065,6 +1133,25 @@ def show_config(config: EffectiveConfig) -> None:
             written, file = config.overridden[key]
             note = f" (overrides {toml_value(written)} from {file})"
         print(f"{dotted} = {toml_value(config.raw[key])}  # {config.source(key)}{note}")
+    if config.value("mcp.claude_code_config"):
+        for line in claude_code_lines(config):
+            print(line)
+
+
+def claude_code_lines(config: EffectiveConfig) -> list[str]:
+    """`config show`'s comment lines for the user's Claude Code MCP servers (spec "已定" 1): each
+    server's name and the tools it allows (`*`: every one), or why none could be read."""
+    try:
+        found = claude_code_config(os.environ, config.raw_value("mcp.servers") or {})
+    except McpConfigError as exc:
+        return [f"# mcp: Claude Code MCP config not usable: {exc}"]
+    if not found.servers:
+        return [f"# mcp: no Claude Code MCP server in {found.path}"]
+    return [
+        f"# mcp: Claude Code MCP server {server.name} ({found.path}): allowed tools "
+        f"{', '.join(server.listed_tools())}"
+        for server in found.servers
+    ]
 
 
 def run_task(
@@ -1214,8 +1301,14 @@ def serve_web(
     variables no run gets. The config's sources, servers and platforms are checked here first,
     so a bad one stops the server from starting. `[server]` gives the runs directory, port and
     address unless `--runs-dir`/`--port` do (ticket 144); `[sandbox].network` (on unless the
-    config turns it off, ADR-0010) is the server's network switch: off, no run has the network
-    (`create_app`)."""
+    config turns it off, ADR-0010; off in cloud mode unless a file turns it on) is the server's
+    network switch: off, no run has the network (`create_app`). In cloud mode, or on an address
+    other than the loopback one (which needs `DATA_AGENT_ADMIN_TOKEN` set, `web_host`), every
+    `/api` request needs the token as a bearer (`create_app`'s `admin_token`); no run gets the
+    token's variable."""
+    token = os.environ.get(ADMIN_TOKEN_ENV, "").strip()
+    host = web_host(parser, str(setting(config, "server.host", WEB_HOST)), bool(token))
+    guarded = is_cloud(config) or not is_loopback(host)
     if runs_dir is None:
         runs_dir = config.value("server.runs_dir")
     if runs_dir is None:
@@ -1225,7 +1318,6 @@ def serve_web(
         parser.error(f"runs directory not found: {runs_dir}")
     store = web_store(parser, config, runs_dir)
     port = int(setting(config, "server.port", WEB_PORT)) if port is None else port
-    host = web_host(parser, str(setting(config, "server.host", WEB_HOST)))
     network = bool(setting(config, "sandbox.network", True))
     config_mcp(parser, config, None)
     # Imported here so `data-agent run` does not load the web stack.
@@ -1252,25 +1344,24 @@ def serve_web(
     def start_run(args: Sequence[str], cwd: Path) -> "subprocess.Popen[bytes]":
         # Its own session, so cancelling can stop the run with the tools it started. A stdin pipe
         # of its own: a conversation's turn is steered through it (data_agent.web.conversations),
-        # and no run reads the server's. With `[im.*]`, no IM token.
-        if im_configs is None:
-            return subprocess.Popen(
-                [sys.executable, "-m", "data_agent", "run", *args],
-                cwd=cwd,
-                start_new_session=True,
-                stdin=subprocess.PIPE,
-            )
+        # and no run reads the server's. No admin token and, with `[im.*]`, no IM token.
         return subprocess.Popen(
             [sys.executable, "-m", "data_agent", "run", *args],
             cwd=cwd,
             start_new_session=True,
             stdin=subprocess.PIPE,
-            env=im_config.run_env(os.environ, im_configs.values()),
+            env=run_env(os.environ, im_configs),
         )
 
     try:
         app = create_app(
-            runs_dir.resolve(), sources, start_run, config=config, network=network, store=store
+            runs_dir.resolve(),
+            sources,
+            start_run,
+            config=config,
+            network=network,
+            store=store,
+            admin_token=token if guarded else None,
         )
     except ValueError as exc:
         parser.error(str(exc))
@@ -1313,17 +1404,31 @@ def web_store(parser: argparse.ArgumentParser, config: EffectiveConfig, runs_dir
     return store
 
 
-def web_host(parser: argparse.ArgumentParser, host: str) -> str:
-    """`[server].host`, refused unless it is this machine's loopback address: the web UI has no
-    login until cloud-deploy ticket 153 adds a token, so it is never served beyond this
-    machine."""
-    try:
-        loopback = host == "localhost" or ipaddress.ip_address(host).is_loopback
-    except ValueError:
-        loopback = False
-    if not loopback:
+def web_host(parser: argparse.ArgumentParser, host: str, token: bool = False) -> str:
+    """`[server].host`; in any mode, an address other than this machine's loopback one is
+    refused unless `DATA_AGENT_ADMIN_TOKEN` is set (`token`), as ktx's `ktx mcp` asks a bearer
+    token off the loopback address. The message names the variable, never its value."""
+    if not token and not is_loopback(host):
         parser.error(
-            f"[server].host {host}: only a loopback address (127.0.0.1, ::1, localhost) is "
-            "served until the web UI takes a token (cloud-deploy ticket 153)"
+            f"[server].host {host}: listening on an address other than the loopback one "
+            f"(127.0.0.1, ::1, localhost) needs {ADMIN_TOKEN_ENV} set; every /api request then "
+            "carries it as a bearer token"
         )
     return host
+
+
+def is_loopback(host: str) -> bool:
+    try:
+        return host == "localhost" or ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def run_env(environ: Mapping[str, str], im_configs: Mapping[str, Any] | None) -> dict[str, str]:
+    """The environment a web run starts with: the server's without `DATA_AGENT_ADMIN_TOKEN` and,
+    with `[im.*]`, without the IM tokens' variables (`im.config.run_env`)."""
+    from data_agent.im import config as im_config
+
+    env = im_config.run_env(environ, im_configs.values() if im_configs else ())
+    env.pop(ADMIN_TOKEN_ENV, None)
+    return env

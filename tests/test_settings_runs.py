@@ -207,7 +207,7 @@ def served_store(tmp_path: Path, text: str = "") -> tuple[Path, EffectiveConfig,
     runs.mkdir()
     db = tmp_path / "data" / "settings.sqlite"
     db.parent.mkdir()
-    config = config_of(write_config(tmp_path, f'[server]\ndb_path = "{db}"\n\n{text}'))
+    config = config_of(write_config(tmp_path, f'[server]\ndb_path = "{db}"\nport = 8770\n\n{text}'))
     store = open_store(db, config)
     store.set(ORG, "limits.max_turns.query", 5, by=BY)
     return runs, config, store
@@ -232,7 +232,8 @@ def test_the_form_and_a_conversations_turn_get_the_stores_value_at_their_start(
     assert second["limits.max_turns.query"] == 6
     for leaves in (first, second):
         assert "server.db_path" not in leaves
-        assert leaves["server.port"] == 8765
+        # The file's other [server] keys are kept (written ones only, ticket 165).
+        assert leaves["server.port"] == 8770
 
 
 class Platform:
@@ -487,6 +488,40 @@ def test_run_opens_only_the_chosen_servers_of_an_mcp_file(
     assert code == 0
     assert [server.name for server in run["external"].servers] == ["wiki"]
     path.write_text(path.read_text().replace('mcp = ["wiki"]', 'mcp = ["nope"]'))
+    code, _ = cli_run(tmp_path, monkeypatch, "--config", str(path))
+    assert code == 2
+
+
+def test_run_mounts_only_the_claude_code_servers_chat_mcp_opens(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With `[mcp].claude_code_config` (ticket 147) `chat.mcp` closes the user's Claude Code
+    servers too: a closed one is not mounted, even when the table that narrows it is left out of
+    the config (`opened`); an open one keeps its narrowing; naming one is no unknown server."""
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / ".claude.json").write_text(
+        json.dumps(
+            {
+                "mcpServers": {
+                    "notes": {"type": "http", "url": "https://n.example"},
+                    "gh": {"command": "gh-mcp"},
+                }
+            }
+        )
+    )
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    path = write_config(
+        tmp_path,
+        '[mcp]\nclaude_code_config = true\n\n[mcp.servers.gh]\nallowedTools = ["issues"]\n\n'
+        '[mcp.servers.notes]\nallowedTools = ["read"]\n\n[chat]\nmcp = ["gh"]\n',
+    )
+    code, [run] = cli_run(tmp_path, monkeypatch, "--config", str(path))
+    assert code == 0
+    [gh] = run["external"].claude_code
+    assert (gh.name, gh.allowed_tools) == ("gh", ("issues",))
+    path.write_text(path.read_text().replace('mcp = ["gh"]', 'mcp = ["nope"]'))
     code, _ = cli_run(tmp_path, monkeypatch, "--config", str(path))
     assert code == 2
 

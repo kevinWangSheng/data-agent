@@ -284,7 +284,9 @@ def check_policy(
                 f"{', '.join(sources_named) or 'none'}",
                 "chat.sources",
             )
-    if raw.get("mcp.file") is None:
+    # A server of `[mcp].file` or of the user's Claude Code config is checked when the run
+    # reads them (`cli.open_servers`); here only the inline ones.
+    if raw.get("mcp.file") is None and not raw.get("mcp.claude_code_config"):
         servers = names(raw, ("mcp", "servers"))
         for name in raw.get("chat.mcp") or []:
             if name not in servers:

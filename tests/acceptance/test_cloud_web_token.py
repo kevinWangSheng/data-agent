@@ -49,10 +49,6 @@ from cloud_support import (
 )
 from fastapi.testclient import TestClient
 
-TICKET_153 = pytest.mark.xfail(
-    strict=True, raises=AssertionError, reason="ticket 153: [server].mode is not wired yet"
-)
-
 pytestmark = pytest.mark.usefixtures(isolated.__name__)
 
 RUN_ID = "run-done"
@@ -149,7 +145,6 @@ def new_conversation(client: TestClient) -> str:
     return str(response.json()["id"])
 
 
-@TICKET_153
 @pytest.mark.parametrize("route", list(REQUESTS))
 def test_every_api_route_takes_only_the_right_bearer_token(
     cloud: Served, caplog: pytest.LogCaptureFixture, route: str
@@ -172,7 +167,6 @@ def test_every_api_route_takes_only_the_right_bearer_token(
     assert ADMIN_TOKEN not in caplog.text
 
 
-@TICKET_153
 def test_a_401_holds_no_token(cloud: Served, caplog: pytest.LogCaptureFixture) -> None:
     caplog.set_level("DEBUG")
     with TestClient(cloud.app) as client:
@@ -187,7 +181,6 @@ def test_a_401_holds_no_token(cloud: Served, caplog: pytest.LogCaptureFixture) -
 # --- `/healthz` -----------------------------------------------------------------------------
 
 
-@TICKET_153
 @pytest.mark.parametrize("mode", ["local", "cloud"])
 def test_healthz_answers_ready_without_a_credential(
     tmp_path: Path,

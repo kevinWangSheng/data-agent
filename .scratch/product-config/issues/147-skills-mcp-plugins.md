@@ -1,6 +1,6 @@
 # 147 — Skill、MCP、插件：插件打包、按需加载与 `preload`、使用者 Skill 目录、`[mcp]` 与 `claude_code_config`、`[plugins]`、Skill 工具事件、插件清单不计入 Skill 版本哈希
 
-Status: ready-for-agent
+Status: done
 Blocked by: 142、143、146
 Spec: ../spec.md（"Skill、MCP、插件（方向 1、3，Q3）"）
 Claimed by: claude (ticket agent, 2026-11-28)
@@ -91,6 +91,10 @@ Branch: worktree-147-skills-mcp-plugins
 - Review rounds: 2（初次实现）；退回第 1 轮：1（da-review + eng:code-review）
 - Model spend: $0
 - Outcome：退回两条已修，Codex P1 和 code-review 的发现已修；Codex P2（插件 MCP server 接入）待主会话定。
+- Return round 2: preload checked after the dialect swap against `disabled`, exit 2 on a match; plugins that declare MCP servers refused, exit 2.
+- Codex: fallback masking reads the raw strings; linked plugin Skills mounted where the sandbox follows the link, and checked; file tools may read Skill directories.
+- Code review: one shared rule for which plugins load; error and docs wording.
+- Changed files: `src/data_agent/agent.py`, `src/data_agent/external_mcp.py`, `docs/setup.md`, `tests/test_skill_plugins.py`.
 
 ## Comments
 
@@ -217,3 +221,41 @@ Branch: worktree-147-skills-mcp-plugins
   1. **方言替换后注入了被禁用的 Skill**（`src/data_agent/config.py:808` 附近）：Postgres 运行 `preload = ["duckdb-sql"]`、`disabled = ["postgres-sql"]` 时，配置检查只比字面名字、放行，`injected_skills()` 经 `with_dialects()` 把 `duckdb-sql` 换成 `postgres-sql`，把明确禁用的 Skill 全文注入系统提示词；带插件前缀的禁用名和多数据库运行同理。改成在知道运行的方言后，用替换后的预载列表对照禁用列表：命中时拒绝（退出 2，点名 Skill 和键），不悄悄跳过。配修复前会失败的单元测试（含带前缀、多数据库）。
   2. **声明了 MCP 服务器的插件拒绝**（`decisions.md`"主会话定"第 10 条）：插件目录里有 `.mcp.json` 或清单里有 `mcpServers` 时退出 2，点名插件和文件；`docs/setup.md` 改写这一节（去掉"可能被启动、拿到整个环境"的未确认描述，写明现在拒绝、支持在后续清单）。配单元测试。
   - 先 merge origin/main（157 已合入，只有 `tests/acceptance/` 和工单文件）。
+- **2026-11-28 (ticket agent, return round 2):**
+  0. **Merged origin/main** (`f27f114`, the merge-base was `e61e798`): no conflicts. local `main` has since moved to `326f181`, so the main session merges once more before pushing.
+  1. **A preload whose dialect swap lands on a disabled Skill is now refused** (`agent.injected_skills`).
+     - `run()` calls it before the events are written. If the swapped preload hits `[skills].disabled`, the run gets a ConfigError, the CLI exits 2, and the message names the Skill and both keys. A Skill named with its plugin prefix counts too.
+     - Test: `test_a_preload_whose_dialect_swap_names_a_disabled_skill_is_refused`, 4 cases: Postgres, the `data-agent:` prefix, and two with several databases. It failed on the old code (`DID NOT RAISE`).
+     - Also tested: the run is refused before any event (`test_a_run_whose_preload_swaps_in_a_disabled_skill_is_refused_before_its_events`), and a swap that misses the disabled list is kept.
+  2. **A plugin that declares MCP servers is now refused** (`plugin_servers` / `check_plugin_servers`, decisions.md "主会话定" item 10).
+     - Refused when the plugin has `.mcp.json` at its root, or `mcpServers` in its manifest. This covers the plugins `[plugins].enabled` keeps, with the Skill tool on or off. Exit 2, and the message names the plugin and the file.
+     - Checked early in `run()`, and also inside `run_plugins`.
+     - Tests: 4 parametrized cases (file or manifest × tool on/off); a plugin `enabled` leaves out is not refused; the run is refused before any event. All failed on the old code.
+     - `docs/setup.md` now says this is refused and that support is in the backlog. The "may be started and get the whole environment" text marked `未确认` is gone.
+  3. **Real runs** ($0, `--sandbox local`, refused before any session), after the last commit:
+     - `preload = ["postgres-sql"]`, `disabled = ["data-agent:duckdb-sql"]`, DuckDB run → `data-agent run: error: skills.preload: duckdb-sql (with its dialect Skills swapped for those of the run's databases: duckdb) is also in skills.disabled; take it out of one of them`. Exit 2, no events directory.
+     - A plugin whose manifest has `mcpServers` → `data-agent run: error: plugins.dirs: the plugin 'acme-tools' declares MCP servers (<tmp>/acme/.claude-plugin/plugin.json), which a run does not support yet; …`. Exit 2, no events directory. Run with `.mcp.json` instead, it gives the same result naming `<tmp>/acme/.mcp.json`.
+- **`da-review main` (Codex): 3 P2s, all on code from earlier rounds of this ticket, all fixed (`cdafa38`):**
+  - **Masking a `${VAR:-default}` fallback:** fallbacks were read from the JSON text, so a fallback holding a quote, a backslash or a non-ASCII character was registered in its escaped form and never masked. It is now read from the raw strings (`external_mcp.config_strings`). The test failed on the old code.
+  - **Plugin Skill directories that link outside the plugin:** Docker mounted only the plugin root, so the link pointed at nothing inside the sandbox. The real directory is now also mounted read-only (`linked_skill_dirs`), and `check_skill_mounts` checks it for credential and DuckDB files. Both tests failed on the old code.
+  - **Reading a Skill's own files:** with the Skill tool on, the guard's `read_dirs` now gets every Skill mount, both the path the Skill names and the real path. Read, Glob and Grep are allowed there; Write is denied, and credential files are still refused. The test failed on the old code.
+- **`eng:code-review main`:**
+  - **Fixed (`4311b02`):**
+    - **Linked Skill mount path:** it was mounted at its real path, but the sandbox follows links from the plugin path as given, so a relative link under a linked path (`~/plugins` → elsewhere) still pointed at nothing. It is now mounted where the link points as written. The new test failed on the old code.
+    - **"Plugins `enabled` keeps" rule:** it was written in three places; the two checks now share `loaded_plugin_dirs`.
+    - **Error wording:** it always said "dialect Skill", even for a Skill that is not one.
+    - **Test helper:** `mkdir() or …` is now two plain lines.
+    - **Docs wording:** they now say the file tools can read the whole plugin directory, and that the DuckDB check runs only before a Docker run starts.
+  - **Not fixed:**
+    - **The guard's denial text still names only the docs directories** (`workspace_guard.py:464-470`): that file is outside Authority.
+    - **`check_plugin_servers` runs twice:** the early call in `run()` keeps a refused run from leaving an events file. The call inside `run_plugins` covers `build_options`, which can be reached without `run()`.
+    - **`run()` calls `injected_skills` only for its exception:** the swapped names are worked out in that one function, so a separate check function would only pass the call on.
+    - **`agent.py` size / a separate plugin module:** a new file is outside Authority.
+    - **No CLI test asserts exit 2:** ConfigError → `parser.error` is the path every other refusal uses (`cli.py:1018`), and the real runs above show exit 2.
+- **Outside Authority, for the main session to accept or reject:** the `read_dirs` passed to `workspace_guard` in `build_options` now include the Skill and plugin directories. This came from a Codex finding, and no spec line asked for it. It widens what the file tools can read: the whole `[plugins].dirs` directory, hooks and agents included. A local run does not check those directories for DuckDB files, the same as the docs directories (148).
+- **Evidence:**
+  - Last `make check` (on the tree committed as `4311b02`): 3901 passed, 3 skipped, 121 xfailed, 0 XPASS, exit 0; web 465 passed.
+  - `git diff main...HEAD -- tests/acceptance tests/fixtures`: only the 7 deleted lines for the `TICKET_147` marks.
+- **Process note:** `make check` ran three times, one copy at a time, once after each fix commit. The output is in `/tmp/147-r2-check{,2,3}.log`.
+- 2026-11-28（主会话）：`read_dirs` 加上 Skill 和插件目录（超出 Authority）接受（`decisions.md`"主会话定"第 12 条）。主会话合并 origin/main（153）解 `config.py` 一处冲突：保留本工单的 `check_skill_keys` 和 153 的 `is_cloud`、`Lock`、`locks` 签名；ruff、format、basedpyright 通过，`test_skill_plugins.py`、`test_server_mode.py`、`test_config_skills.py`、`test_cloud_locks.py`、`test_cloud_startup.py`、`test_config_load.py` 156 passed；全量交 CI。
+- 2026-11-28（主会话）：CI 绿（`eba6f5e`）；Codex 在当前 head 1 条新 P2（Claude Code 服务器的连接串没按组成部分打码），本工单已用完 2 轮退回，转新工单 166，作已知限制合入；另两条是已修的旧意见。PR #157 squash 合并（`4c465f8f74c4cbb33e620f0bedd139b2a930513b`）。Status done。

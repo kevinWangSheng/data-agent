@@ -39,9 +39,10 @@ from mcp.client.stdio import stdio_client
 from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import CallToolResult, TextContent
-from run_configs import load_config
+from run_configs import layer_path, load_config, tool_off_config
 
 from data_agent import agent, run_config
+from data_agent.config import load_effective_config
 from data_agent.gateway import TIMEOUT_SECONDS
 from data_agent.run_config import skills_path
 from data_agent.sandbox import DockerSandbox, Execution, LocalSandbox
@@ -743,8 +744,9 @@ async def test_the_server_runs_code_in_dabs_image_without_the_network(
     assert run[run.index("--network") + 1] == "none"
     assert run[run.index("--name") + 1] == f"data-agent-sandbox-{RUN_ID}"
     assert dab.EXEC_IMAGE in run
+    # The Skills are copied in once the container is up (ticket 163), not mounted.
     mounts = [run[i + 1] for i, arg in enumerate(run) if arg == "--mount"]
-    assert any(f"source={SKILLS.resolve()},target=/skills,readonly" in m for m in mounts)
+    assert [m for m in mounts if "target=/skills" in m] == []
 
 
 # --- the tool server's stderr file (ticket 107) -------------------------------------------------
@@ -893,7 +895,8 @@ async def run_dab(
     seen: list[dict[str, Any]] = []
     monkeypatch.setattr(dab, "query", scripted([f"answer {i}" for i in range(runs)], seen))
     query = dab.load_query(dab_root, "toyset", "1", hints=True)
-    await dab.run_query(dab_root, query, load_config(CONFIG), out, runs, ENV, **kwargs)
+    # The Skill tool off, as `evals/profiles/dab.toml` has it.
+    await dab.run_query(dab_root, query, tool_off_config(CONFIG), out, runs, ENV, **kwargs)
     return seen
 
 
@@ -1096,9 +1099,12 @@ async def test_rerun_under_other_conditions_refuses_to_mix_them(
     seen: list[dict[str, Any]] = []
     monkeypatch.setattr(dab, "query", scripted(["x", "y"], seen))
     query = dab.load_query(dab_root, "toyset", "1", hints=change.get("hints", True))
-    config = load_config(change.get("config", CONFIG))
+    # The environment folds into the effective config, as `evals dab` loads it (`run_cli`).
+    env = change.get("env", ENV)
+    layer = Path(layer_path(change.get("config", CONFIG)))
+    config = load_config(load_effective_config([layer], env, {}))
     with pytest.raises(dab.ConditionsChanged, match=field):
-        await dab.run_query(dab_root, query, config, out, 2, change.get("env", ENV))
+        await dab.run_query(dab_root, query, config, out, 2, env)
     assert seen == []  # nothing ran, not even the missing run 1
     assert len(json.loads((out / "submission.json").read_text())) == 1
 
@@ -1728,7 +1734,7 @@ def test_database_connection_settings_are_masked_too() -> None:
         "MONGO_URI": "mongodb://mongo.example.internal:27017/",
         "MYSQL_HOST": "localhost",  # a loopback name is no server address and stays readable
     }
-    secrets = dab.secrets_of(env)
+    secrets = dab.secrets_of(env, agent.ModelSettings.from_env(env))
     text = dab.mask(
         "could not connect to pg.example.internal with pg-pass-123; "
         "mongodb://mongo.example.internal:27017/ and mongo.example.internal; localhost",

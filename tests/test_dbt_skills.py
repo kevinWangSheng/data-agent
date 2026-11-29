@@ -122,28 +122,43 @@ def test_loaded_skills_point_at_the_real_scripts() -> None:
         assert f'python3 "{script}"' in text
 
 
+@pytest.mark.parametrize("tool", [True, False])
 @pytest.mark.parametrize("backend", ["docker", "local"])
 def test_a_runs_skills_name_the_scripts_where_its_sandbox_sees_them(
-    tmp_path: Path, backend: str
+    tmp_path: Path, backend: str, tool: bool
 ) -> None:
-    """Ticket 100: under the docker backend's mount, else at their real path."""
+    """Ticket 100: under the docker backend's mount, else at their real path. With the Skill tool
+    on (ticket 147) the host path on both backends, as the SDK fills `${CLAUDE_SKILL_DIR}`: the
+    docker backend mounts the Skill directory there too (`sandbox.SKILL_MOUNTS_ENV`)."""
+    import json
+
     from run_configs import load_config
 
     from data_agent import agent
-    from data_agent.sandbox import SandboxRun
+    from data_agent.config import load_effective_config
+    from data_agent.run_config import LAYERS_DIR
+    from data_agent.sandbox import SKILL_MOUNTS_ENV, SandboxRun
 
+    off = tmp_path / "tool.toml"
+    off.write_text(f"[skills]\ntool = {str(tool).lower()}\n")
+    config = load_config(load_effective_config([LAYERS_DIR / "full.toml", off], {}, {}))
     task = agent.Task(text="t", type="dbt", workspace=tmp_path, duckdb=tmp_path / "x.duckdb")
     settings = agent.ModelSettings.from_env({"DATA_AGENT_API_KEY": "k"})
     options = agent.build_options(
         task,
-        load_config("full"),
+        config,
         settings,
         [],
         lambda *_, **__: None,
         sandbox=SandboxRun(backend, "r-1"),  # type: ignore[arg-type]
     )
-    root = SKILLS_MOUNT if backend == "docker" else str(SKILLS_DIR)
+    root = SKILLS_MOUNT if backend == "docker" and not tool else str(SKILLS_DIR)
     assert f'python3 "{root}/dbt-workflow/scan_project.py"' in str(options.system_prompt)
+    mounts = options.env.get(SKILL_MOUNTS_ENV)
+    if backend == "docker" and tool:
+        assert [str(SKILLS_DIR.resolve()), str(SKILLS_DIR)] in json.loads(mounts or "[]")
+    else:
+        assert mounts is None
 
 
 def test_with_the_docker_mount_the_skills_point_at_the_scripts_there() -> None:

@@ -1,0 +1,4 @@
+# The evaluations' Skill switch (evals/profiles/*.toml, ticket 146): no Skill tool, every Skill of
+# the task type preloaded (tests/run_configs.py `tool_off_config`).
+[skills]
+tool = false

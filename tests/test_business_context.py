@@ -220,7 +220,7 @@ def test_the_container_mounts_each_docs_directory_read_only(
 ) -> None:
     calls: list[list[str]] = []
 
-    def run_docker(args: Any, timeout: float = 0) -> sandbox.Execution:
+    def run_docker(args: Any, timeout: float = 0, stdin: Any = None) -> sandbox.Execution:
         calls.append(list(args))
         return sandbox.Execution(0, "", "", False)
 

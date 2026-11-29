@@ -157,9 +157,9 @@ allowed_users = ["U012ABCDEF"]
 | `verifier` | 验证器子 agent：写进每个验证器定义的 `model`（CLI 2.1.330 不让 `CLAUDE_CODE_SUBAGENT_MODEL` 盖过定义里的模型；这个变量仍设成同一个值，给没写模型的子 agent） | 等于 `main` |
 | `classify` | `classify_text` 的模型调用，用它自己的 `base_url` 和 `api_key` | 等于 `main` |
 
-- **`small`、`verifier` 只换模型名**：Claude Code CLI 一次会话只连一个端点、用一个密钥，所以这两个角色的模型发到 `main` 的端点；它们的表写了和 `main` 不同的 `base_url` 或 `api_key` 时在运行前退出 2（不悄悄忽略），省了或写得一样就行。`classify` 是我们自己的 MCP server 调的，端点和密钥都按它自己的。
+- **`small`、`verifier` 只换模型名**：Claude Code CLI 一次会话只连一个端点、用一个密钥，所以这两个角色的模型发到 `main` 的端点；它们的表写了和 `main` 不同的 `base_url` 或 `api_key` 时在运行前退出 2（不悄悄忽略，报错点名键，如 `[models.deepseek-flash].base_url`），省了或写得一样就行。按“写没写”判断，不按值：`main` 用自己的端点时，`small` 的表把 DeepSeek 默认端点照抄出来也算写了另一个端点，同样退出 2；省掉这张表（代码默认的端点）不算。网页、对话、IM 的运行拿到的配置文件只写服务器配置里写了的键，不写代码默认值，所以判断和服务器上一样。`classify` 是我们自己的 MCP server 调的，端点和密钥都按它自己的。
 - **`DATA_AGENT_MODEL`、`DATA_AGENT_BASE_URL`** 照旧覆盖主模型（`roles.main` 和它的 `base_url`）。`DATA_AGENT_MODEL` 盖过了配置文件里写的 `[roles].main`（值不同）时，运行开头在 stderr 打一行 `warning:`（点名变量、被盖掉的值和文件），事件文件记一个 `warning` 事件（`variable`、`model`、`overridden`、`file`）；`config show` 在 `roles.main` 那行的来源后标 `(overrides "<原值>" from <文件>)`。没有文件写 `[roles].main`，或命令行又覆盖了它，都不警告。非代码默认的端点（`main`、`classify` 的 `base_url`）和它的主机名跟密钥一样，在事件文件里打码。
-- **花费**：运行用到的模型（`main`、`small`、`verifier`、`classify`）都有价格时，花费按价格表算（`result` 事件 `cost_basis: "price_table"`），上限是 `[limits].max_budget_usd`（默认 $1）；几个模型价格不同时每一项取其中最高的，花费只会高估。交给 SDK 的 `max_budget_usd` 是按 CLI 兜底价放大的备用上限（`agent.backstop_usd`）；某项单价高于兜底价时（CLI 自己有价的 Claude 模型）那项按填的价算（输入价再乘 1.25，CLI 对写缓存按输入价的 1.25 倍收），所以 Claude 模型要照它的真实价格填；有一项单价是 0 时不给 SDK 备用上限（没有倍数能兜住免费的那项），只剩价格表的上限。
+- **花费**：运行用到的模型（`main`、`small`、`verifier`、`classify`）都有价格时，花费按价格表算（`result` 事件 `cost_basis: "price_table"`），上限是 `[limits].max_budget_usd`（默认 $1）；几个模型价格不同时每一项取其中最高的，花费只会高估。交给 SDK 的 `max_budget_usd` 是按 CLI 兜底价放大的备用上限（`agent.backstop_usd`）；某项单价高于兜底价时（CLI 自己有价的 Claude 模型）那项按填的价算（输入价再乘 1.25，CLI 对写缓存按输入价的 1.25 倍收），所以 Claude 模型要照它的真实价格填；有一项单价是 0 时不给 SDK 备用上限（没有倍数能兜住免费的那项），只剩价格表的上限。验证器的转录读不到时（事件文件记一条 `source: "spend"` 的 `error`）：有 SDK 备用上限就关掉价格表的上限，运行由 SDK 结束、按它的 `model_usage` 计价；没有备用上限（有一项单价是 0）时，那个验证器的花费没有任何上限能计入，运行在下一条消息处停下：`result` 事件 `subtype: "error_during_execution"`、`terminal_reason: "verifier_spend_unread"`，花费按价格表已计入的算，事件和 stderr 都写明"验证器 X 的花费读不到、这次运行没有别的上限"。所以有价格的运行不会在没有上限的情况下继续跑（工单 165；没填价格的照下一条没有上限）。
 - **没填价格的后果**：只要其中一个模型没价格，这次运行就没有任何花费上限（不传 SDK 的 `max_budget_usd`；否则 SDK 按兜底价约 1/30 预算就停）；运行开头在 stderr 写一行 `warning: the model <名字> has no price ...`，事件文件记一条 `warning` 事件（`model` 是名字）；`result` 事件 `cost_basis: "unknown"`、`cost_usd: null`（SDK 自己的数字留在 `sdk_cost_usd`）。`classify_text` 照常可用，回复里写花费未知。
 - **effort**：`--effort` 和 `[limits].effort` 的值要在主模型的 `efforts` 里，不在就在运行前退出 2，报错写出模型、取值和可选值；主模型没写 `efforts` 就不校验。
 
@@ -193,11 +193,48 @@ small = "acme-small"
 - **`[skills].preload` 里的方言 Skill**（`duckdb-sql`、`postgres-sql`）代表"本次运行每个库的方言 Skill"，按运行的库换（jaffle 的 dbt 题换成 `postgres-sql`），和迁移前的 `skill_names` 一样。不写 `preload` 时照旧按任务类型注入。
 - **评测入口**：`ablate`、`board`、Harbor agent（`--ak run_config=<消融名>`）、`jaffle`、`dab` 的 `--config` 仍收 6 个消融名；它们给 `data-agent run` 传两次 `--config`（基础配置，再层文件，后者覆盖前者）和 `--no-dictionary-cache`。`version` 事件的 `config` 是层文件名（消融名），所以结果目录、报告、`evals compare` 照旧。DAB 进程内运行，同样读这两个文件。`lsb-single-shot` 只读 `livesqlbench.toml` 的 `[models]`/`[roles]`（模型、端点、价格），不套层文件，`version` 照旧记 `single-shot`。
 - **Harbor 任务容器里**：wheel 里带着这些文件；`install` 在 `/installed-agent/profiles` 建一个指向 venv `site-packages/data_agent/evals/profiles` 的链接，命令写 `--config /installed-agent/profiles/<榜单>.toml --config /installed-agent/profiles/layers/<消融>.toml`。
+- **评测的模型**：基础配置写 `[roles].main = "deepseek-flash"`，评测不带模型变量时就跑它；Harbor job 的 `model_name` 经 `DATA_AGENT_MODEL` 进运行，和它不同时照上面的规矩盖过它，trial 的 stderr 和事件文件多一条覆盖 `warning`，这是预期的（记下基础配置的模型被换掉了；主模型和价格照 job 的）。DAB 进程内运行，模型同样从生效配置读（基础配置、层文件，`DATA_AGENT_MODEL` 盖在上面），和 `data-agent run` 一样（工单 165）。
 - **`evals/configs/*.yaml`** 只剩 Harbor 的 job 字段：并发、retry、环境、`model_name`（Harbor 的 `-m`），和 agent 的 `benchmark`（跑哪个榜单的题、用哪份基础配置）、`agent_timeout_sec`（trial 时限）；消融是 `run_config`（默认 `full`）。
 
 **`config` 事件**：每次运行的事件文件第二条（`version` 之后）是 `config`：`config` 是生效配置全文（`${VAR}` 照原文，从不写展开后的值）、`sha256` 是它的哈希、`files` 是参与合并的文件（按合并顺序）、`file_hashes` 是本次运行的 Skill 目录（加载的那个和 `[skills].dirs`）、`[instructions].files`、`[plugins].dirs` 下每个文件的 sha256（照 harbor `lock.json`，跳过 `__pycache__`、`*.pyc` 等缓存）。不记每个键的来源（那只在 `config show` 里）。代码里直接构造 `RunConfig` 的运行记代码默认配置。全文照事件文件的规矩先遮掉（密钥、模型端点的主机：`DATA_AGENT_BASE_URL` 是 DeepSeek 时，写着同一主机的 `base_url` 记成 `https://[REDACTED]/...`），`sha256` 是遮掉之后那段文字的哈希，所以和 `EffectiveConfig.sha256` 不一定相等。DAB 的生效配置叠了运行的环境（`DATA_AGENT_MODEL`、`DATA_AGENT_BASE_URL`）和 `--effort`；`lsb-single-shot` 的 trial 也写一条 `config`（`livesqlbench.toml` 叠上 trial 的模型和端点，`file_hashes` 为空）。
 
 **请求哈希**：`evals ablate` 把 `configs_sha256(<榜单>)`（6 个消融各自"基础配置 + 层文件"在主机上读出的 sha256 合起来的哈希）写进 `OUT/request.json` 的 `config_sha256`；同一 `--out` 哈希不同就拒绝续跑（换一个 `--out`）。`evals board` 记它那一个消融的哈希。工单 146 之前写的 `request.json` 没有哈希：照 agent kwargs 的先例照旧能续跑（迁移第一步的快照守门证明运行参数不变），从那次起记上哈希。这个哈希不等于 trial 里 `config` 事件的 `sha256`：trial 的生效配置还叠了它自己的环境（`DATA_AGENT_BASE_URL`）和命令行参数。
+
+### Skill、MCP、插件（工单 147）
+
+产品运行打开 Claude Code 的 Skill 工具（spec "Skill、MCP、插件"）；评测配置文件写 `[skills] tool = false`，行为和迁移前一样（下面"Skill 工具关时"）。
+
+```toml
+[skills]
+dirs = ["~/my-skills"]                  # 每个目录放 <名字>/SKILL.md；每个目录包成本次运行的一个本地插件
+disabled = ["dbt-debugging"]            # 不给 Skill 工具的 Skill：`<插件>:<名字>`，或只写 `<名字>`（关掉每个插件里同名的 Skill）
+preload = ["sql-workflow", "duckdb-sql"]  # 全文进系统提示词的 Skill；不写 = 本任务类型的工作流 Skill
+tool = true                             # Skill 工具，默认开
+
+[plugins]
+dirs = ["~/plugins/acme-tools"]         # 每个目录照原样作为本地插件（.claude-plugin/plugin.json + skills/）
+enabled = []                            # 只加载这些名字的插件；空 = dirs 里的全部
+
+[mcp]
+claude_code_config = true               # 另挂使用者 Claude Code 的 MCP server（默认 false）
+
+[mcp.servers.cc-notes]                  # 和 Claude Code 里的 server 同名：只能写 allowedTools，用来收窄
+allowedTools = ["search"]
+```
+
+- **内置 Skill** 是本地插件 `data-agent`（`skills/.claude-plugin/plugin.json`，`"skills": "./"` 让插件根目录就是 `skills/`；不写这个字段 CLI 一个 Skill 都列不出，CLI 2.1.330 实测）。SDK 的 `skills` 是找到的全部 Skill 减去 `disabled`，名字是 `<插件>:<目录名>`（CLI 按目录名列，不看 frontmatter 的 `name`，实测）；`tools` 里有 `Skill`。模型从第一条消息里的 Skill 列表挑，经 Skill 工具读全文。`preload` 的 Skill 仍在 `skills` 里。
+- **默认 `preload`**：查数是 `sql-workflow`，dbt 是 `dbt-workflow`；方言 Skill、`dbt-write`、`dbt-debugging` 按需加载。`preload` 和 `disabled` 不能有同一个 Skill；方言 Skill 按运行的库换过之后也不能（Postgres 运行里 `preload = ["duckdb-sql"]` 换成 `postgres-sql`，`disabled` 里有 `postgres-sql` 或 `data-agent:postgres-sql` 时拒绝开始，退出 2，不悄悄跳过）。`preload` 只认内置 Skill 目录里的名字（`run_config.from_effective` 校验），使用者目录里的 Skill 只能按需加载。
+- **`[skills].dirs`**：每个目录复制（不是链接）进一个本地插件，插件名是目录名（小写，只留字母、数字、`-`，重名加 `-2`），Skill 名如 `user-skills:acme-sql`。单次运行的插件放在临时目录 `data-agent-plugins-*`，运行结束就删；对话放在 `<对话目录>/plugins/`，每轮开始重新生成、结束后保留（续上的会话里，前几轮读过的 Skill 全文写的是这个路径）。目录里没有 `<名字>/SKILL.md` 时运行拒绝开始。
+- **`[plugins].dirs`**：插件名取清单的 `name`，没有清单取目录名；Skill 在 `skills/<名字>/SKILL.md` 和清单 `skills` 字段列的目录下。`enabled` 写了不存在的插件名时拒绝开始。插件里链到插件外的 Skill 目录（或清单 `skills` 指向插件外），Docker 沙箱另把它的真实目录按真实路径只读挂进去，开跑前同样查凭据和 DuckDB 文件。Skill 工具开着时，文件工具（Read、Glob、Grep）可以读挂进沙箱的每个目录（内置 Skill 目录、`[plugins].dirs` 的整个插件目录、`[skills].dirs` 的每个 Skill，Skill 列出的路径和真实路径都算），不能写；凭据文件照旧拒绝；和 docs 目录一样，DuckDB 文件的检查只在 Docker 运行开跑前做。加载的插件（`enabled` 选中的，Skill 工具开不开都算）声明了 MCP server 时运行拒绝开始（退出 2，报出插件名和声明它的文件：插件根目录的 `.mcp.json`，或清单里的 `mcpServers`）；要用这个 server 就从插件里拿掉、写进 `[mcp]`。支持插件自带的 MCP server（定允许列表的规矩、实测 CLI 对它的命名）在后续清单里（decisions.md"主会话定"第 10 条）。插件里的 hooks、agents 交给 CLI 照 Claude Code 的规矩处理（是否加载没有实测，`未确认`），不在只读保证之内。
+- **`${CLAUDE_SKILL_DIR}`**：SDK 填宿主路径；预加载的全文也换成宿主路径。Docker 沙箱把每个 Skill 目录按原路径只读挂进容器（142 方案 A：`source` 是真实路径，`target` 是给 SDK 的路径），经 MCP server 的环境变量 `DATA_AGENT_SKILL_MOUNTS` 传过去；所以 `[skills].dirs`、`[plugins].dirs` 的路径不能有逗号（`--mount` 用逗号分字段，加载配置时拒绝）；和 `docs` 目录一样，挂进去的目录里有凭据文件或 DuckDB 文件时 Docker 运行拒绝开跑。colima 只共享家目录，目录要在家目录下。容器里跑沙箱（cloud）时内置 Skill 挂不进去，改成复制进沙箱归工单 163。
+- **事件**：模型每调一次 Skill 工具写一条 `skill` 事件（`skill` 是调用的名字，`plugin` 是 `:` 前的插件，没有插件前缀时为 `null`，有 `args` 时带上）；是否加载成功看同一 `tool_use_id` 的 `tool_end`（不在 `skills` 里的被拒，`is_error: true`）。Skill 工具开着时，`version` 事件加 `plugins`（插件路径）和 `skill_tool_skills`（给 Skill 工具的 Skill）。
+- **`skill_version`** 不算插件清单（`.claude-plugin/`，decisions.md Q8）；`config` 事件的 `file_hashes` 算（内置 Skill 目录和 `[plugins].dirs` 下的每个文件）。
+- **Skill 工具关时**（`tool = false` 或 `[layers] skill = false`，所有评测配置文件）：不给 `Skill` 工具、`skills = []`、不传内置插件和 `[skills].dirs`（`[plugins].dirs` 照样传给 SDK，Skill 用不了，声明了 MCP server 的同上一条拒绝；评测配置文件里它为空，所以评测不传 `plugins`），`preload` 不写时照旧注入任务类型的全部 Skill，Docker 下全文写挂载路径 `/skills`；`tool = false` 时 `[skills].dirs` 里唯一的目录代替内置 `skills/`（`full-old-skill` 用它冻结旧 Skill）。
+- **使用者 Claude Code 的 MCP server**（`claude_code_config = true`，spec"已定"1）：读 `$CLAUDE_CONFIG_DIR/.claude.json`，没设这个变量时读 `~/.claude.json`，取顶层 `mcpServers`（user scope）。官方文档（https://code.claude.com/docs/en/mcp ，2026-11-28 读）说 user 和 local scope 都存在 `~/.claude.json`；顶层键名和 `CLAUDE_CONFIG_DIR` 会换这个文件的位置，文档里没写（`未确认`），是 CLI 2.1.330 实测（不设 `strict_mcp_config` 时 CLI 自己就读这两个位置的顶层 `mcpServers`）。不读 local scope（`projects.<路径>.mcpServers`；实测 CLI 在这种运行里也不加载）和项目的 `.mcp.json`。
+  - 每个 server 照原样交给 CLI，默认放行全部工具（`mcp__<名字>`）；`[mcp.servers.<同名>]` 只写 `allowedTools` 时收窄到那几个（写了别的字段拒绝）。`[]` 时一个工具都不放行、打警告，但 CLI 仍可能从你的 Claude Code 配置自己启动它（下一条）；不想要就从 Claude Code 里删掉。`${VAR}` 和 `${VAR:-默认值}` 由 CLI 从它自己的环境展开（照 Claude Code，不限 `DATA_AGENT_MCP_` 前缀；实测 CLI 会展开 `command`、`args`）。名字是 `data` 或含 `__` 的 server 拒绝；`[mcp].file` 里有和 Claude Code 配置同名的 server 时拒绝（退出 2，点名名字和两个文件：合在一起会连一边的 server、放行两边的工具）。
+  - 只有挂了 Claude Code 的 server 时运行才不设 `strict_mcp_config`；其他运行照旧设上。实测（CLI 2.1.330，`setting_sources=["user"]`）：不设时 CLI 会自己加载使用者 `.claude.json` 的 server（和我们传的同名 server 合成一个），所以 `claude_code_config = false` 的运行必须设上；不设时 claude.ai 连接器、使用者级插件的 MCP server 会不会一起加载，`未确认`；工作区的 `.mcp.json` 和 `.claude/` 两种情况下都不读。
+  - `config show` 在最后列出这些 server 和放行的工具（`# mcp: Claude Code MCP server <名字> (<文件>): allowed tools *`）；`version` 事件的 `external_mcp_servers` 里它们带 `"source": "claude_code"`。事件文件遮掉它们 `env`、`headers` 里的字面值和引用的变量的值。
+  - 风险：这些 server 不经 `data-agent mcp-launch`，stdio server 拿到 CLI 的整个环境（含模型密钥）；写工具不经确认就跑。见 README "Limitations"。
 
 ### 提示词与业务上下文（工单 148）
 

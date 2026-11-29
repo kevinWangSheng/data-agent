@@ -1,7 +1,8 @@
 """A traced DAB run whose export fails (ticket 112): the version header is still the first event
 (CODING_STANDARDS.md), the failure one `error` event, and the run goes on to its result. A traced
 run's export takes the session's events, an untraced run records into its event log (ticket 134).
-One whose export works records the run's end before the export waits (ticket 122).
+One whose export works records the run's end before the export waits (ticket 122). The run's
+models come from its effective config (ticket 165).
 The DAB checkout is built as tests/acceptance/test_observability_evals.py builds it."""
 
 import json
@@ -24,7 +25,9 @@ from claude_agent_sdk import (
 )
 from run_configs import load_config
 
-from data_agent import trace_relay, tracing
+from data_agent import run_config, trace_relay, tracing
+from data_agent.agent import Price, backstop_usd
+from data_agent.config import load_effective_config
 from data_agent.events import EventLog
 from data_agent.trace_relay import RelayReport
 from data_agent.tracing import LANGFUSE_ENV, CliTrace, ObservedLog, RunExport
@@ -255,3 +258,79 @@ async def test_the_result_records_the_runs_end_before_the_export_waits(
     assert (trace["type"], result["type"]) == ("trace", "result")
     ended = datetime.fromisoformat(result["ended_ts"])
     assert ended < datetime.fromisoformat(trace["ts"]) < datetime.fromisoformat(result["ts"])
+
+
+@pytest.mark.parametrize("load_fails", [False, True], ids=["ran", "load-failed"])
+async def test_a_run_with_an_unpriced_role_records_its_cost_as_unknown(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, load_fails: bool
+) -> None:
+    """As `data-agent run`'s (decisions.md Q8, ticket 165): a priced main model with an unpriced
+    verifier has no cap, and its cost is unknown, not the main model's price applied to every
+    model's tokens; the batch's spend check then refuses it instead of counting a guess."""
+
+    async def fake_query(*, prompt: str, options: ClaudeAgentOptions) -> AsyncIterator[Any]:
+        del prompt, options
+        yield result_message()
+
+    def failing_load(*args: Any) -> float:
+        del args
+        raise RuntimeError("no database")
+
+    monkeypatch.setattr(dab, "query", fake_query)
+    monkeypatch.setattr(dab, "git_commit", lambda: "c0ffee")
+    if load_fails:
+        monkeypatch.setattr(dab, "load_databases", failing_load)
+    env = {"DATA_AGENT_API_KEY": "placeholder-" + "Kq73"}  # masked in the events: no short key
+    overrides = {"roles.verifier": "unpriced-verifier"}
+    files = run_config.profile_files("dab", "no-context")
+    config = run_config.load_config(load_effective_config(files, env, overrides))
+    root = make_dab(tmp_path / "dab")
+    query = dab.load_query(root, "toyset", "1", hints=False)
+    out = tmp_path / "out"
+    await dab.run_query(root, query, config, out, 1, env)
+    [events_file] = out.rglob("events.jsonl")
+    last = json.loads(events_file.read_text().splitlines()[-1])
+    assert last["type"] == "result"
+    assert (last["cost_usd"], last["cost_basis"]) == (None, "unknown")
+
+
+async def test_the_run_takes_its_models_from_the_effective_config(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """As `data-agent run`'s (ticket 165): a model the files DAB merges set is the session's, not
+    the code default's; its price caps the run, its key is masked, and a rerun on the same out
+    matches the finished runs by it."""
+    key = "acme-key-" + "Qz81"
+    seen: list[ClaudeAgentOptions] = []
+
+    async def fake_query(*, prompt: str, options: ClaudeAgentOptions) -> AsyncIterator[Any]:
+        del prompt
+        seen.append(options)
+        yield AssistantMessage(content=[TextBlock(text=f"the key is {key}")], model="m")
+        yield result_message()
+
+    monkeypatch.setattr(dab, "query", fake_query)
+    monkeypatch.setattr(dab, "git_commit", lambda: "c0ffee")
+    monkeypatch.setattr(dab, "dab_commit", lambda _root: "f00d")
+    models = tmp_path / "models.toml"
+    models.write_text(
+        '[models.acme-large]\nbase_url = "https://llm.example/a"\napi_key = "${ACME_KEY}"\n'
+        "input_price = 2.0\ncache_read_price = 0.2\noutput_price = 8.0\n"
+        '[roles]\nmain = "acme-large"\n'
+    )
+    env = {"DATA_AGENT_API_KEY": "k", "ACME_KEY": key}
+    files = [*run_config.profile_files("dab", "no-context"), models]
+    config = run_config.load_config(load_effective_config(files, env, {}))
+    root = make_dab(tmp_path / "dab")
+    query = dab.load_query(root, "toyset", "1", hints=False)
+    out = tmp_path / "out"
+    await dab.run_query(root, query, config, out, 1, env)
+    assert seen[0].model == "acme-large"
+    assert seen[0].env["ANTHROPIC_BASE_URL"] == "https://llm.example/a"
+    price = Price(input=2.0, cached_input=0.2, output=8.0)
+    assert seen[0].max_budget_usd == backstop_usd(config.max_budget_usd, price)
+    [events_file] = out.rglob("events.jsonl")
+    assert key not in events_file.read_text()
+    # The second run of the query: the first is matched by its model, not refused.
+    await dab.run_query(root, query, config, out, 2, env)
+    assert len(seen) == 2

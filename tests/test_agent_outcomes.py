@@ -26,10 +26,11 @@ from claude_agent_sdk import (
     ToolUseBlock,
     UserMessage,
 )
-from run_configs import load_config
+from run_configs import load_config, tool_off_config
 
 from data_agent import agent
 from data_agent.agent import Outcome, Task
+from data_agent.config import load_effective_config
 from data_agent.run_config import RunConfig
 
 ENV = {"DATA_AGENT_API_KEY": "sk-test-secret", "DATA_AGENT_BASE_URL": "https://llm.example/x"}
@@ -635,6 +636,62 @@ async def test_transcript_failure_falls_back_to_the_sdks_model_usage(
     assert events[-1]["cost_usd"] == pytest.approx((100_000 * 0.30 + 10_000 * 1.2) / 1e6)
 
 
+async def test_transcript_failure_without_an_sdk_backstop_stops_the_run(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A model with a free rate gets no SDK backstop (decisions.md "145 实测后定" 2), and a
+    verifier whose transcript cannot be read leaves the price-table cap blind to that verifier's
+    spend: the run has no cap left that counts it, so it stops (ticket 165, return round 1),
+    even with the spend it can read under the budget. The event and the result's error name the
+    verifier and say the run has no other cap."""
+    monkeypatch.setattr(agent, "TRANSCRIPT_WAIT_S", 0.05)
+    path = tmp_path / "config.toml"
+    path.write_text(
+        "[models.free-cache]\ninput_price = 0.30\ncache_read_price = 0.0\noutput_price = 1.2\n"
+        '[roles]\nmain = "free-cache"\n'
+    )
+    models = agent.ModelSettings.from_config(load_effective_config([path], ENV, {}), ENV)
+    seen: list[ClaudeAgentOptions] = []
+    script = capped_script(
+        *call("m1", 1_000),
+        SubagentStart(agent_id="v7"),
+        SubagentStop(tmp_path / "missing.jsonl", agent_id="v7"),
+        TOOL_RESULT,
+        *call("m2", 1, text="never reached"),
+        TOOL_RESULT,
+        result(),
+    )
+
+    async def fake(*, prompt: str, options: ClaudeAgentOptions) -> AsyncIterator[Any]:
+        seen.append(options)
+        async for message in script(prompt=prompt, options=options):
+            yield message
+
+    monkeypatch.setattr(agent, "query", fake)
+    db = tmp_path / "x.duckdb"
+    duckdb.connect(str(db)).close()
+    task = Task(text="q", type="query", workspace=tmp_path, duckdb=db)
+    outcome = await agent.run(task, budget(1.0), tmp_path / "events", ENV, models=models)
+    events = [json.loads(line) for line in outcome.events_path.read_text().splitlines()]
+
+    assert seen[0].max_budget_usd is None
+    errors = [e for e in events if e["type"] == "error"]
+    assert [e["source"] for e in errors] == ["spend"]
+    assert outcome.errors
+    for text in (errors[0]["error"], *outcome.errors):
+        assert "verifier v7" in text
+        assert "no other cap" in text
+    assert "never reached" not in outcome.events_path.read_text()
+    assert not outcome.finished
+    last = events[-1]
+    assert (last["subtype"], last["terminal_reason"]) == (
+        "error_during_execution",
+        "verifier_spend_unread",
+    )
+    assert last["cost_usd"] == pytest.approx(1_000 * 1.2 / 1e6)
+    assert last["cost_basis"] == "price_table"
+
+
 async def test_unpriced_model_is_not_stopped_by_the_price_table(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -776,7 +833,8 @@ async def system_prompt_and_version(
         duckdb.connect(str(db)).close()
         task = Task(text="q", type=task_type, workspace=tmp_path, duckdb=db)
         env = ENV
-    outcome = await agent.run(task, load_config(config), tmp_path / "events", env)
+    # The preloaded Skills, as an evaluation has them (the Skill tool off).
+    outcome = await agent.run(task, tool_off_config(config), tmp_path / "events", env)
     version = json.loads(outcome.events_path.read_text().splitlines()[0])
     assert version["type"] == "version"
     return prompts[0], version

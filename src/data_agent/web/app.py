@@ -4,8 +4,9 @@ Signature fixed by ticket 73 (the acceptance tests in tests/acceptance/test_web_
 app through it); tickets 77 and 78 implement it.
 """
 
+import hmac
 import json
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import asynccontextmanager
 from functools import partial
 from pathlib import Path
@@ -22,6 +23,7 @@ from fastapi.responses import (
     StreamingResponse,
 )
 from pydantic import BaseModel, ConfigDict
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from data_agent.config import EffectiveConfig, default_config
 from data_agent.settings.store import Store
@@ -101,6 +103,55 @@ def config_summary(config: EffectiveConfig, network: bool) -> dict[str, Any]:
     }
 
 
+# What a refused `/api` request gets (cloud-deploy ticket 153). Never the token, nor what was sent.
+UNAUTHORIZED = (
+    "this server needs Authorization: Bearer <DATA_AGENT_ADMIN_TOKEN> on every /api request"
+)
+
+
+def authorized(headers: Mapping[str, str], admin_token: str) -> bool:
+    """Whether a request's headers carry the admin token: `Authorization: Bearer <token>`, the
+    scheme in any case, the token compared whole in constant time. An empty token lets no one
+    in. The one place a request's credential is checked: settings ticket 159 adds the session
+    cookie here."""
+    if not admin_token:
+        return False
+    scheme, _, given = headers.get("authorization", "").partition(" ")
+    if scheme.lower() != "bearer" or not given:
+        return False
+    return hmac.compare_digest(given.encode(), admin_token.encode())
+
+
+def is_api(path: str) -> bool:
+    return path == "/api" or path.startswith("/api/")
+
+
+class RequireToken:
+    """ASGI middleware: every `/api` request without the admin token (`authorized`) is answered
+    401 before any route, body or id is looked at. `/healthz`, the UI's page and `/assets/*`
+    are served without a credential (the sign-in page must open, settings 159 and 160)."""
+
+    def __init__(self, app: ASGIApp, admin_token: str) -> None:
+        self.app = app
+        self.admin_token = admin_token
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "http" and is_api(scope["path"]):
+            headers = {
+                name.decode("latin-1").lower(): value.decode("latin-1")
+                for name, value in scope["headers"]
+            }
+            if not authorized(headers, self.admin_token):
+                response = JSONResponse(
+                    {"detail": UNAUTHORIZED},
+                    status_code=401,
+                    headers={"WWW-Authenticate": "Bearer"},
+                )
+                await response(scope, receive, send)
+                return
+        await self.app(scope, receive, send)
+
+
 def create_app(
     runs_dir: Path,
     data_sources: Sequence[DataSource],
@@ -109,6 +160,7 @@ def create_app(
     config: EffectiveConfig | None = None,
     network: bool | None = None,
     store: Store | None = None,
+    admin_token: str | None = None,
 ) -> FastAPI:
     """The app serving the runs under `runs_dir` (one subdirectory per run, named by run id, holding
     its event file), starting new runs through `start_run`, and serving the built web UI from
@@ -122,7 +174,10 @@ def create_app(
     `[sandbox].network`, on when it says nothing (ADR-0010); ValueError when it is on against
     the config's `policy.network = false`. `store`: the settings store (data_agent.settings,
     ticket 158), whose layers over `config` each run gets as they are when it starts (None: the
-    config alone)."""
+    config alone). With `admin_token` (`data-agent web` in cloud mode or off the loopback
+    address, cloud-deploy ticket 153), every `/api` request must carry it as a bearer
+    (`RequireToken`); an empty one lets no request in. None: no credential is asked.
+    `GET /healthz` answers `{"ready": true}` either way."""
     config = default_config() if config is None else config
     if network is None:
         network = config.value("sandbox.network") is not False
@@ -146,6 +201,8 @@ def create_app(
         await to_thread.run_sync(launcher.shutdown)
 
     app = FastAPI(title="data-agent", lifespan=lifespan)
+    if admin_token is not None:
+        app.add_middleware(RequireToken, admin_token=admin_token)
     app.state.runs = runs
     app.state.conversations = conversations
     app.state.services = services
@@ -244,6 +301,12 @@ def create_app(
             return await to_thread.run_sync(conversations.cancel, conversation)
         except Refused as exc:
             raise HTTPException(exc.status, exc.detail) from exc
+
+    @app.get("/healthz")
+    def healthz() -> dict[str, bool]:
+        """For a load balancer or `docker compose`: no credential, only whether it serves.
+        Before `serve_ui`, whose catch-all route would take it."""
+        return {"ready": True}
 
     serve_ui(app, ui_dir)
     return app

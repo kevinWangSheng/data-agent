@@ -81,10 +81,13 @@ StartRun = Callable[[Sequence[str], Path], "subprocess.Popen[bytes]"]
 working directory and returns the process."""
 
 
-# What a request asking for the network gets from a server started without it (ticket 140).
+# What a request asking for the network gets from a server started without it (ticket 140): by
+# --no-network, by the config's `[sandbox].network = false`, or by cloud mode, where it is off
+# unless a config file turns it on (cloud-deploy ticket 153).
 NETWORK_OFF = (
-    "this server was started with --no-network: its runs have no network (no WebSearch or "
-    "WebFetch, no network in the sandbox); send the request without it"
+    "this server's runs have no network (no WebSearch or WebFetch, no network in the sandbox): "
+    "it was started with --no-network or its config turns the network off ([sandbox].network; "
+    "off in cloud mode unless a config file sets it true); send the request without it"
 )
 STORED_NETWORK_OFF = (
     "the settings turn the network off here (sandbox.network = false): runs have no network; "
@@ -207,7 +210,9 @@ class Launcher:
         place every web run's config is made: the run form's, a conversation's and the IM
         bot's. A file's value the environment overrides (`roles.main` under `DATA_AGENT_MODEL`)
         is written as the file has it: the run inherits the server's environment, so it applies
-        the override again and warns of it (ticket 145).
+        the override again and warns of it (ticket 145). The code defaults are left out: the run
+        has the same ones, and a value in the file is one the user wrote (ticket 165,
+        `ModelSettings.from_config`); a store layer's value is written too.
 
         The config is the run's `settings` (`Launcher.settings`, ticket 158; None: the
         organisation's, resolved now), resolved once when the run starts, so a change to the
@@ -221,7 +226,7 @@ class Launcher:
         open_sources = [name for name in self.sources if chosen is None or name in chosen]
         if source is not None and source not in open_sources:
             raise Refused(400, f"data source {source!r} is not open to this run (chat.sources)")
-        raw = {**config.raw}
+        raw = config.written()
         raw |= {key: value for key, (value, _) in config.overridden.items()}
         leaves = {
             key: value

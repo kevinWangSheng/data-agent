@@ -77,6 +77,8 @@ Branch: —
   - 持久卷（运行记录与设置库同卷）、先构建沙箱镜像、升级（拉新镜像、重启、持久卷保留；158 合入时写设置库自动迁移、升级前先复制库文件备份）。
   - cloud 下每条收紧（照 153）：联网默认关、配置文件可打开、单次运行超过配置得到 409。
 - [ ] `make check` 通过
+- [ ] 产品镜像以非 root 用户运行（163：uid 0 的沙箱能改它的 Skill 副本），`docs/deploy.md` 写明。
+- [ ] compose 给每个实例固定、互不相同的 `hostname`（163 的孤儿清理按 hostname 区分实例；同名两实例会互删沙箱），`docs/deploy.md` 写明；也写明 163 之前留下的旧沙箱容器（没有 instance 标签）要手动删一次。
 
 ## Evidence required
 
@@ -113,3 +115,4 @@ Branch: —
 - 2026-11-27（主会话）：按 ADR-0012 调整：Compose 的持久卷加设置库 `[server].db_path`（sqlite，和 `runs_dir` 同卷）；`docs/deploy.md` 加 Sign in with Slack 的配置、`DATA_AGENT_ADMIN_TOKEN`、`[server].org_admins`、设置库的迁移与备份（照 settings 158、159 已合入时写，没合入写"见后续"）；去掉"一期不做登录、多用户"；原指向 156 的三处改指 settings 159、160。Blocked by 不变。
 - 2026-11-27（主会话）：按 ADR-0012 调整：按"建 settings 工单时主会话定的细节"第 1、7、13 条，产品镜像装 `data-agent[im]`；令牌只写 `DATA_AGENT_ADMIN_TOKEN`（不再有 `DATA_AGENT_WEB_TOKEN`）；文档加 `DATA_AGENT_SLACK_OIDC_CLIENT_ID`、`DATA_AGENT_SLACK_OIDC_CLIENT_SECRET`、`[server].public_url`、`DATA_AGENT_SESSION_KEY`。
 - 2026-11-27（主会话）：Blocked by 加 163（Skill 进沙箱和孤儿清理的代码在 163；本工单的路径方案照 163 合入的做法写，不再需要宿主机上有 Skill 目录）。
+- 2026-11-28（主会话）：按 163 交回补验收标准：镜像非 root、每实例独立 hostname、旧沙箱容器手删。
