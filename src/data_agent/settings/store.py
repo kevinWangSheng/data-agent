@@ -56,7 +56,8 @@ ORG = "org"
 SEED_USER = "config:files"
 # How long a write waits for another's lock before it gives up (sqlite's busy timeout).
 LOCK_TIMEOUT_SECONDS = 30.0
-# Run ids per statement of `Store.run_entries`, below sqlite's parameter limit (999 before 3.32).
+# Ids per statement of `Store.run_entries` and `Store.thread_entries`, below sqlite's parameter
+# limit (999 before 3.32).
 RUN_IDS_PER_QUERY = 500
 
 # Version n's statements, run in order to bring a file from n - 1 to n.
@@ -189,6 +190,12 @@ def parse_scope(scope: str) -> Scope:
 
 
 # --- Values -------------------------------------------------------------------------------------
+
+
+def entry_of(thread: str, scope: str | None, owner: str | None) -> RunEntry:
+    """A run's entry from its thread's row: the scope is the channel when it is a channel's."""
+    in_channel = scope is not None and parse_scope(scope).kind == "channel"
+    return RunEntry(thread, scope if in_channel else None, owner)
 
 
 def is_secret(key: str) -> bool:
@@ -534,8 +541,7 @@ class Store:
         session = self.session_of_run(run_id)
         if session is None:
             return None
-        in_channel = session.scope is not None and parse_scope(session.scope).kind == "channel"
-        return RunEntry(session.thread, session.scope if in_channel else None, session.owner)
+        return entry_of(session.thread, session.scope, session.owner)
 
     def run_entries(self, run_ids: Sequence[str]) -> dict[str, RunEntry | None]:
         """Each run's entry (`run_entry`), read in one go: a join of each run with its thread,
@@ -552,8 +558,24 @@ class Store:
                     chunk,
                 ).fetchall()
                 for run_id, thread, scope, owner in rows:
-                    in_channel = scope is not None and parse_scope(scope).kind == "channel"
-                    entries[run_id] = RunEntry(thread, scope if in_channel else None, owner)
+                    entries[run_id] = entry_of(thread, scope, owner)
+        return entries
+
+    def thread_entries(self, threads: Sequence[str]) -> dict[str, RunEntry | None]:
+        """Each thread's entry as its runs would have it (`run_entries`), read in one go from the
+        threads alone, none of their runs read; None for a thread the index does not have."""
+        names = list(dict.fromkeys(threads))
+        entries: dict[str, RunEntry | None] = dict.fromkeys(names)
+        with self.reading() as con:
+            for start in range(0, len(names), RUN_IDS_PER_QUERY):
+                chunk = names[start : start + RUN_IDS_PER_QUERY]
+                rows = con.execute(
+                    "SELECT thread, scope, owner FROM sessions "
+                    f"WHERE thread IN ({', '.join('?' * len(chunk))})",
+                    chunk,
+                ).fetchall()
+                for thread, scope, owner in rows:
+                    entries[thread] = entry_of(thread, scope, owner)
         return entries
 
     # --- The change records, in order (ticket 161 announces a channel's) ---

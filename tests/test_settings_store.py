@@ -16,6 +16,7 @@ from data_agent.settings.store import (
     ORG,
     SCHEMA_VERSION,
     SEED_USER,
+    RunEntry,
     SettingsError,
     StoreError,
     open_store,
@@ -439,3 +440,31 @@ def test_the_entries_of_many_runs_take_one_read_and_no_thread_history(
     selects = [s for s in statements if s.lstrip().upper().startswith("SELECT")]
     assert len(selects) == 1, selects
     assert "ORDER BY rowid" not in selects[0]
+
+
+def test_the_entries_of_many_threads_are_read_in_one_go_without_their_runs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = open_store(tmp_path / "s.sqlite", config_of(tmp_path))
+    store.record_session("web:c1:", scope=USER, owner=USER)
+    store.record_session("web:c2:", scope=None, owner=None)
+    store.record_run("run-1", thread="slack:C1:1.0", channel=CHANNEL, owner=None)
+    in_channel = store.run_entry("run-1")
+    statements: list[str] = []
+    connect = store.connect
+
+    def traced() -> sqlite3.Connection:
+        con = connect()
+        con.set_trace_callback(statements.append)
+        return con
+
+    monkeypatch.setattr(store, "connect", traced)
+    threads = ["web:c1:", "web:c2:", "slack:C1:1.0", "web:none:"]
+    entries = store.thread_entries(threads + [f"web:old-{n}:" for n in range(1_200)])
+    assert entries["web:c1:"] == RunEntry("web:c1:", None, USER)
+    assert entries["web:c2:"] == RunEntry("web:c2:", None, None)
+    assert entries["slack:C1:1.0"] == in_channel
+    assert entries["web:none:"] is None and entries["web:old-7:"] is None
+    selects = [s for s in statements if s.lstrip().upper().startswith("SELECT")]
+    assert len(selects) == 3 and not any("session_runs" in s for s in selects), selects
+    assert store.thread_entries([]) == {}

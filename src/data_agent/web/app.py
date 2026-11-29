@@ -353,15 +353,15 @@ def create_app(
         seen = await viewing.visible(
             person, [turn["run_id"] for row in rows for turn in row["turns"]]
         )
+        empty = [row["id"] for row in rows if not row["turns"] and not row["single_run"]]
+        made = await to_thread.run_sync(viewing.conversation_entries, empty)
         kept: list[dict[str, Any]] = []
         for row in rows:
             turns = [turn for turn in row["turns"] if turn["run_id"] in seen]
             if turns:
                 kept.append({**row, "turns": turns})
-            elif not row["turns"] and not row["single_run"]:
-                entry = await to_thread.run_sync(viewing.conversation_entry, row["id"])
-                if await viewing.allows(person, entry):
-                    kept.append(row)
+            elif row["id"] in made and await viewing.allows(person, made[row["id"]]):
+                kept.append(row)
         return kept
 
     async def check_run(request: Request, run_id: str) -> None:
@@ -371,9 +371,10 @@ def create_app(
 
     async def check_conversation(request: Request, conversation: str, *, sending: bool) -> None:
         """403 on a conversation the person may not see; `sending` (a message), also on a chat
-        platform's (S8: the web only shows it). With a store, a conversation of no turn that was
-        not made on the web is a chat platform's too (its thread's first message was refused,
-        say). An id that is no conversation is left to the route (404, 400)."""
+        platform's (S8: the web only shows it). With a store, a conversation that was not made on
+        the web is a chat platform's too, whether its turns are in the index or not yet (its
+        thread's first message was refused, a turn the adapter has not recorded yet, one from
+        before the index). An id that is no conversation is left to the route (404, 400)."""
         row = await to_thread.run_sync(conversations.row, conversation)
         if row is None:
             return
@@ -382,8 +383,8 @@ def create_app(
             entries = await to_thread.run_sync(viewing.entries, turns)
             if any(is_chat_platform(entry) for entry in entries.values()):
                 raise HTTPException(403, READ_ONLY)
-            empty = store is not None and not turns and not row["single_run"]
-            if empty and not await to_thread.run_sync(viewing.made_on_web, conversation):
+            elsewhere = store is not None and not row["single_run"]
+            if elsewhere and not await to_thread.run_sync(viewing.made_on_web, conversation):
                 raise HTTPException(403, READ_ONLY)
         if not await shown(request, [row]):
             raise HTTPException(403, NOT_SHOWN)
@@ -506,13 +507,15 @@ def create_app(
 
     @app.post("/api/conversations/{conversation}/cancel")
     async def cancel_turn(conversation: str, request: Request) -> dict[str, Any]:
-        """Stops the running turn; answers with the conversation's row. 403 on a conversation
-        the person may not see."""
+        """Stops the running turn; answers with the conversation's row, only the turns the
+        person may see (`shown`). 403 on a conversation the person may not see."""
         await check_conversation(request, conversation, sending=False)
         try:
-            return await to_thread.run_sync(conversations.cancel, conversation)
+            row = await to_thread.run_sync(conversations.cancel, conversation)
         except Refused as exc:
             raise HTTPException(exc.status, exc.detail) from exc
+        kept = await shown(request, [row])
+        return kept[0] if kept else {**row, "turns": []}
 
     @app.get("/healthz")
     def healthz() -> dict[str, bool]:

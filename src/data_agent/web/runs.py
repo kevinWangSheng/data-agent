@@ -76,13 +76,14 @@ class Viewing:
         ids = list(run_ids)
         return dict.fromkeys(ids) if self.store is None else self.store.run_entries(ids)
 
-    def conversation_entry(self, conversation: str) -> RunEntry | None:
-        """The entry the web conversation `conversation` got when it was made (before any turn);
-        None for any other conversation."""
+    def conversation_entries(self, conversations: Iterable[str]) -> dict[str, RunEntry | None]:
+        """The entry each web conversation got when it was made (before any turn), read in one go
+        (`Store.thread_entries`); None for any other conversation."""
+        names = list(conversations)
         if self.store is None:
-            return None
-        session = self.store.session(web_thread(conversation))
-        return None if session is None else RunEntry(session.thread, None, session.owner)
+            return dict.fromkeys(names)
+        entries = self.store.thread_entries([web_thread(name) for name in names])
+        return {name: entries[web_thread(name)] for name in names}
 
     async def allows(self, person: Identity, entry: RunEntry | None) -> bool:
         if self.access.is_org_admin(person):
@@ -105,7 +106,7 @@ class Viewing:
 
     def made_on_web(self, conversation: str) -> bool:
         """Whether the conversation was made on the web (its `web_thread` entry is there)."""
-        return self.conversation_entry(conversation) is not None
+        return self.conversation_entries([conversation])[conversation] is not None
 
     async def visible(self, person: Identity, run_ids: Iterable[str]) -> set[str]:
         """The ids among `run_ids` `person` may see; the index is read only for someone who is no
@@ -114,7 +115,19 @@ class Viewing:
         if self.access.is_org_admin(person):
             return set(ids)
         entries = await to_thread.run_sync(self.entries, ids)
-        return {run_id for run_id, entry in entries.items() if await self.allows(person, entry)}
+        # One answer per channel or owner for the request: a Slack error is not kept by
+        # `Access.is_member`, so without this each of a channel's runs would ask again.
+        decided: dict[tuple[str | None, str | None], bool] = {}
+        seen: set[str] = set()
+        for run_id, entry in entries.items():
+            if entry is None:
+                continue
+            key = (entry.channel, entry.owner)
+            if key not in decided:
+                decided[key] = await self.allows(person, entry)
+            if decided[key]:
+                seen.add(run_id)
+        return seen
 
 
 @dataclass(frozen=True)

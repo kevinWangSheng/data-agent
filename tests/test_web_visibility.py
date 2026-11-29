@@ -331,3 +331,91 @@ def test_the_run_list_reads_the_index_once_not_run_by_run(
     assert {row["id"] for row in listed.json()} == {CHANNEL_RUN, DIRECT_RUN}
     assert len(calls) == 1
     assert set(calls[0]) == {CHANNEL_RUN, DIRECT_RUN, TELEGRAM_RUN, UNKNOWN_RUN}
+
+
+def test_the_conversation_list_reads_the_index_once_not_conversation_by_conversation(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    alice = world.client(person(ALICE))
+    made = {alice.post("/api/conversations", json={}).json()["id"] for _ in range(3)}
+    calls: list[list[str]] = []
+    thread_entries = world.store.thread_entries
+
+    def counted(threads: Sequence[str]) -> dict[str, RunEntry | None]:
+        calls.append(list(threads))
+        return thread_entries(threads)
+
+    def one_by_one(thread: str) -> object:
+        raise AssertionError(f"session({thread!r}) called for the list")
+
+    monkeypatch.setattr(world.store, "thread_entries", counted)
+    monkeypatch.setattr(world.store, "session", one_by_one)
+    listed = alice.get("/api/conversations")
+    assert listed.status_code == 200
+    assert made <= {row["id"] for row in listed.json()}
+    assert len(calls) == 1
+    others = world.client(person(BOB)).get("/api/conversations").json()
+    assert not made & {row["id"] for row in others}
+
+
+def chat_conversation_with_an_old_turn(world: World) -> tuple[str, str, str]:
+    """A chat platform's conversation of an unindexed turn (from before the index, or before
+    the adapter recorded it), then an indexed one in the sales channel."""
+    conversations = world.app.state.conversations
+    conversation = conversations.create()
+    old = conversations.send(conversation, "An old secret question")["run_id"]
+    conversations.cancel(conversation)
+    new = conversations.send(conversation, "A new question")["run_id"]
+    world.store.record_run(
+        new,
+        thread=f"slack:{SALES}:3.0",
+        channel=f"channel:slack:{TEAM}:{SALES}",
+        owner=None,
+        workspace=WORKSPACE,
+    )
+    return conversation, old, new
+
+
+def test_cancelling_answers_with_only_the_turns_the_person_may_see(world: World) -> None:
+    conversation, old, new = chat_conversation_with_an_old_turn(world)
+    alice = world.client(person(ALICE))
+    shown = alice.get(f"/api/conversations/{conversation}").json()
+    assert [turn["run_id"] for turn in shown["turns"]] == [new]
+    response = alice.post(f"/api/conversations/{conversation}/cancel")
+    assert response.status_code == 200, response.text
+    assert [turn["run_id"] for turn in response.json()["turns"]] == [new]
+    assert "An old secret question" not in response.text and old not in response.text
+
+
+def test_a_chat_platform_s_conversation_of_unindexed_turns_only_is_read_only(world: World) -> None:
+    # Between the adapter's `send` and its `record_run`, or a conversation from before the
+    # index: turns, none of them in the index, and no web entry.
+    conversations = world.app.state.conversations
+    conversation = conversations.create()
+    conversations.send(conversation, "From the thread")
+    conversations.cancel(conversation)
+    started = len(world.processes)
+    path = f"/api/conversations/{conversation}/messages"
+    for who in (person(ROOT), ADMIN):
+        response = world.client(who).post(path, json={"text": "Here?"})
+        assert response.status_code == 403, response.text
+    assert len(world.processes) == started
+
+
+def test_a_list_asks_slack_once_per_channel_even_when_slack_fails(world: World) -> None:
+    for n in range(5):
+        run_id = write_run(world.runs_dir, f"20261120T0910{n:02d}Z-many{n:04d}")
+        world.store.record_run(
+            run_id,
+            thread=f"slack:{SALES}:9.{n}",
+            channel=f"channel:slack:{TEAM}:{SALES}",
+            owner=None,
+            workspace=WORKSPACE,
+        )
+    world.slack.fail = True
+    listed = world.client(person(ALICE)).get("/api/runs")
+    assert listed.status_code == 200
+    assert world.slack.asked.count(SALES) == 1, world.slack.asked
+    # The next request asks again: a failure is not kept past the request.
+    world.client(person(ALICE)).get("/api/runs")
+    assert world.slack.asked.count(SALES) == 2
