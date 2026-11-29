@@ -2220,7 +2220,7 @@ def source_contexts(task: Task, config: RunConfig) -> list[SourceContext]:
                     description,
                     resolved,
                     in_prompt=entry.get("docs_in_prompt") is True,
-                    max_bytes=int(entry.get("docs_in_prompt_max_bytes", DOCS_IN_PROMPT_MAX_BYTES)),
+                    max_bytes=entry.get("docs_in_prompt_max_bytes", DOCS_IN_PROMPT_MAX_BYTES),
                 )
             )
     mounts = docs_mounts({c.name: c.docs for c in found if c.docs is not None})
@@ -2257,12 +2257,15 @@ def docs_files(docs: Path, max_bytes: int) -> DocsFiles:
     return DocsFiles(size, True, texts, skipped)
 
 
-def docs_in_prompt(context: SourceContext) -> DocsFiles | None:
-    """What the system prompt holds of a source's docs directory beside its path (ticket 169):
-    None unless the config turns it on (a source without docs has nothing to put in)."""
-    if context.docs is None or not context.in_prompt:
-        return None
-    return docs_files(context.docs, context.max_bytes)
+def prompt_docs(task: Task, config: RunConfig) -> dict[str, DocsFiles]:
+    """What the system prompt holds of each source's docs directory beside its path, by source
+    name (ticket 169): only the sources whose config turns it on and that have docs. Read once
+    per prompt, so the text and how it is passed (`prompt_option`) agree."""
+    return {
+        context.name: docs_files(context.docs, context.max_bytes)
+        for context in source_contexts(task, config)
+        if context.docs is not None and context.in_prompt
+    }
 
 
 def docs_lines(context: SourceContext, files: DocsFiles) -> list[str]:
@@ -2290,11 +2293,15 @@ def instruction_texts(config: RunConfig) -> list[str]:
     return [*texts, str(text).strip()] if text else texts
 
 
-def context_prompt(task: Task, config: RunConfig, docker: bool) -> str:
+def context_prompt(
+    task: Task, config: RunConfig, docker: bool, docs: Mapping[str, DocsFiles] | None = None
+) -> str:
     """The system prompt's data source and instructions sections; empty without either.
-    `docker`: sandbox_exec runs in a container, which sees each docs directory at its mount."""
+    `docker`: sandbox_exec runs in a container, which sees each docs directory at its mount.
+    `docs`: the docs files to write (`prompt_docs`), read here when not given."""
     sections: list[str] = []
     contexts = source_contexts(task, config)
+    docs = prompt_docs(task, config) if docs is None else docs
     if contexts:
         lines = [f"\n{SOURCES_HEADING}\n", SOURCES_INTRO, ""]
         inlined = False
@@ -2305,16 +2312,15 @@ def context_prompt(task: Task, config: RunConfig, docker: bool) -> str:
             lines.append(
                 f"- `{context.name}`" + (f": {context.description}" if context.description else "")
             )
-            inlined = False
             if context.docs is not None:
                 where = f"  Docs: {context.docs}"
                 if docker and context.mount:
                     where += f" (in `sandbox_exec`: {context.mount})"
                 lines.append(where)
-                files = docs_in_prompt(context)
-                if files is not None:
-                    lines += docs_lines(context, files)
-                    inlined = bool(files.texts)
+            files = docs.get(context.name)
+            if files is not None:
+                lines += docs_lines(context, files)
+            inlined = files is not None and bool(files.texts)
         sections.append("\n".join(lines) + "\n")
     texts = [text for text in instruction_texts(config) if text]
     if texts:
@@ -2331,17 +2337,18 @@ def system_prompt(
     skills_root: str | None = None,
     charts: bool = False,
     docker: bool = False,
+    docs: Mapping[str, DocsFiles] | None = None,
 ) -> str:
     """`chat`: a conversation turn, which may ask the user (`CLARIFICATION_PROMPT`).
     `skills_root`: where sandbox commands see the Skill directory (`load_skills`). `charts`: a
     run with display_chart (`CHARTS_PROMPT`). `docker`: sandbox_exec runs in a container
-    (`context_prompt`)."""
+    (`context_prompt`). `docs`: the docs files to write (`prompt_docs`; read when not given)."""
     base = DBT_SYSTEM_PROMPT if task.type == "dbt" else SYSTEM_PROMPT
     names = injected_skills(task.type, config, task.dialects)
     prompt = base.format(server=MCP_SERVER)
     if task.several:
         prompt += DATABASES_PROMPT.format(server=MCP_SERVER, databases=database_list(task))
-    prompt += context_prompt(task, config, docker)
+    prompt += context_prompt(task, config, docker, docs)
     if names:
         prompt += SKILLS_PROMPT.format(skills=load_skills(names, config.skills_dir, skills_root))
     if uses_verifiers(task.type, config):
@@ -2524,16 +2531,14 @@ def guard_recorder(guard: HookCallback, guarded: set[str] | None) -> HookCallbac
 
 
 def prompt_option(
-    prompt: str, task: Task, config: RunConfig, prompt_file: Path | None
+    prompt: str, docs: Mapping[str, DocsFiles], prompt_file: Path | None
 ) -> str | SystemPromptFile:
     """The system prompt as the SDK takes it: written to `prompt_file` and passed as that file
     (`--system-prompt-file`) when a docs directory's text is in it (ticket 169; spec "主会话已定"
     20: the CLI's `--system-prompt <text>` is one argument, at most 131072 bytes on Linux);
-    otherwise, or without a `prompt_file`, the text, as before."""
-    if prompt_file is None or not any(
-        files is not None and files.texts
-        for files in map(docs_in_prompt, source_contexts(task, config))
-    ):
+    otherwise, or without a `prompt_file`, the text, as before. `docs` are the ones `prompt`
+    was written with."""
+    if prompt_file is None or not any(files.texts for files in docs.values()):
         return prompt
     # Absolute: the CLI runs in the workspace, not where the run started (`cwd` below).
     path = prompt_file.resolve()
@@ -2722,6 +2727,7 @@ def build_options(
     external_tools = [] if external_mcp is None else external_mcp.allowed_tools()
     # Last, so no variable above can redirect the CLI's export (`tracing.cli_env`).
     trace_env = tracing.cli_env(trace, os.environ)
+    docs = prompt_docs(task, config)
     prompt = system_prompt(
         task,
         config,
@@ -2729,6 +2735,7 @@ def build_options(
         skills_root=SKILLS_MOUNT if docker and not tool else None,
         charts=charts,
         docker=docker,
+        docs=docs,
     )
     return ClaudeAgentOptions(
         model=settings.model,
@@ -2737,7 +2744,7 @@ def build_options(
         effort=cast(EffortLevel, effort),
         env=external_env | settings.sdk_env() | server_env | session_env | effort_env | trace_env,
         resume=None if turn is None else turn.resume,
-        system_prompt=prompt_option(prompt, task, config, prompt_file),
+        system_prompt=prompt_option(prompt, docs, prompt_file),
         cwd=str(task.workspace.resolve()),
         tools=tools,
         allowed_tools=[*tools, f"mcp__{MCP_SERVER}", *external_tools],

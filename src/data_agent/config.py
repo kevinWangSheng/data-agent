@@ -231,7 +231,7 @@ SOURCE = Table(
         "description": Leaf("str"),
         "docs": Leaf("path"),
         # Ticket 169: the docs directory's files in full in the system prompt when it holds no
-        # more than the limit (`agent.docs_in_prompt`, whose defaults are off and 100 KB).
+        # more than the limit (`agent.prompt_docs`, whose defaults are off and 100 KB).
         "docs_in_prompt": Leaf("bool"),
         "docs_in_prompt_max_bytes": Leaf("int", minimum=1),
         "schemas": Table({"include": Leaf("list[str]"), "exclude": Leaf("list[str]")}),

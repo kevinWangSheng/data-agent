@@ -203,6 +203,26 @@ def test_with_the_files_in_the_system_prompt_goes_as_a_file(tmp_path: Path) -> N
     assert "GLOSSARY" in prompt_file.read_text()
 
 
+def test_the_docs_are_read_once_for_the_text_and_how_it_is_passed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review round 1: one read decides both, so a file changing between two reads cannot give
+    a prompt with the docs in it passed as one argument."""
+    docs = docs_of(tmp_path, {"glossary.md": b"GLOSSARY\n"})
+    task, config = task_of(tmp_path), config_of(tmp_path, docs, ON)
+    calls: list[Path] = []
+    real = agent.docs_files
+
+    def counted(directory: Path, max_bytes: int) -> Any:
+        calls.append(directory)
+        return real(directory, max_bytes)
+
+    monkeypatch.setattr(agent, "docs_files", counted)
+    options = options_of(task, config, tmp_path / "prompts" / "run-x.md")
+    assert isinstance(options.system_prompt, dict)
+    assert calls == [docs.resolve()]
+
+
 def test_a_relative_prompt_file_is_passed_absolute(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
