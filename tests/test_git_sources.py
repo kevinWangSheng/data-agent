@@ -539,6 +539,107 @@ def test_a_first_pull_missing_a_later_values_path_names_that_values_key(
     assert f"{path}: instructions.files: " in stderr and "no missing.md in it" in stderr
 
 
+def typed_config(repo: Repo, tmp_path: Path, db: Path) -> Path:
+    """`[skills].dirs`, `[instructions].files` and `[sources.shop].docs`, each a git value."""
+    return write_config(
+        tmp_path,
+        f'[skills]\ndirs = ["{repo.value()}"]\n\n'
+        f'[instructions]\nfiles = ["{repo.value(path="notes.md")}"]\n\n'
+        f'[sources.shop]\nkind = "duckdb"\npath = "{db}"\ndocs = "{repo.value(path="docs")}"\n',
+    )
+
+
+def make_docs_a_file(repo: Repo) -> None:
+    shutil.rmtree(repo.path / "docs")
+    repo.commit({"docs": "a file now"})
+
+
+def make_notes_a_directory(repo: Repo) -> None:
+    (repo.path / "notes.md").unlink()
+    repo.commit({"notes.md/inside.md": "a directory now"})
+
+
+@pytest.mark.parametrize(
+    ("change", "key", "words"),
+    [
+        (make_docs_a_file, "sources.shop.docs", "docs is no directory"),
+        (make_notes_a_directory, "instructions.files", "notes.md is no file"),
+    ],
+)
+def test_a_first_pull_whose_path_is_the_wrong_type_for_its_key_names_the_key(
+    repo: Repo,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    change: Any,
+    key: str,
+    words: str,
+) -> None:
+    repo.commit({"docs/shop.md": "# shop v1"})
+    change(repo)
+    path = typed_config(repo, tmp_path, support.build_shop_duckdb(tmp_path / "shop.duckdb"))
+    config = load_effective_config([path], {}, {})
+    git_sources = cli.git_sources(config, tmp_path / "runs" / ".cache" / "git", server=True)
+    with pytest.raises(SystemExit):
+        cli.pull_git(argparse.ArgumentParser(), config, git_sources)
+    stderr = capsys.readouterr().err
+    assert f"{path}: {key}: " in stderr and words in stderr
+
+
+@pytest.mark.parametrize(
+    ("change", "words"),
+    [(make_docs_a_file, "docs is no directory"), (make_notes_a_directory, "notes.md is no file")],
+)
+def test_a_web_refresh_whose_path_is_the_wrong_type_keeps_the_previous_pull(
+    repo: Repo,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    change: Any,
+    words: str,
+) -> None:
+    repo.commit({"docs/shop.md": "# shop v1"})
+    path = typed_config(repo, tmp_path, support.build_shop_duckdb(tmp_path / "shop.duckdb"))
+    runs = tmp_path / "runs"
+    runs.mkdir()
+    loaded = load_effective_config([path], {}, {})
+    git_sources = cli.git_sources(loaded, server_root(runs), server=True)
+    config = cli.pull_git(argparse.ArgumentParser(), loaded, git_sources)
+    data_sources = config_sources(config)
+    launcher = Launcher(RunsDir(runs), data_sources, lambda args, cwd: None, config)  # type: ignore[arg-type,return-value]
+    conversations = Conversations(RunsDir(runs), launcher, data_sources)
+    docs = launcher.sources["shop"].docs
+    notes = config.value("instructions.files")
+    change(repo)
+    with caplog.at_level(logging.ERROR):
+        refresh_git(git_sources, launcher, conversations)
+    # Not taken: the runs from now on keep the previous pull, which no prune removed.
+    assert launcher.config.raw == config.raw
+    assert launcher.sources["shop"].docs == docs
+    assert docs is not None and (docs / "shop.md").read_text() == "# shop v1"
+    assert notes and Path(str(notes[0])).read_text() == "notes v1"
+    assert git_sources.pulled(repo.value()) == str(config.value("skills.dirs")[0])  # type: ignore[index]
+    assert any(
+        words in r.getMessage() and "still using the previous pull" in r.getMessage()
+        for r in caplog.records
+    )
+
+
+def test_a_restarted_server_whose_new_commit_has_a_path_of_the_wrong_type_keeps_the_earlier_pull(
+    repo: Repo, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    repo.commit({"docs/shop.md": "# shop v1"})
+    path = typed_config(repo, tmp_path, support.build_shop_duckdb(tmp_path / "shop.duckdb"))
+    root = tmp_path / "runs" / ".cache" / "git"
+    config = load_effective_config([path], {}, {})
+    earlier = cli.pull_git(argparse.ArgumentParser(), config, cli.git_sources(config, root, True))
+    make_docs_a_file(repo)
+    restarted = cli.git_sources(config, root, server=True)
+    with caplog.at_level(logging.ERROR):
+        again = cli.pull_git(argparse.ArgumentParser(), config, restarted)
+    assert again.raw == earlier.raw
+    assert (Path(str(again.value("sources.shop.docs"))) / "shop.md").read_text() == "# shop v1"
+    assert any("docs is no directory" in r.getMessage() for r in caplog.records)
+
+
 def test_a_refresh_finding_the_same_commit_keeps_the_directory(repo: Repo, tmp_path: Path) -> None:
     git_sources = sources(tmp_path)
     path = git_sources.resolve(repo.value())

@@ -63,6 +63,8 @@ from data_agent.external_mcp import (
 from data_agent.external_mcp import load as load_mcp_servers
 from data_agent.gateway import DuckDBGateway, Gateway, PostgresGateway, SourceLimits
 from data_agent.git_sources import (
+    DIRECTORY,
+    FILE,
     GitSources,
     GitValueError,
     PullError,
@@ -602,7 +604,9 @@ def pull_git(
         for item in (written if isinstance(written, list) else [written])
         if is_git_value(item)
     ]
-    git.expect(item for _, item in items)
+    for key, item in items:
+        # A run reads `[instructions].files` as files, the others' paths as directories.
+        git.expect([item], FILE if key == "instructions.files" else DIRECTORY)
     for key, item in items:
         try:
             git.resolve(item)

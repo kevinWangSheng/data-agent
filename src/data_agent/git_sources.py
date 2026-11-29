@@ -72,6 +72,12 @@ esac
 GIT_COMMANDS = ("init", "fetch", "checkout", "rev-parse")
 # What a clone's directory name keeps of the repository's name.
 SLUG = re.compile(r"[^A-Za-z0-9._-]+")
+# What a value's path must be in a pull, by its key (`expect`): `[skills].dirs` and
+# `[sources.*].docs` a directory, `[instructions].files` a file.
+DIRECTORY = "directory"
+FILE = "file"
+# A path in a pull, and what it must be (None: anything there).
+Need = tuple[str, str | None]
 
 
 class GitValueError(ValueError):
@@ -166,8 +172,11 @@ class GitSources:
         self.current: dict[tuple[str, str | None], Path] = {}
         # Every value resolved, parsed.
         self.values: dict[str, GitValue] = {}
-        # clone -> the paths of the values to be resolved (`expect`), checked by its first pull.
-        self.expected: dict[tuple[str, str | None], set[str]] = {}
+        # clone -> the paths of the values to be resolved and what each must be (`expect`),
+        # checked by its first pull.
+        self.expected: dict[tuple[str, str | None], set[Need]] = {}
+        # value -> what its path must be (`expect`), checked by every pull of it.
+        self.kinds: dict[str, set[str]] = {}
         # Every directory this instance pulled into (`discard`), and the commit it holds.
         self.pulled_dirs: list[Path] = []
         self.commits: dict[Path, str] = {}
@@ -177,17 +186,21 @@ class GitSources:
 
     # --- Resolving -----------------------------------------------------------------------
 
-    def expect(self, values: Iterable[str]) -> None:
+    def expect(self, values: Iterable[str], kind: str | None = None) -> None:
         """Names the values about to be resolved, so the first pull of a repository and ref
-        checks every one's path before it becomes the current pull (`resolve`). A value that is
-        no git value, or one written wrong, is left to `resolve`."""
+        checks every one's path before it becomes the current pull (`resolve`); with `kind`
+        (`DIRECTORY` or `FILE`), every pull of them (first, refresh, an earlier server's taken
+        on a restart) checks their path is one too. A value that is no git value, or one
+        written wrong, is left to `resolve`."""
         for value in values:
             try:
                 parsed = parse(value)
             except GitValueError:
                 continue
             with self.lock:
-                self.expected.setdefault(parsed.clone, set()).add(parsed.path)
+                self.expected.setdefault(parsed.clone, set()).add((parsed.path, kind))
+                if kind is not None:
+                    self.kinds.setdefault(value, set()).add(kind)
 
     def resolve(self, value: str) -> str:
         """The absolute path `value` names in its current pull, pulled on the first call for
@@ -197,9 +210,10 @@ class GitSources:
         if not is_git_value(value):
             return value
         parsed = parse(value)
+        needs = self.needs(value, parsed)
         with self.lock:
             directory = self.current.get(parsed.clone)
-            paths = sorted(self.expected.get(parsed.clone, set()) | {parsed.path})
+            paths = self.expected.get(parsed.clone, set()) | set(needs)
         if directory is None:
             try:
                 pulled = self.pull(parsed, paths)
@@ -220,10 +234,16 @@ class GitSources:
             elif self.recorded(parsed) != pulled:
                 self.write_current(directory)
         # Another value of a pull already there: its path is checked as a pull's are.
-        check_paths(directory, parsed.where(), [parsed.path])
+        check_paths(directory, parsed.where(), needs)
         with self.lock:
             self.values[value] = parsed
         return str(self.inside(directory, parsed))
+
+    def needs(self, value: str, parsed: GitValue) -> list[Need]:
+        """`value`'s path and what it must be (`expect`)."""
+        with self.lock:
+            kinds = self.kinds.get(value) or {None}
+        return [(parsed.path, kind) for kind in kinds]
 
     def pulled(self, value: str) -> str | None:
         """The path `value` names in the pull its root's `current` file records (a server's,
@@ -247,12 +267,18 @@ class GitSources:
         logs an ERROR naming the repository; nothing is raised."""
         with self.refreshing:
             with self.lock:
-                clones = {parsed.clone: parsed for parsed in self.values.values()}
-                # Every value's path of a pull is checked in the new one before the switch.
-                paths = {
-                    clone: [p.path for p in self.values.values() if p.clone == clone]
-                    for clone in clones
-                }
+                values = dict(self.values)
+            clones = {parsed.clone: parsed for parsed in values.values()}
+            # Every value's path of a pull is checked in the new one before the switch.
+            paths = {
+                clone: [
+                    need
+                    for value, p in values.items()
+                    if p.clone == clone
+                    for need in self.needs(value, p)
+                ]
+                for clone in clones
+            }
             for clone, parsed in clones.items():
                 try:
                     directory = self.pull(parsed, paths[clone])
@@ -300,6 +326,7 @@ class GitSources:
             self.current.clear()
             self.values.clear()
             self.expected.clear()
+            self.kinds.clear()
         for directory in dirs:
             shutil.rmtree(directory, ignore_errors=True)
         for clone_dir in {directory.parent for directory in dirs}:
@@ -319,10 +346,10 @@ class GitSources:
         ref = parsed.ref[:40] if parsed.ref else "HEAD"
         return self.root / SLUG.sub("-", f"{name}-{ref}-{digest}")
 
-    def pull(self, parsed: GitValue, paths: Iterable[str]) -> Path:
+    def pull(self, parsed: GitValue, paths: Iterable[Need]) -> Path:
         """A new shallow clone of `parsed`'s repository at its ref, in a directory of its own;
-        PullError naming the repository when git fails or one of `paths` is not in it
-        (`check_paths`)."""
+        PullError naming the repository when git fails or one of `paths` is not in it as it must
+        be (`check_paths`)."""
         clone_dir = self.clone_dir(parsed)
         clone_dir.mkdir(parents=True, exist_ok=True)
         stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S")
@@ -431,18 +458,21 @@ def current_pull(clone_dir: Path) -> Path | None:
     return directory
 
 
-def check_paths(directory: Path, where: str, paths: Iterable[str]) -> None:
-    """PullError when a path is not in the checkout `directory`, or it or any link below it
+def check_paths(directory: Path, where: str, paths: Iterable[Need]) -> None:
+    """PullError when a path is not in the checkout `directory`, is not the directory or file
+    its key needs (a run would fail on it, `cli.check_context`), or it or any link below it
     leads out of the checkout (a repository's link to a host file would put that file in a
     run's prompt: Skill packaging copies a link's target, `agent.packaged_skills`)."""
     top = directory.resolve()
-    for path in paths:
+    for path, kind in sorted(paths, key=lambda need: (need[0], need[1] or "")):
         target = directory / path if path else directory
         if not target.exists():
             raise PullError(f"git pull of {where}: no {path} in it", path)
         problem = link_problem(directory, top, target)
         if problem is not None:
             raise PullError(f"git pull of {where}: {problem}", path)
+        if (kind == DIRECTORY and not target.is_dir()) or (kind == FILE and not target.is_file()):
+            raise PullError(f"git pull of {where}: {path or '.'} is no {kind}", path)
 
 
 def link_problem(directory: Path, top: Path, target: Path) -> str | None:
