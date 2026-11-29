@@ -7,11 +7,11 @@
 - **目标**：只用 DeepSeek，冲 LiveSQLBench 官网榜单 Base-Full v1（600 题：411 查询、189 管理）。Lite 270 题当开发集，Full 600 题当测试集。
 - **依据**：决定全在 `.scratch/livesqlbench/decisions.md`（人逐项确认）；spec 与工单在 `.scratch/lsb-leaderboard/`（spec.md，工单 167–172）。只对这条线放开的规矩和保留的规矩在 decisions.md 开头。
 - **DEB、DAB 不重跑**：配置改版后快照守门测试 23 passed，旧成绩有效；LSB 的改动只在 LSB 的层文件里。
-- **派工顺序**：先 push 本地 main（本会话的 decisions、spec、工单提交都还没 push），再并行派 167、168；之后 169（等 167、168）、170（等 168）、171（等 167）、172（等 168）。一律加 `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0`。
+- **派工顺序**：本地 main 已全部 push（`068c618`），直接并行派 167、168；之后 169（等 167、168）、170（等 167、168）、171（等 167）、172（等 168）。一律加 `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0`。
 - **人要做的**：① Full 的答案邮件已发（2026-11-29）；回信到了，把答案文件放到服务器 `../da-benchmarks/` 下（文件名由 168 约定）。② E0 开跑前给 DeepSeek 充值，总预算 ¥500（2026-11-29 余额 ¥28.46）。③ 最后的提交邮件由人发（主会话起草，队名和方法名人定）。
 - **实验**：Lite 270 × 3 逐步叠加 E0–E4（spec "实验"），每步约 $9.5；Full 600 × 3 约 $21。用到预算 80% 或单步超估算 30% 时停下报告。
 - **P0 已做**：旧留出集 120 题的失败归类结果在 decisions.md "P0 结果"，交给 171 写 Skill。
-- **170 已定**：写库凭据必须和 agent、沙箱隔离（人 2026-11-29 定），推荐单独的服务容器跑试运行工具；170 现为 ready-for-agent，等 168。
+- **170 已定**：写库凭据必须和 agent、沙箱隔离（人 2026-11-29 定）。机制用数据库里的 SECURITY DEFINER 函数（无口令）；170 写好权限计数后会停下交回，主会话在服务器上跑计数，推翻函数方案的前提就在 Comments 写"改 B"（服务容器），不再问人。AGENTS.md、ADR-0010 的规则文字已改。170 为 ready-for-agent，等 167、168。
 - **派工前先审工单**：spec 和 167–172 是子 agent 写的、改了两轮，本会话只抽查了开头。新会话派工前派一个上下文干净的只读子 agent 审 167、168：逐条核对 文件:行；找前几轮留下的过时说法；查 `evals/` 里读 `version` 事件 `config` 的地方（叠了层后它是最后一个层文件名，如 `sources`）：`evals/report.py:275-300` 合并要求同一 config，`evals/selection.py:152-171` 比较各报告的 config，`evals/attribute.py:440`、`evals/export.py:506,571`、`evals/dab.py:692` 也读它。
 - **P0 逐题报告**：本机 `runs/lsb-p0/`（`group-*.json`、`tasks.json`，不进 git），171 和 E4 用。
 - **Base-Full 答案邮件的标题**（`[livesqlbench-base-full-v1 GT&Test Cases]`）来自 HF 页面摘要，没核对原文；若没收到自动回复，到 HF 数据集卡核对标题后重发。
