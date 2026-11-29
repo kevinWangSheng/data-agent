@@ -100,10 +100,6 @@ from settings_support import (
     workspace,
 )
 
-TICKET_159 = pytest.mark.xfail(
-    strict=True, raises=AssertionError, reason="ticket 159: signing in is not built yet"
-)
-
 RUN_ID = "20261124T090000Z-seen0001"
 WEEK = 7 * 24 * 3600
 
@@ -130,7 +126,6 @@ def assert_refused(server: Any, variable: str) -> None:
 # --- Start-up ---------------------------------------------------------------------------------
 
 
-@TICKET_159
 @pytest.mark.parametrize("variable", [SESSION_KEY_ENV, OIDC_CLIENT_ID_ENV, OIDC_CLIENT_SECRET_ENV])
 def test_a_cloud_server_with_slack_refuses_to_start_without_a_sign_in_variable(
     tmp_path: Path,
@@ -147,7 +142,6 @@ def test_a_cloud_server_with_slack_refuses_to_start_without_a_sign_in_variable(
         assert_refused(server, variable)
 
 
-@TICKET_159
 def test_a_cloud_server_without_slack_refuses_to_start_without_the_session_key(
     tmp_path: Path,
     slack: FakeSlack,
@@ -163,7 +157,6 @@ def test_a_cloud_server_without_slack_refuses_to_start_without_the_session_key(
 # --- Sign in with Slack ---------------------------------------------------------------------------
 
 
-@TICKET_159
 def test_the_login_redirect_names_the_public_callback(
     tmp_path: Path,
     slack: FakeSlack,
@@ -180,7 +173,6 @@ def test_the_login_redirect_names_the_public_callback(
         assert key_of(query, "state")[0] != start_login(client)["state"][0]
 
 
-@TICKET_159
 def test_a_registered_workspace_signs_in_and_another_does_not(
     tmp_path: Path,
     slack: FakeSlack,
@@ -205,7 +197,6 @@ def test_a_registered_workspace_signs_in_and_another_does_not(
         assert outsider.get("/api/me").status_code == 401
 
 
-@TICKET_159
 def test_a_callback_with_a_state_the_server_did_not_give_sets_no_cookie(
     tmp_path: Path,
     slack: FakeSlack,
@@ -224,7 +215,6 @@ def test_a_callback_with_a_state_the_server_did_not_give_sets_no_cookie(
         signed_in(client, slack, ALICE)
 
 
-@TICKET_159
 def test_the_session_cookie_is_signed_http_only_and_secure(
     tmp_path: Path,
     slack: FakeSlack,
@@ -244,7 +234,6 @@ def test_the_session_cookie_is_signed_http_only_and_secure(
             assert secret not in header
 
 
-@TICKET_159
 def test_a_forged_altered_or_expired_cookie_is_refused(
     tmp_path: Path,
     slack: FakeSlack,
@@ -273,7 +262,6 @@ def test_a_forged_altered_or_expired_cookie_is_refused(
         assert runs(value) == 401
 
 
-@TICKET_159
 def test_the_cookie_alone_opens_the_api_and_the_event_stream(
     tmp_path: Path,
     slack: FakeSlack,
@@ -302,7 +290,6 @@ def test_the_cookie_alone_opens_the_api_and_the_event_stream(
 # --- The admin token -----------------------------------------------------------------------------
 
 
-@TICKET_159
 def test_the_admin_token_signs_in_an_org_admin_and_nothing_else_does(
     tmp_path: Path,
     slack: FakeSlack,
@@ -332,7 +319,6 @@ def test_the_admin_token_signs_in_an_org_admin_and_nothing_else_does(
         assert ADMIN_TOKEN not in text
 
 
-@TICKET_159
 @pytest.mark.parametrize("token", ["", None], ids=["empty", "unset"])
 def test_an_empty_or_unset_admin_token_lets_no_one_in(
     tmp_path: Path,
@@ -360,7 +346,6 @@ def test_an_empty_or_unset_admin_token_lets_no_one_in(
 # --- A signed-in person's runs (detail 5) ---------------------------------------------------------
 
 
-@TICKET_159
 def test_a_signed_in_persons_web_run_has_their_workspace_and_personal_settings(
     tmp_path: Path,
     slack: FakeSlack,

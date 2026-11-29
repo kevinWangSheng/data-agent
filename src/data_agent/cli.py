@@ -7,6 +7,7 @@ limit stopped it), 2 config or infrastructure error.
 import argparse
 import asyncio
 import dataclasses
+import importlib.util
 import ipaddress
 import json
 import os
@@ -75,6 +76,15 @@ from data_agent.sandbox import (
     is_docs_target,
     skill_mounts,
 )
+from data_agent.settings.access import Access
+from data_agent.settings.login import (
+    OIDC_CLIENT_ID_ENV,
+    OIDC_CLIENT_SECRET_ENV,
+    SESSION_KEY_ENV,
+    Login,
+    SlackLogin,
+    bot_client,
+)
 from data_agent.settings.resolve import Settings, Where, opened, resolve
 from data_agent.settings.store import SettingsError, Store, StoreError, open_store, read_store
 from data_agent.tracing import LANGFUSE_ENV, TRACE_TIERS, TraceTier
@@ -96,6 +106,8 @@ WEB_HOST = "127.0.0.1"
 # The web server's one token (ADR-0012; decisions.md "建 settings 工单时主会话定的细节" 1): the
 # bearer every `/api` request carries in cloud mode or off the loopback address. No run gets it.
 ADMIN_TOKEN_ENV = "DATA_AGENT_ADMIN_TOKEN"
+# The sign-in's variables (settings ticket 159, `web_login`): no run gets them either.
+SIGN_IN_ENVS = (SESSION_KEY_ENV, OIDC_CLIENT_ID_ENV, OIDC_CLIENT_SECRET_ENV)
 WEB_PORT = 8765
 # What a run takes when neither the command line nor the config says (ticket 144): today's
 # defaults, so an evaluation run (whose config files leave these out) is as it was.
@@ -1336,15 +1348,23 @@ def serve_web(
 
     # Expanded (an `allowed_users` entry may be a `${VAR}`); the token keys hold names only.
     im_section = config.value("im")
+    # `[im.slack].team_id` is the sign-in's (`web_login`), not the bot's.
+    team = slack_team(im_section)
     try:
-        im_configs = im_config.load_section(im_section, os.environ) if im_section else None
+        im_configs = (
+            im_config.load_section(bot_section(im_section), os.environ) if im_section else None
+        )
     except im_config.ImConfigError as exc:
         parser.error(str(exc))
+    login, access = (
+        web_login(parser, config, team, im_configs) if is_cloud(config) else (None, None)
+    )
 
     def start_run(args: Sequence[str], cwd: Path) -> "subprocess.Popen[bytes]":
         # Its own session, so cancelling can stop the run with the tools it started. A stdin pipe
         # of its own: a conversation's turn is steered through it (data_agent.web.conversations),
-        # and no run reads the server's. No admin token and, with `[im.*]`, no IM token.
+        # and no run reads the server's. No admin token, no sign-in secret and, with `[im.*]`,
+        # no IM token.
         return subprocess.Popen(
             [sys.executable, "-m", "data_agent", "run", *args],
             cwd=cwd,
@@ -1362,6 +1382,8 @@ def serve_web(
             network=network,
             store=store,
             admin_token=token if guarded else None,
+            login=login,
+            access=access,
         )
     except ValueError as exc:
         parser.error(str(exc))
@@ -1425,10 +1447,81 @@ def is_loopback(host: str) -> bool:
 
 
 def run_env(environ: Mapping[str, str], im_configs: Mapping[str, Any] | None) -> dict[str, str]:
-    """The environment a web run starts with: the server's without `DATA_AGENT_ADMIN_TOKEN` and,
-    with `[im.*]`, without the IM tokens' variables (`im.config.run_env`)."""
+    """The environment a web run starts with: the server's without `DATA_AGENT_ADMIN_TOKEN`, the
+    sign-in's variables (`SIGN_IN_ENVS`) and, with `[im.*]`, the IM tokens' variables
+    (`im.config.run_env`)."""
     from data_agent.im import config as im_config
 
     env = im_config.run_env(environ, im_configs.values() if im_configs else ())
-    env.pop(ADMIN_TOKEN_ENV, None)
+    for name in (ADMIN_TOKEN_ENV, *SIGN_IN_ENVS):
+        env.pop(name, None)
     return env
+
+
+def slack_team(im_section: Any) -> str | None:
+    """`[im.slack].team_id`: the Slack workspace whose people sign in (settings ticket 159)."""
+    slack = im_section.get("slack") if isinstance(im_section, Mapping) else None
+    team = slack.get("team_id") if isinstance(slack, Mapping) else None
+    return team.strip() or None if isinstance(team, str) else None
+
+
+def bot_section(im_section: Mapping[str, Any]) -> dict[str, Any]:
+    """The `[im]` section as the bot reads it (`im.config.load_section`): without the sign-in's
+    `[im.slack].team_id`."""
+    section = dict(im_section)
+    slack = section.get("slack")
+    if isinstance(slack, Mapping):
+        section["slack"] = {key: value for key, value in slack.items() if key != "team_id"}
+    return section
+
+
+def web_login(
+    parser: argparse.ArgumentParser,
+    config: EffectiveConfig,
+    team: str | None,
+    im_configs: Mapping[str, Any] | None,
+) -> tuple[Login, Access]:
+    """How people sign in to a cloud server (settings ticket 159; data_agent.settings.login):
+    sessions signed with `DATA_AGENT_SESSION_KEY`, which cloud mode cannot start without; with
+    `[im.slack]`, Sign in with Slack too, which needs `[im.slack].team_id`,
+    `DATA_AGENT_SLACK_OIDC_CLIENT_ID`, `DATA_AGENT_SLACK_OIDC_CLIENT_SECRET` and an https
+    `[server].public_url`, and the `im` extra's slack_sdk; the permission check asks Slack
+    through the bot's token. Without Slack the admin token is the one way in. Each refusal
+    names the variable or key, never a value."""
+    key = os.environ.get(SESSION_KEY_ENV, "").strip()
+    if not key:
+        parser.error(
+            f"cloud mode needs {SESSION_KEY_ENV} set: the key web sessions are signed with "
+            "(a long random string)"
+        )
+    slack = (im_configs or {}).get("slack")
+    if slack is None:
+        return Login(key), Access(config, {})
+    if team is None:
+        parser.error(
+            "[im.slack].team_id: cloud mode signs people in with Slack and needs the team id of "
+            "the workspace (T...) whose people may sign in"
+        )
+    client_id, secret = (
+        os.environ.get(name, "").strip() for name in (OIDC_CLIENT_ID_ENV, OIDC_CLIENT_SECRET_ENV)
+    )
+    for name, value in ((OIDC_CLIENT_ID_ENV, client_id), (OIDC_CLIENT_SECRET_ENV, secret)):
+        if not value:
+            parser.error(
+                f"Sign in with Slack needs {name} set: the Slack app's OpenID Connect client "
+                "(Basic Information > App Credentials)"
+            )
+    public_url = str(config.value("server.public_url") or "").strip()
+    if not public_url.startswith("https://"):
+        parser.error(
+            "[server].public_url: Sign in with Slack needs the https address browsers reach this "
+            "server at (its callback is <public_url>/auth/slack/callback)"
+        )
+    if importlib.util.find_spec("slack_sdk") is None:
+        parser.error(
+            "Sign in with Slack needs slack_sdk: install data-agent with its im extra "
+            "(data-agent[im])"
+        )
+    bot = slack.tokens["bot_token_env"]
+    login = Login(key, SlackLogin(client_id, secret, public_url, frozenset({team})))
+    return login, Access(config, {f"workspace:slack:{team}": bot_client(bot)})

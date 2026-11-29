@@ -338,6 +338,8 @@ def cloud_web(
     runs_dir = tmp_path / "runs"
     runs_dir.mkdir()
     monkeypatch.setenv(TOKEN_ENV, TOKEN)
+    # Cloud mode signs its sessions with it (settings ticket 159).
+    monkeypatch.setenv("DATA_AGENT_SESSION_KEY", "ses-" + "Hn3d" + "-made-up-key")
     monkeypatch.setenv("DATA_AGENT_API_KEY", "unused-" + "Wq2m")
     if env_mode:
         monkeypatch.setenv(MODE_ENV, "cloud")
