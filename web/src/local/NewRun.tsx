@@ -4,7 +4,7 @@
 
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 
-import type { ConfigSummary, LiveSource, RunOptions } from '../data/source'
+import { networkDefault, type ConfigSummary, type LiveSource, type RunOptions } from '../data/source'
 import { errorText } from '../format'
 import type { TaskType } from '../run-view/model'
 
@@ -13,7 +13,8 @@ export function NewRun({ live, onStarted, onClose }: { live: LiveSource; onStart
   const [task, setTask] = useState('')
   const [taskType, setTaskType] = useState<TaskType>('query')
   const [dataSource, setDataSource] = useState('')
-  const [network, setNetwork] = useState(true)
+  // null until the box is touched: it starts as the options say (`networkDefault`, settings 160).
+  const [network, setNetwork] = useState<boolean | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const taskBox = useRef<HTMLTextAreaElement>(null)
@@ -44,7 +45,8 @@ export function NewRun({ live, onStarted, onClose }: { live: LiveSource; onStart
 
   // A server without the network refuses a run asking for it (409): such a server's runs never ask.
   const allowed = options === null ? null : options.config.network
-  const asked = askedNetwork(network, allowed)
+  // Before the options load the box shows on, as it always did (no run can start until they do).
+  const asked = askedNetwork(network ?? (options === null || networkDefault(options)), allowed)
 
   const submit = async (e: FormEvent) => {
     e.preventDefault()

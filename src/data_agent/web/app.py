@@ -424,9 +424,12 @@ def add_settings(
         return person.user if person.user is not None else writer
 
     async def layer(scope: str, person: Identity, base: Store) -> dict[str, Any]:
-        settings, errors = await to_thread.run_sync(
-            tolerant, config, Overlay(base, {}), chain_of(person, scope)
-        )
+        try:
+            settings, errors = await to_thread.run_sync(
+                tolerant, config, Overlay(base, {}), chain_of(person, scope)
+            )
+        except SettingsError as exc:
+            raise HTTPException(400, f"the settings of {scope}: {exc}") from None
         effective = settings.config
         keys = in_section_order(
             dict.fromkeys([*settings_leaves(), *(Key(parts_of(k)) for k in effective.raw)])

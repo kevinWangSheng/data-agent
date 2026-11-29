@@ -5,7 +5,7 @@
 import { Send, Square } from 'lucide-react'
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
 
-import type { LiveSource } from '../data/source'
+import { networkDefault, type LiveSource } from '../data/source'
 import { errorText } from '../format'
 import { answerable, composer, conversationTitle, type Composer } from './layout'
 import { Transcript } from './Transcript'
@@ -70,7 +70,22 @@ export function Conversation({
 }) {
   const { row, view, error, refresh, takeRow } = useConversation(live, id)
   const [draft, setDraft] = useState('')
-  const [network, setNetwork] = useState(true)
+  // null until the box is touched: it starts as the server's options say (`networkDefault`,
+  // settings ticket 160); before they load, or if they do not, a turn leaves it to the server.
+  const [network, setNetwork] = useState<boolean | null>(null)
+  const [startsWith, setStartsWith] = useState<boolean | null>(null)
+
+  useEffect(() => {
+    let gone = false
+    live
+      .options()
+      .then((o) => !gone && setStartsWith(networkDefault(o)))
+      .catch(() => {})
+    return () => {
+      gone = true
+    }
+  }, [live])
+  const networkAsked = network ?? startsWith
   const [busy, setBusy] = useState(false)
   const [actionError, setActionError] = useState<string | null>(null)
   const input = useRef<HTMLTextAreaElement>(null)
@@ -98,7 +113,7 @@ export function Conversation({
     setBusy(true)
     setActionError(null)
     try {
-      await live.send(id, text, network)
+      await live.send(id, text, networkAsked ?? undefined)
       if (fromBox) setDraft('')
       stick.current = true
       await refresh()
@@ -177,7 +192,7 @@ export function Conversation({
             </div>
             <div className="mx-auto mt-1 flex max-w-3xl flex-wrap items-center justify-between gap-2 text-[10.5px] text-ink-3">
               <span>{box.hint}</span>
-              <ChatNetworkToggle network={network} mode={mode} onChange={setNetwork} />
+              <ChatNetworkToggle network={networkAsked ?? false} mode={mode} onChange={setNetwork} />
             </div>
             {actionError && (
               <div className="banner banner-fail mx-auto mt-2 max-w-3xl text-[12px]" role="alert">
