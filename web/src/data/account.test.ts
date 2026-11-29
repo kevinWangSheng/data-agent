@@ -4,7 +4,7 @@
 
 import { describe, expect, test, vi } from 'vitest'
 
-import { localSource, networkDefault, Unauthorized, type EventStream, type RunOptions } from './source'
+import { localSource, Unauthorized, type EventStream } from './source'
 
 type Call = { url: string; method: string; body: unknown }
 
@@ -91,10 +91,4 @@ describe('the settings routes', () => {
     const { fetchFn } = fakeBackend({ [`PUT /api/settings${scoped}`]: [403, { detail }] })
     await expect(localSource('/api/', fetchFn, openStream).account!.writeSetting(SALES, 'roles.main', 'x')).rejects.toThrow(detail)
   })
-})
-
-test("the network box starts at the server's network_default, else its switch", () => {
-  const config = { network: true } as RunOptions['config']
-  expect(networkDefault({ data_sources: [], task_types: [], config, network_default: false })).toBe(false)
-  expect(networkDefault({ data_sources: [], task_types: [], config })).toBe(true)
 })

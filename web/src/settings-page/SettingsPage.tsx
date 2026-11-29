@@ -140,7 +140,7 @@ export function LayerView({ account, layer, me, onChanged }: { account: AccountS
   const { settings, deployment } = grouped(layer.keys)
   return (
     <>
-      {(layer.errors ?? []).map((e) => (
+      {layer.errors.map((e) => (
         <div key={e.key} className="banner banner-fail" role="alert" data-testid="settings-error">
           {e.detail}. Runs here are refused until <code className="mono">{e.key}</code> is changed.
         </div>
@@ -167,7 +167,7 @@ export function LayerView({ account, layer, me, onChanged }: { account: AccountS
                 <td className="mono">{s.name}</td>
                 <td>{s.kind}</td>
                 <td>{s.read_only ? 'read only' : 'read; dbt writes a schema of its own'}</td>
-                <td>{s.open === false ? 'no' : 'yes'}</td>
+                <td>{s.open ? 'yes' : 'no'}</td>
               </tr>
             ))}
           </tbody>

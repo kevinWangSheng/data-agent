@@ -4,7 +4,7 @@
 
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 
-import { networkDefault, type ConfigSummary, type LiveSource, type RunOptions } from '../data/source'
+import type { ConfigSummary, LiveSource, RunOptions } from '../data/source'
 import { errorText } from '../format'
 import type { TaskType } from '../run-view/model'
 
@@ -13,7 +13,7 @@ export function NewRun({ live, onStarted, onClose }: { live: LiveSource; onStart
   const [task, setTask] = useState('')
   const [taskType, setTaskType] = useState<TaskType>('query')
   const [dataSource, setDataSource] = useState('')
-  // null until the box is touched: it starts as the options say (`networkDefault`, settings 160).
+  // null until the box is touched: it starts as the options say (`network_default`, settings 160).
   const [network, setNetwork] = useState<boolean | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -44,9 +44,9 @@ export function NewRun({ live, onStarted, onClose }: { live: LiveSource; onStart
   }, [onClose])
 
   // Settings without the network refuse a run asking for it (409): such runs never ask. Whether
-  // they have it is the effective setting where the person is (`networkDefault`), which a stored
+  // they have it is the effective setting where the person is (`network_default`), which a stored
   // layer may turn on over the server's startup switch (`config.network`).
-  const allowed = options === null ? null : networkDefault(options)
+  const allowed = options === null ? null : options.network_default
   // Before the options load the box shows on, as it always did (no run can start until they do).
   const asked = askedNetwork(network ?? allowed ?? true, allowed)
 

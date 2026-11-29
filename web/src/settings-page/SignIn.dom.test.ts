@@ -16,9 +16,10 @@ import { RETURN_KEY } from './LoginPage'
 const SALES = 'channel:slack:T0ACME001:C0SALES01'
 const LAYER = {
   scope: SALES,
-  keys: [{ key: 'instructions.text', value: 'Answer in euros.', source: 'channel', locked: false, editable: true, kind: 'behavior', type: 'str', choices: [] }],
+  keys: [{ key: 'instructions.text', value: 'Answer in euros.', source: 'channel', locked: false, editable: true, resettable: true, kind: 'behavior', type: 'str', choices: [] }],
   sources: [],
   mismatches: [],
+  errors: [],
 }
 
 type Server = { slack: boolean; token: boolean; signedIn: boolean; calls: string[] }

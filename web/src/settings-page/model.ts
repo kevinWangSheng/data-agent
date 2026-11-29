@@ -93,8 +93,7 @@ export function changeText(change: Change): string {
   return `${shownValue(change.before)} → ${shownValue(change.after)}`
 }
 
-/** The keys in the page's order: what may be changed here first, then the rest of the settings,
- *  then the deployment's. */
+/** The keys split in two, each in the server's order: the settings keys, and the deployment's. */
 export function grouped(rows: SettingRow[]): { settings: SettingRow[]; deployment: SettingRow[] } {
   return {
     settings: rows.filter((row) => row.kind !== 'deployment'),

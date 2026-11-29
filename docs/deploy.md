@@ -108,7 +108,7 @@ Compose 只把端口发布在宿主机的本机回环上（`127.0.0.1:8765`）�
 - 配置文件里只写变量名或 `${VAR}` 引用，不写值；配置引用的 `${VAR}` 缺一个，data-agent 拒绝启动并点名缺哪个。
 - 运行的子进程拿不到 `DATA_AGENT_ADMIN_TOKEN`、`DATA_AGENT_SESSION_KEY`、两个 `DATA_AGENT_SLACK_OIDC_*`，也拿不到 IM 令牌；沙箱容器拿不到 data-agent 容器的任何环境变量。
 
-**见后续**（对应工单合入后补进本文）：
+**见后续**（对应工单合入后补进本文。现在的版本不认这些配置键，写进配置文件会被当作未知键拒绝启动；这些环境变量设了也不起作用）：
 
 - 设置库 `[server].db_path`（settings 158）。
 - 上下文从 git 拉（cloud-deploy 154）：git 地址的写法、令牌变量、`[server].refresh`。
@@ -142,7 +142,7 @@ data-agent web: error: [server].host 0.0.0.0: listening on an address other than
 - 没配 Slack：登录页是管理令牌输入框，输入 `DATA_AGENT_ADMIN_TOKEN` 登录，身份是组织管理员。令牌不对时页面显示 `wrong token`。
 - 登录成功回到原来打开的页面（包括 `!configure` 给的频道设置链接）。会话 Cookie 是 `data_agent_session`，有效 7 天；换了管理令牌或会话密钥，旧会话全部失效。
 
-**162 合入前 cloud 部署不要接 Slack 登录**：现在登录的 Slack 工作区成员能看到、取消、插话到所有运行（会话按频道成员过滤归 settings 162）。在那之前 cloud 部署不配 `[im.slack]` 的登录，只用管理令牌登录。（162 合入后删掉这一段。）
+**162 合入前 cloud 部署不要接 Slack 登录**：现在登录的 Slack 工作区成员能看到、取消、插话到所有运行（会话按频道成员过滤归 settings 162）。cloud 模式下配了 `[im.slack]` 就一定开 Slack 登录（要 `team_id`、两个 OIDC 变量和 `public_url`），所以在那之前 cloud 部署不配 `[im.slack]`（也就没有 Slack bot），只用管理令牌登录。（162 合入后删掉这一段。）
 
 Cookie 总是带 `Secure`，所以 **cloud 必须经 https 访问**（见"步骤"的反向代理）。没接 Slack 时不强制填 `[server].public_url`，但如果用 http 访问，浏览器会悄悄丢掉 Cookie，令牌登录看起来成功、下一次请求仍是 401。
 
@@ -154,7 +154,7 @@ Cookie 总是带 `Secure`，所以 **cloud 必须经 https 访问**（见"步骤
 | `[server].public_url` | 浏览器访问服务器的 https 地址；回调地址是 `<public_url>/auth/slack/callback`；只在接了 Slack 登录时必填 | `[server].public_url: Sign in with Slack needs the https address browsers reach this server at (its callback is <public_url>/auth/slack/callback)` |
 | `[im.slack].team_id` | 允许登录的 Slack 工作区（`T...`）；cloud 且有 `[im.slack]` 时必填 | `[im.slack].team_id: cloud mode signs people in with Slack and needs the team id of the workspace (T...) whose people may sign in` |
 | `[server].org_admins` | 组织管理员的平台用户 id 列表（`["slack:U0ROOT001"]`）：能改组织层、所有工作区层和频道层 | — |
-| `[policy].behavior_admins_only` | 设为 `true` 时，频道的行为类键（频道说明、effort、是否要 @）只有工作区管理员能改 | — |
+| `[policy].behavior_admins_only` | 设为 `true` 时，频道的行为类键（频道说明、effort、是否要 @）只有工作区管理员（和组织管理员）能改，频道成员不能 | — |
 | 没装 `im` extra 却配了 Slack 登录 | — | `Sign in with Slack needs slack_sdk: install data-agent with its im extra (data-agent[im])` |
 
 Slack 应用（api.slack.com/apps）要配：

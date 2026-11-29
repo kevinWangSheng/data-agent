@@ -5,7 +5,7 @@
 import { Send, Square } from 'lucide-react'
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
 
-import { networkDefault, type LiveSource } from '../data/source'
+import type { LiveSource } from '../data/source'
 import { errorText } from '../format'
 import { answerable, composer, conversationTitle, type Composer } from './layout'
 import { Transcript } from './Transcript'
@@ -70,7 +70,7 @@ export function Conversation({
 }) {
   const { row, view, error, refresh, takeRow } = useConversation(live, id)
   const [draft, setDraft] = useState('')
-  // null until the box is touched: it starts as the server's options say (`networkDefault`,
+  // null until the box is touched: it starts as the server's options say (`network_default`,
   // settings ticket 160); before they load, or if they do not, a turn leaves it to the server.
   const [network, setNetwork] = useState<boolean | null>(null)
   const [startsWith, setStartsWith] = useState<boolean | null>(null)
@@ -79,7 +79,7 @@ export function Conversation({
     let gone = false
     live
       .options()
-      .then((o) => !gone && setStartsWith(networkDefault(o)))
+      .then((o) => !gone && setStartsWith(o.network_default))
       .catch(() => {})
     return () => {
       gone = true

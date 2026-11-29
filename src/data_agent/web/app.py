@@ -34,7 +34,6 @@ from data_agent.config import (
     EffectiveConfig,
     Key,
     Leaf,
-    Named,
     Node,
     Table,
     default_config,
@@ -336,8 +335,6 @@ def settings_leaves() -> list[Key]:
         elif isinstance(node, Table):
             for name, child in node.keys.items():
                 walk(child, (*prefix, name))
-        elif isinstance(node, Named):
-            return
 
     walk(SCHEMA, ())
     return found

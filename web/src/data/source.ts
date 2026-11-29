@@ -54,13 +54,7 @@ export type ConfigSummary = {
 /** What the run form offers (`GET /api/options`): the data sources the person's settings open,
  *  by name only, the config, and `network_default`, the network a run gets when it does not ask
  *  (the effective `sandbox.network` where the person is; settings ticket 160). */
-export type RunOptions = { data_sources: string[]; task_types: TaskType[]; config: ConfigSummary; network_default?: boolean }
-
-/** Where the run form's and the chat's network box start: the server's `network_default`, else
- *  (an older server) its switch. */
-export function networkDefault(options: RunOptions): boolean {
-  return options.network_default ?? options.config.network
-}
+export type RunOptions = { data_sources: string[]; task_types: TaskType[]; config: ConfigSummary; network_default: boolean }
 
 /** Who is signed in (`GET /api/me`): `user` null for the admin token and local mode. */
 export type Me = { user: string | null; workspace: string | null; org_admin: boolean }
@@ -81,14 +75,14 @@ export type SettingRow = {
   locked: boolean
   editable: boolean
   /** The layer stores a value of its own the person may take away (a locked key's too). */
-  resettable?: boolean
+  resettable: boolean
   kind: KeyKind
   type: string | null
   choices: string[]
 }
 
 /** A deployment's data source as the settings page shows it: never its connection. */
-export type SettingsSource = { name: string; kind: string; read_only: boolean; open?: boolean }
+export type SettingsSource = { name: string; kind: string; read_only: boolean; open: boolean }
 
 /** A key the config files and the stored org layer give different values. */
 export type Mismatch = { key: string; file: unknown; db: unknown }
@@ -100,7 +94,7 @@ export type Layer = {
   keys: SettingRow[]
   sources: SettingsSource[]
   mismatches: Mismatch[]
-  errors?: { key: string; detail: string }[]
+  errors: { key: string; detail: string }[]
 }
 
 /** A change of a layer (`GET /api/settings/history`); a secret's has `secret` and no value. */
@@ -114,7 +108,6 @@ export interface AccountSource {
   slackSignInUrl: string
   /** Signs in with the admin token; fails with the server's reason. */
   signInWithToken(token: string): Promise<void>
-  signOut(): Promise<void>
   /** Called on each 401 of an `/api` call; returns a function that stops it. */
   onUnauthorized(listener: () => void): () => void
   /** A layer; fails with the server's reason (403 for a layer the person may not see). */
@@ -462,9 +455,6 @@ export function localSource(
       slackSignInUrl: `${authRoot}slack/login`,
       signInWithToken: async (token) => {
         await auth('token', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token }) })
-      },
-      signOut: async () => {
-        await auth('logout', { method: 'POST' })
       },
       onUnauthorized: (listener) => {
         unauthorized.add(listener)

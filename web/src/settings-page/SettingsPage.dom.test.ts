@@ -24,6 +24,7 @@ const row = (key: string, patch: Partial<SettingRow>): SettingRow => ({
   source: null,
   locked: false,
   editable: false,
+  resettable: false,
   kind: 'access',
   type: 'str',
   choices: [],
@@ -47,6 +48,7 @@ const layer = (scope: string, patch: Partial<Layer> = {}): Layer => ({
     { name: 'warehouse', kind: 'postgres', read_only: false, open: false },
   ],
   mismatches: [],
+  errors: [],
   ...patch,
 })
 
@@ -65,7 +67,6 @@ function fakeAccount(me: Me, first: Layer, patch: Partial<AccountSource> = {}): 
     methods: async () => ({ slack: false, token: true }),
     slackSignInUrl: '/auth/slack/login',
     signInWithToken: async () => {},
-    signOut: async () => {},
     onUnauthorized: () => () => {},
     settings: async (scope) => {
       calls.push(['settings', scope])
