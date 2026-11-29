@@ -396,6 +396,13 @@ def test_a_directory_link_a_copy_would_follow_forever_is_refused(
         sources(tmp_path).resolve(repo.value())
 
 
+def test_a_dangling_link_inside_the_repository_is_taken(repo: Repo, tmp_path: Path) -> None:
+    (repo.path / "skills" / "demo" / "gone").symlink_to("no-such-file")
+    repo.commit({})
+    path = Path(sources(tmp_path).resolve(repo.value()))
+    assert (path / "demo" / "gone").is_symlink()
+
+
 def test_a_link_to_a_sibling_directory_is_taken(repo: Repo, tmp_path: Path) -> None:
     (repo.path / "skills" / "alias").symlink_to("demo")
     repo.commit({})

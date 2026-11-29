@@ -28,6 +28,7 @@ checkout of `FETCH_HEAD`; the URL is given to `fetch` on its command line, so `.
 holds no remote at all.
 """
 
+import errno
 import hashlib
 import logging
 import os
@@ -459,11 +460,16 @@ def link_problem(directory: Path, top: Path, target: Path) -> str | None:
             real = entry.resolve()
         except (OSError, RuntimeError):
             return f"{name} is a link loop"
-        if not real.exists():
-            # A loop on a Python whose resolve() does not raise, or a link to nothing.
-            return f"{name} is a link loop or leads nowhere"
         if not real.is_relative_to(top):
             return f"{name} is a link out of the repository"
+        try:
+            entry.stat()
+        except OSError as exc:
+            # A loop on a Python whose resolve() does not raise it; a link to nothing in the
+            # checkout leads nowhere to follow.
+            if exc.errno == errno.ELOOP:
+                return f"{name} is a link loop"
+            continue
         if not real.is_dir():
             continue
         if any(holder.is_relative_to(real) for holder in holders):
