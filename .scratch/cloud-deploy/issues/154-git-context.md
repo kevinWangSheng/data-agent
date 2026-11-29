@@ -351,3 +351,4 @@ Branch: worktree-154-git-context
     - Checks after the fix (`runs/154/check-r7-fix.txt`): ruff and format pass, basedpyright 0 errors, `tests/test_git_sources.py` + `tests/acceptance/test_cloud_git_sources.py` 99 passed. The full `make check` was not run again.
   - **Not done:** `da-review` and `eng:code-review` were not run on the `6a213d9` fix; no real-model run, no real web run, no image check on the server.
 - 2026-11-28（主会话）：`settings/resolve.py` 的改动（超出列出的 Authority）接受。
+- 2026-11-28（主会话）：服务器镜像核查（`6a213d9`，$0）：`docker build` rc=0；容器里 `id -u` 10001、`/usr/bin/git`、`git version 2.47.3`、`git ls-remote https://github.com/git/git HEAD` 拿到提交号；镜像已删。
