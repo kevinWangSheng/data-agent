@@ -307,6 +307,14 @@ test('a screen reader hears which key a button is for, and why a key is read onl
   expect(line('sandbox.network').textContent).toContain('Locked by [policy]')
   const lock = line('sandbox.network').querySelector('[aria-label="locked"]')!
   expect(lock.getAttribute('role')).toBe('img')
+  // Said once: no tooltip repeating the text a screen reader already reads.
+  for (const key of ['roles.main', 'server.port', 'sandbox.network']) expect(line(key).querySelector('[title]')).toBeNull()
+})
+
+test("a long list's editor stops growing at 8 lines", async () => {
+  const keys = [...KEYS, row('chat.sources', { value: Array.from({ length: 30 }, (_, i) => `db${i}`), source: 'org', type: 'list[str]', editable: true })]
+  await render(fakeAccount(ALICE, layer(SALES, { keys })), SALES)
+  expect((editorOf('chat.sources') as HTMLTextAreaElement).rows).toBe(8)
 })
 
 test('while a change is on its way, no other is sent: an older answer cannot undo a newer one', async () => {

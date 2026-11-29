@@ -55,10 +55,17 @@ export function shownValue(value: unknown): string {
 /** What the editor's text means for a key of `type`; an Error naming the problem when it is no
  *  such value (the server checks again). An empty text is no value (null), except for a list
  *  that is one now (`shown`): it stays an empty list, which opens nothing (`chat.sources`), not
- *  everything; taking a value away is Reset's. */
+ *  everything; taking a value away is Reset's. A list's text is empty only when it has no
+ *  characters at all: blank lines are items. */
 export function parseValue(type: string | null, text: string, shown: unknown = null): unknown {
+  if (type?.startsWith('list[')) {
+    if (text === '') return Array.isArray(shown) ? [] : null
+    // One item a line, each as written (an MCP server's argument may hold a comma, a space, or
+    // nothing); a newline at the end ends the last item.
+    const lines = text.split('\n').map((line) => line.replace(/\r$/, ''))
+    return lines.at(-1) === '' ? lines.slice(0, -1) : lines
+  }
   const trimmed = text.trim()
-  if (trimmed === '' && type?.startsWith('list[') && Array.isArray(shown)) return []
   if (type === 'bool') {
     if (trimmed === 'true') return true
     if (trimmed === 'false') return false
@@ -71,19 +78,18 @@ export function parseValue(type: string | null, text: string, shown: unknown = n
     if (!Number.isFinite(n) || (type === 'int' && !Number.isInteger(n))) throw new Error(type === 'int' ? 'a whole number' : 'a number')
     return n
   }
-  if (type?.startsWith('list[')) {
-    // One item a line, each as written (an MCP server's argument may hold a comma, a space, or
-    // nothing); a newline at the end ends the last item.
-    const lines = text.split('\n').map((line) => line.replace(/\r$/, ''))
-    return lines.at(-1) === '' ? lines.slice(0, -1) : lines
-  }
   return text
 }
 
-/** The editor's text for a value: the inverse of `parseValue`. */
+/** The editor's text for a value: the inverse of `parseValue`. A list whose last item is empty
+ *  gets a newline after it, which `parseValue` takes as the end of that item, so `['a', '']` and
+ *  `['']` come back as they went (not `['a']` and `[]`). */
 export function editText(value: unknown): string {
   if (value === null || value === undefined) return ''
-  if (Array.isArray(value)) return value.map(String).join('\n')
+  if (Array.isArray(value)) {
+    const text = value.map(String).join('\n')
+    return value.length > 0 && String(value.at(-1)) === '' ? `${text}\n` : text
+  }
   return String(value)
 }
 

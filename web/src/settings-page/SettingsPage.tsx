@@ -305,10 +305,11 @@ export function SettingLine({ account, scope, row, saving, onChange }: { account
       <td className="align-top">
         {readOnly ? (
           <span className="flex items-center gap-1.5">
-            <span className="mono" title={why}>
+            <span className="mono">
               {row.locked && <Lock className="inline h-3 w-3 mr-1" role="img" aria-label="locked" />}
               {shownValue(row.value)}
             </span>
+            {/* Read by a screen reader once; a `title` too would be read twice. */}
             <span className="sr-only">{why}</span>
             {reset}
           </span>
@@ -351,8 +352,9 @@ function Editor({ row, text, onText }: { row: SettingRow; text: string; onText: 
     )
   }
   if (row.type?.startsWith('list[')) {
-    // One item a line (`parseValue`): an item may hold a comma.
-    return <textarea aria-label={label} className={box} rows={Math.max(2, text.split('\n').length)} value={text} onChange={(e) => onText(e.target.value)} placeholder="one per line" />
+    // One item a line (`parseValue`): an item may hold a comma. Between 2 and 8 lines tall; a longer
+    // list scrolls.
+    return <textarea aria-label={label} className={box} rows={Math.min(8, Math.max(2, text.split('\n').length))} value={text} onChange={(e) => onText(e.target.value)} placeholder="one per line" />
   }
   if (row.key === 'instructions.text') {
     return <textarea aria-label={label} className={`${box} min-h-[52px]`} value={text} onChange={(e) => onText(e.target.value)} />

@@ -46,7 +46,7 @@ describe('the editor reads its text back as the key types it', () => {
     expect(parseValue('str', '  ')).toBeNull()
     // An empty list stays one (it opens nothing); an unset list stays unset.
     expect(parseValue('list[str]', '', [])).toEqual([])
-    expect(parseValue('list[str]', ' ', ['shop'])).toEqual([])
+    expect(parseValue('list[str]', ' ', ['shop'])).toEqual([' '])
     expect(parseValue('list[str]', '', null)).toBeNull()
     expect(editText(['a', 'b'])).toBe('a\nb')
   })
@@ -56,6 +56,12 @@ describe('the editor reads its text back as the key types it', () => {
     expect(parseValue('list[str]', editText(args), args)).toEqual(args)
     expect(parseValue('list[path]', 'C:\\a b\r\n/x,y')).toEqual(['C:\\a b', '/x,y'])
     expect(editText(null)).toBe('')
+  })
+
+  test('a list whose last item is empty, or whose items are all blank, comes back the same', () => {
+    for (const value of [['a', ''], [''], [' '], ['', ''], ['a', ' '], []]) {
+      expect(parseValue('list[str]', editText(value), value)).toEqual(value)
+    }
   })
 })
 
