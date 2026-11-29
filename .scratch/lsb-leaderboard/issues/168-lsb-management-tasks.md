@@ -2,80 +2,94 @@
 
 Status: ready-for-agent
 Blocked by: —
-主会话已定（spec "主会话已定" 8、9、11、12）：驱动（8）和分类报分（12）在本工单内定，写进 Comments；可以改 `scripts/da-remote` 里 LiveSQLBench 的几段（9）；Full 的 HF 数据集 id、revision、dump 地址由本工单第一步查证，答案文件由人放到服务器（11）。冲榜清单由 167 建，本工单只往它的 `holdout` 补 Full 的题号。
 Spec: ../spec.md
 Claimed by: —
 Branch: —
 
 ## Goal
 
-生成器能按需生成管理题（Lite 90 道；Full 189 道的数据到手后同一条路径），任务说明要的是一组修改语句；验证脚本照上游跑管理题的测试用例；对拍脚本把管理题也算进 oracle 和与上游逐题对照；报告分查询、管理、合计三行。先交一个服务器上跑的统计脚本：Lite 管理题的标准 SQL 里不能放进事务的语句有多少。默认行为（只生成查询题、60/120 划分）不变。
+生成器能按需生成管理题（Lite 90 道；Full 189 道的数据到手后同一条路径），任务说明要的是一组修改语句；验证脚本照上游跑管理题的测试用例（测试用例用 psycopg2）；对拍脚本把管理题也算进 oracle 和与上游逐题对照；报告分查询、管理、合计三行。先交一个服务器上跑的统计步骤（`livesqlbench-parity stats`）：Lite 管理题的标准 SQL 里不能放进事务的语句有多少。服务器上的 `prepare` 生成 Lite 全部 270 道任务；数据准备分 `lite`、`full` 两个变体。默认行为（`generate_tasks` 只生成查询题、60/120 划分）不变。实现方式由主会话 2026-11-29 定（spec "主会话已定" 8、9、11、14、18）。
 
 ## Authority
 
 - May edit：
-  - `evals/livesqlbench.py`：`query_records`（`:151-152`）旁加管理题的选择、`instruction`（`:190-214`）加管理题的说明、`task_toml`（`:217-266`）、`write_task`（`:314-357`）、`generate_tasks`（`:360-411`）加可选参数；`compose` 一段归 167，不动；`inline_assets` 一路归 169 删，不动；
-  - `evals/livesqlbench_verifier.py`：加管理题的判分（照上游，见 Context 3）；查询题的判分不变；
-  - `evals/livesqlbench_server.py`：`tasks`、`prepare`（`:376-393`）、`check`（`:395-452`）加管理题和 Full 的数据准备；
-  - `evals/livesqlbench_parity.py`：oracle 和对拍覆盖管理题；
+  - `evals/livesqlbench.py`：`query_records`（`:151-152`）旁加管理题的选择、`instruction`（`:190-214`）加管理题的说明、`task_toml`（`:217-266`）、`write_task`（`:314-357`）、`generate_tasks`（`:360-411`）加可选参数，模块说明里题号前缀那句（`:9-12`，Context 6）；`compose` 一段归 167，不动；`inline_assets` 一路归 169 删，不动、不为 Full 扩展（Full 不生成 `tasks-inline`）；
+  - `evals/livesqlbench_verifier.py`：加管理题的判分（照上游，见 Context 3）和 `diagnostics.json` 的 `category`；查询题的判分不变；可以放进复制来的上游辅助代码（或随任务放进 `tests/`）；
+  - `evals/livesqlbench_server.py`：整个模块里 LiveSQLBench 数据准备的部分（`fetch`、`images`、`prepare`、`check`、`tasks`、`run_step`、`add_parser` 和模块常量），加 `lite`/`full` 两个数据变体（Context 6）；
+  - `evals/livesqlbench_parity.py`：oracle 和对拍覆盖管理题，`passed()`、`oracle_category`、`scored_tasks`，新加 `stats` 一步（Context 1）；
   - `evals/report.py`、`evals/ablate.py` 的 `markdown`/`write_reports`（`evals/ablate.py:839-944`）：只限分类报分；
-  - 新建统计脚本（第一步）；167 建的冲榜清单：只往 `holdout` 补 Full 600 的题号（Full 数据到手后）；
-  - `evals/livesqlbench_images/`：只在本工单决定换驱动时改 `Dockerfile.main`；只在 Full 需要时改 `init-db.sh` 的表顺序；
-  - `scripts/da-remote`：只限 LiveSQLBench 的几段：变量（`:130-132`，加 Full 的目录和答案文件名）、`benchmarks` 的 LiveSQLBench 一段（`:504-536`，准备 Full 的数据、dump、镜像、题目）、`check` 的 LiveSQLBench 检查（`:301-315`）；`pull` 归 167，不动；
+  - 167 建的冲榜清单 `evals/lsb-leaderboard.json`：只往 `dev` 补 90 道管理题的题号、往 `holdout` 补 Full 600 道的题号（spec "主会话已定" 14）；167 的清单测试跟着改：`dev` 正好 270（180 + 90），`holdout` 600、和 `dev` 不重叠（这是 167 的测试文件里唯一可以改的地方）；
+  - `evals/livesqlbench_images/Dockerfile.main`：加 `psycopg2-binary==2.9.9`（Context 3）；`init-db.sh` 不改（22 个 Full 库的表顺序已有，审查 2026-11-29 对照过；要改就停下：它是复制来的上游文件，头部写着只改了别处，改了要同时改头部和 `NOTICE:135`）；
+  - `scripts/da-remote`：只限 LiveSQLBench 的几段：变量（`:130-132`，加 Full 的目录和答案文件名）、`benchmarks` 的 LiveSQLBench 一段（`:504-536`，准备 Lite、Full 的数据、dump、镜像、题目）、`check` 的 LiveSQLBench 检查（`:301-315`）；`start` 不改（`livesqlbench-parity` 已经拿到写库凭据，`:581-588`）；`pull` 归 167，不动；
   - `tests/`（除 `tests/acceptance/`）；`NOTICE`（复制上游代码时登记）；`docs/setup.md`。
-- Must not edit：`src/`、`skills/`、`evals/profiles/`、`evals/harbor_agent.py`、`evals/manifest.json` 和 `evals/livesqlbench_databases.json`（旧清单不动，spec "主会话已定" 5）、`tests/acceptance/`、127 的契约（名字、参数、返回类型）、其他工单的文件、`.claude/`、`CODING_STANDARDS.md`、`AGENTS.md`。
-- Server access：工单 agent 没有。统计、生成任务、oracle、对拍都由主会话在服务器上跑（push 后 `da-remote setup`、`benchmarks`、`start`）。
+- Must not edit：`src/`、`skills/`、`evals/profiles/`、`evals/harbor_agent.py`、`evals/__main__.py`、`evals/manifest.json` 和 `evals/livesqlbench_databases.json`（旧清单不动，spec "主会话已定" 5）、`tests/acceptance/`、127 的契约（`evaluate` 的名字、参数、返回类型）、其他工单的文件、`.claude/`、`CODING_STANDARDS.md`、`AGENTS.md`。
+- Server access：工单 agent 没有。统计、重建镜像、生成任务、oracle、对拍都由主会话在服务器上跑（push 后 `da-remote setup`、`benchmarks`、`start`）。
 - Spend cap：$0（不调模型）。
 
 ## Context
 
-1. **第一步：统计脚本**（decisions.md 第 3 项第 3 条）。在服务器上读 Lite 的答案文件和公开 JSONL，对 90 道管理题：
-   - 数 `sol_sql` 里不能在事务里跑的语句：在一次性库里 `BEGIN` 后逐条执行、看 Postgres 的报错 SQLSTATE `25001`（active_sql_transaction），不靠关键字表；同时按语句开头的关键字分组计数（`VACUUM`、`CREATE INDEX CONCURRENTLY`、`CREATE DATABASE`、`ALTER SYSTEM` 等）。
-   - 数测试用例用到的上游辅助函数（`evaluation/src/evaluation.py:62-73` 的 `global_env` 那组名字）和连接方法（`conn.cursor`、`conn.commit` 等），给第 3 条选驱动用。
-   - 同在第一步：查证 Full 的公开数据（HF 数据集 id、revision、库 dump 的下载地址），从 HF 数据集卡、上游 README 和 `LiveSQLBench-CLI` 的文档取，写进 Comments 和代码常量（照 Lite 的 `HF_DATASET`、`HF_REVISION`，`evals/livesqlbench.py:94-96`）。查不到就停下交回这一部分。
-   - 数 `efficiency` 为真的题（上游 `performance_compare_by_qep`）。
-   - 只打印计数，不打印 SQL、测试用例原文、题号（答案不外泄，旧 spec U7）。脚本由主会话用 `da-remote start` 跑；注意上游的 `db_utils.execute_queries` 每条语句后 `commit`（`db_utils.py:58`，psycopg2 默认不自动提交），所以上游判分时这类语句本身也会失败，统计结果要一起写进 Comments。
+1. **第一步：统计**（decisions.md 第 3 项第 3 条；spec "主会话已定" 18）。做成 `python -m evals livesqlbench-parity stats` 一步（`evals/livesqlbench_parity.py`，复用它起库容器的做法，`run_group`、`verifier_env` `:406-410`）。这样主会话用 `da-remote start <名> -- livesqlbench-parity stats --root ../da-benchmarks/livesqlbench --answers ../da-benchmarks/livesqlbench-answers.jsonl` 就能拿到写库凭据（`scripts/da-remote:581-588`），不用改 `start`。对 Lite 90 道管理题：
+   - 数 `sol_sql` 里不能在事务里跑的语句：每题一个一次性库，`BEGIN` 后每条语句前 `SAVEPOINT`，出错就 `ROLLBACK TO SAVEPOINT`，记下 SQLSTATE 后继续，最后 `ROLLBACK`。不靠关键字表认定；按语句开头的关键字分组计数（`VACUUM`、`CREATE INDEX CONCURRENTLY`、`CREATE DATABASE`、`ALTER SYSTEM` 等）。按语句和按题各报计数：含 `25001`（active_sql_transaction）的题数、语句数，其他报错按 SQLSTATE 类别计数。
+   - 数测试用例用到的上游辅助函数（`evaluation/src/evaluation.py:62-73` 的 `global_env` 那组名字）和连接方法（`conn.cursor`、`conn.commit` 等），另数测试用例原文里直接引用 `psycopg2` 的题数。只用来在 Comments 里记录，驱动已定（Context 3）。
+   - 数测试用例里调用 `performance_compare_by_qep` 的题（上游的效率判定在测试用例里；`efficiency` 不是 Lite、Full 的 HF 字段，`run_evaluation_phase` 收了也不用，`evaluation.py:191-230`）。
+   - 数没有测试用例的管理题（Context 3 的判法）。
+   - 只打印计数，不打印 SQL、测试用例原文、题号（答案不外泄，旧 spec U7）。上游的 `execute_queries`（`db_utils.py:303`）调 `perform_query_on_postgresql_databases`，它每条语句后 `commit`（`:58`）；`SET statement_timeout`（`:53`）已在非自动提交的连接上开了事务，所以上游判分时这类语句本身也会失败。我们的 `PostgresExecute` 也一样（`evals/livesqlbench_verifier.py:459-466`），两边同样失败。统计结果由主会话贴进 Comments。
+   - 170 要的权限计数（新角色在事务里跑 `sol_sql` 的成功、权限不足、`25001`，加 `tableowner` 分布）可以复用这一步的做法，由 170 加；本工单不做。
 2. **生成器**：
    - 现在只为 `Query` 写任务（`evals/livesqlbench.py:151-152`）；验收测试钉死了默认行为（`tests/acceptance/test_livesqlbench_tasks.py:59-68`，`tests/acceptance/test_livesqlbench_split.py` 的 60/120）。新加一个可选参数（如 `categories`），默认只有 `Query`，CLI 加对应开关；`split` 不动。
-   - 管理题的任务说明：库、题面、三份资料路径（同查询题），输出格式写明要的是一组修改语句（按顺序执行），写进 `/app/pred.json` 的 `predicted_sql`，格式和查询题相同（上游 `evaluator.py` 同样读 `predicted_sql` 列表）。不写 `sol_sql`、`test_cases`、`external_knowledge`。
-   - `task.toml`：`[metadata] task_type` 和 `category`（分类报分用，本工单内定）；验证阶段的写库角色照旧只在 `[verifier.env]`（`:244-248`）。
-   - `preprocess_sql` 照旧在库容器启动时跑（`write_task` 写 `db_init/preprocess.sql`）；`clean_up_sqls` 上游怎么用要读 `evaluation/src/evaluation.py` 的 `process_one_instance`（`:233` 起）后照做。
+   - 服务器上的 `prepare` 对 Lite 打开管理题，生成全部 270 道到 `ROOT/tasks`；`check` 期望 270，分别报查询、管理的任务数和有答案的数（今天 `check` 要求 `DEV_SIZE + HOLDOUT_SIZE` = 180，`evals/livesqlbench_server.py:444`）。旧 `evals/manifest.json` 的 60/120 运行照旧可用（它只选查询题）。
+   - 管理题的任务说明：库、题面、三份资料路径（同查询题），输出格式写明要的是一组修改语句（按顺序执行），写进 `/app/pred.json` 的 `predicted_sql`，格式和查询题相同（上游 `evaluator.py` 同样读 `predicted_sql` 列表）。不写 `sol_sql`、`test_cases`、`external_knowledge`。**不要求 agent 在库里执行这些修改**：170 合入前 agent 只有只读工具（`lsb_reader` 只读，`src/data_agent/agent.py:187` 的系统提示词），上游 `README_TASK.md` 让 agent 在库上试 SQL 的那句不照搬；不写解题方法（旧 spec U10），只写输出格式。
+   - `task.toml`：查询题逐字节不变（`task_type = "query"`，`evals/livesqlbench.py:229`；验收测试钉了它，`tests/acceptance/test_livesqlbench_tasks.py:43`）；管理题 `task_type = "management"`，不为任何题加新键（`evals/harbor_agent.py` 不读 `task_type`，审查 2026-11-29 grep 过）。分类报分不读 `task.toml`（Context 5）。验证阶段的写库角色照旧只在 `[verifier.env]`（`:244-248`）。
+   - `preprocess_sql` 照旧在库容器启动时跑（`write_task` 写 `db_init/preprocess.sql`）。`clean_up_sqls` 不执行：HF 字段名是 `clean_up_sqls`（`evals/livesqlbench.py:16`），上游 `evaluation.py:288` 读的是 `clean_up_sql`，在公开数据上从来不跑；上游 Harbor 一侧的 `evaluator.py` 也不跑，判完就删 process 库（`evaluator.py:221-234`）。
 3. **判分**（照上游 `LiveSQLBench-CLI/adapters/livesqlbench/template/tests/evaluator.py` 和 `evaluation/src/`，@ `e15cd22`）：
-   - 流程：从 `<库>_template` 新建 `<库>_process_1`（我们已有，`evals/livesqlbench_verifier.py:402-480` `PostgresExecute`）→ 跑 `preprocess_sql` → 跑预测的语句（出错记 0）→ 依次 `exec` 每个测试用例，`global_env` 是上游那组辅助函数，`local_env` 是 `conn`、`pred_sqls`、`sol_sqls`、`db_name`、`kwargs`（`evaluation.py:56-116`、`:191-230`）→ 全部通过才是 1。
+   - 流程：从 `<库>_template` 新建 `<库>_process_1`（我们已有，`evals/livesqlbench_verifier.py:402-480` `PostgresExecute`）→ 跑 `preprocess_sql` → 跑预测的语句（出错记 0）→ 依次 `exec` 每个测试用例 → 全部通过才是 1。没有测试用例时照上游：预测执行成功记 1（`evaluation.py:209` 的 `and test_cases`；`evaluator.py:215-219`），diagnostics 记 `test_cases: 0`。超时和执行出错上游只是两个标记，都记 0。
+   - 接缝：新加 `evaluate_management(payload, predicted_sql, session, out) -> int`。`session` 提供 `conn`、执行语句和测试用例要的辅助函数（真实现在 `PostgresExecute` 旁边，单元测试用替身）；`main` 按 `payload["category"]` 分派；`evaluate` 签名不变（127 的契约）。`Execute` 今天只返回 `Result`、没有连接（`:448-468`），所以管理题不走它。
+   - `exec` 照上游：`"from datetime import date\n" + test_code + "\n__test_case_result__ = test_case(pred_sqls, sol_sqls, db_name, conn, **kwargs)"`，`global_env`（上游那组辅助函数）和 `local_env`（`conn`、`pred_sqls`、`sol_sqls`、`db_name`、`kwargs`）分开（`evaluation.py:56-116`、`:62-101`），stdout 重定向后丢弃。
+   - 驱动（已定，spec "主会话已定" 18，不等统计）：管理题的测试用例照上游用 psycopg2。测试用例拿到的不只是 `conn`：辅助函数本身是 psycopg2 代码（`perform_query_on_postgresql_databases` 按 `db_name` 维护一个 psycopg2 连接池，`db_utils.py:16-92`；`execute_queries` 按 `psycopg2.errors.QueryCanceled`、`OperationalError`、`psycopg2.Error` 分类报错，`:306-328`；`performance_compare_by_qep` 捕获 `psycopg2.Error`，`test_utils.py:347`），测试用例也可能自己 `import psycopg2`。改写成 psycopg 3 会改报错类和行为，正是对拍要抓的。所以：`Dockerfile.main` 在 psycopg 3 旁边加 `psycopg2-binary==2.9.9`（上游 `LiveSQLBench-CLI/adapters/livesqlbench/template/environment/requirements.txt:1` 的版本）；查询题判分仍用 psycopg 3，行为不变。上游 `db_utils.py`、`test_utils.py`、`db_config.py`、`logger.py` 里测试用例要的部分原样复制进验证脚本（或随任务放进 `tests/`），`set_global_db_config` 用 `[verifier.env]` 的连接。`check` 的镜像探针（`evals/livesqlbench_server.py:427-435`）加 `import psycopg2`。改 `Dockerfile.main` 会改 `image_version`（`evals/livesqlbench.py:122-128`），所有镜像重建、任务重新生成，写进给主会话的服务器顺序；170 也改镜像，两次各自合入后由主会话各重建一次（spec "主会话已定" 6）。
    - 上游代码复制进来时保留 MIT 头（"Copyright (c) 2024 bird_sql"，根 `LICENSE`）和 Apache-2.0 头（`LiveSQLBench-CLI/`），登记 `NOTICE`。
-   - 驱动（本工单内定，写进 Comments）：上游测试用例拿 psycopg2 的连接（`db_utils.py:4-6`），我们是 psycopg 3（`evals/livesqlbench_images/Dockerfile.main:12`）。推荐照上游用 psycopg2 跑测试用例；第一步的统计显示测试用例只用到两边都有的连接方法时，可以留在 psycopg 3，理由写进 Comments；换镜像里的包会改 `image_version`（`evals/livesqlbench.py:122-128`），所有镜像要重建、任务要重新生成，写进给主会话的服务器顺序。
-   - 输出只有 reward 和不含答案的诊断（测试用例的 stdout、断言信息都不写出；上游会打印，`evaluation.py:89`、`:105-115`）。
+   - 输出只有 reward 和不含答案的诊断（测试用例的 stdout、断言信息都不写出；上游会打印，`evaluation.py:89`、`:105-115`）。诊断里写公开字段 `category`（`Query`/`Management`，不是答案），供分类报分读（Context 5）。
+   - 已知限制（写进 Comments，不在本工单范围）：验证阶段 agent 的 SQL 以 SUPERUSER `lsb_writer` 执行；查询题今天就这样，和上游（root）一致。
 4. **对拍**（照工单 136，`evals/livesqlbench_parity.py`）：
-   - oracle：每道管理题拿标准 SQL 当预测，期望接近全对；判错的开发集题按题号和类别报。
-   - 对拍：同一批答案上，上游评测器和我们的验证脚本逐题 reward 一致。上游一侧现有脚本已经在上游环境镜像里跑上游 `test.sh`+`evaluator.py`（`evals/livesqlbench_parity.py:1-24`、`:264-296`）。
-   - `dev_set`（`:342-351`）按 `evals/manifest.json` 的 `dev` 判断哪些题号能报；改成按 167 的冲榜清单判断（Lite 270 都算 dev，Full 只出计数）；167 没合入时先照旧。
-5. **分类报分**：报告和 `ablation.md` 分查询、管理、合计三行（合计是榜单口径）。类别从生成的任务读（本工单内定，写进 Comments；推荐 `[metadata] category`，报告从 `--tasks-dir` 读）；data-eng-bench、DAB 的报告不变。
-6. **Full 的数据准备**（decisions.md 第 5 项第 6 条）：22 个库的 dump、镜像、题目，和 Lite 走同一条路径（`prepare` 的下载、校验、建镜像，`evals/livesqlbench_server.py:101-116`、`:183-374`）。HF 数据集名、revision、dump 地址由第一步查证（spec "主会话已定" 11）。答案文件由人放到服务器，位置照 Lite（`../da-benchmarks/` 下；Lite 是 `livesqlbench-answers.jsonl`，`scripts/da-remote:132`）；本工单约定 Full 的文件名（如 `livesqlbench-full-answers.jsonl`），写进 `docs/setup.md` 和最终回复的交接。答案没到时照 Lite 的做法生成"没有标准答案"的任务（`evals/livesqlbench.py` `gold_answer = false`），能冒烟、不能判分。可以先做 Lite，Full 留成同一工单的第二个提交。Full 的 600 个题号补进 167 冲榜清单的 `holdout`。`init-db.sh:15-36` 已有 22 个 `*_template` 的表顺序（推断是 Full 的库，`未确认`）。建之前主会话查服务器磁盘（Full 约 272 MB 数据，`docs/research/2026-11-23-livesqlbench.md:113`）。
+   - oracle：每道管理题拿标准 SQL 当预测。通过线照上游 `passed()` 的口径：每道题我们和上游判得一样；我们判 0 的 gold 题，上游也判 0 且原因同类（如 `25001`），开发集逐题给出类别。`passed()`（`:680-687` 今天要求 oracle `right == of`，gold 里有 `25001` 语句时两边都判 0，按今天的写法必然不过）改成这个口径，并有单元测试。`oracle_category`（`:170-182`）加管理题的类别（`predicted_error`、`test_failed`、`test_error`）；上游标记 `"test_passed": ("Test case 1 passed.",)`（`:104`）只认第 1 个测试用例，改成按测试用例序号匹配。
+   - 对拍：同一批答案上，上游评测器和我们的验证脚本逐题 reward 一致。上游一侧现有脚本已经在上游环境镜像里跑上游 `test.sh`+`evaluator.py`（`evals/livesqlbench_parity.py:1-24`、`:264-296`）。`scored_tasks`（`:321-333`）只比验证脚本和 `test.sh`；复制进 `tests/` 的上游辅助文件也要算进去。
+   - `dev_set`（`:342-343`）按 `evals/manifest.json` 的 `dev` 判断哪些题号能报；改成按 167 的冲榜清单判断（Lite 270 都算 dev，Full 只出计数）；167 没合入时先照旧。
+5. **分类报分**（spec "主会话已定" 18）：报告和 `ablation.md` 分查询、管理、合计三行（合计是榜单口径）。类别从 trial 自己读，不加 CLI 选项：`evals/report.py` 照 `no_gold_answer`（`:408-415`）的做法从 `trial.dir/verifier/diagnostics.json` 读 `category`；读不到的（基础设施错误、没有验证输出、168 之前生成的任务）按题号里的 `_M_` 兜底（Lite、Full 的管理题公开题号都是 `<库>_M_<n>`，审查 2026-11-29 查 HF datasets-server），兜底的数量报出来。`python -m evals report` 没有 `--tasks-dir`（`evals/__main__.py:131-137`），不加，不改 `evals/__main__.py`。data-eng-bench、DAB 的报告不变。172 用同一个读法。按类别配对比较（decisions.md 放开的规矩"没有某类题明显变差"）由主会话用按类别筛过的清单跑 `evals compare`，本工单不做。
+6. **Full 的数据准备**（decisions.md 第 5 项第 6 条；spec "主会话已定" 11、18）：
+   - 今天的数据准备只认 Lite：`prepare`、`check` 的库清单来自 `DATABASES` = `evals/livesqlbench_databases.json`（`evals/livesqlbench_server.py:380-382`、`:405`，只列 Lite，不许改）；`fetch` 只取查询题所在库的资料（`:101-116`，经 `query_databases` `:91-94`）；`DUMP_FILE_ID`（`:56`）、`EXPECTED_TABLES`/`EXPECTED_COLUMNS` 175/2286（`:59-60`，在 `:370-372` 检查）、`HF_URL`/`hf_url` 都是 Lite 的；Lite 和 Full 的公开文件都叫 `livesqlbench_data.jsonl`，都用 `ROOT/dump/archive` 和一个记下的 sha256（`:186-209`），共用一个 ROOT 会撞文件或 sha 不符。
+   - 所以加 `lite`/`full` 两个变体，各有自己的 HF id、revision、dump 文件 id、期望表数列数和 ROOT（Lite 照旧 `../da-benchmarks/livesqlbench`；Full 用 `../da-benchmarks/livesqlbench-full`）。Full 的库清单从它的公开 JSONL 取（所有类别），不读 `evals/livesqlbench_databases.json`；Lite 照旧。`check` 的任务数按变体：Lite 270（Context 2），Full 600。
+   - Full 的公开数据（审查 2026-11-29 查到，开工时用 HF API 再核对 revision）：HF 数据集 `birdsql/livesqlbench-base-full-v1`（上游 `README.md:41`、`:88`；`LiveSQLBench-CLI/README.md:54`），revision `e33469b1d1134dac377deda2643c0bda945cdfc9`（HF API，lastModified 2026-06-13），布局和 Lite 相同（`livesqlbench_data.jsonl`、`<db>/<db>_{column_meaning_base.json,kb.jsonl,schema.txt}`），22 个库和 `init-db.sh:15-36` 的 22 个 `*_template` 一致；dump 的 Google Drive id `1V9SFIWebi27JtaDUAScG1xE9ELbYcWLR`（上游 `README.md:172`）；期望 244 张表、2011 列（`README.md:208-213`）。Full 的记录多一个 `normal_query`、没有 `difficulty_tier`；上游的任务说明用 `query`（`adapter.py:413`），我们也用 `query`。
+   - 题号前缀：`evals/livesqlbench.py:11-12` 说题号前 32 个字符互不相同（`da-remote pull` 按 `task[:32]` 认 trial）。Full 有两个库的题号做不到（`cold_chain_pharma_compliance`、`labor_certification_applications`：`lsb-` 加库名已有 32 或 36 个字符）。Full 只在 `holdout`，`pull` 对它只取汇总，所以只要求 Full 题号的 32 字符前缀不和任何 `dev` 题号的前缀相同（测试覆盖），并改 `:11-12` 的说明。
+   - 答案文件由人放到服务器，位置照 Lite（`../da-benchmarks/` 下；Lite 是 `livesqlbench-answers.jsonl`，`scripts/da-remote:132`）；本工单约定 Full 的文件名（如 `livesqlbench-full-answers.jsonl`），写进 `docs/setup.md` 和最终回复的交接。答案没到时照 Lite 的做法生成"没有标准答案"的任务（`gold_answer = false`），能冒烟、不能判分。
+   - 可以先做 Lite，Full 留成同一工单的第二个提交。Full 的 600 个题号补进 167 冲榜清单的 `holdout`。Full 不生成 `tasks-inline`。建之前主会话查服务器磁盘（Full 约 272 MB 数据，`docs/research/2026-11-23-livesqlbench.md:113`）。
+   - 给 169：Full 数据到手后，统计 22 个库每个 `db_assets` 目录的总字节数（只出库名和字节数，资料是公开的），写进 Comments；有超过 102400 字节的，主会话在 E3 前决定 169 层里的上限。
 7. **不外泄**：Full 是测试集，只看汇总。任何命令打印 Full 的结果时只出计数。
+8. **审查**：只改 `evals/`（和 `scripts/da-remote` 的 LSB 几段），一道审查（`eng:code-review main`），不跑 `da-review`（decisions.md 放开的规矩，spec 工单表）。
 
 ## Acceptance
 
-- [ ] 第一步的统计脚本：单元测试用替身执行器（不连库）测分组和"只出计数"；主会话在服务器上跑出的计数贴进 Comments。
+- [ ] 统计（`livesqlbench-parity stats`）：单元测试用替身执行器（不连库）测 savepoint 后继续、按语句和按题的分组、SQLSTATE 归类和"只出计数"；主会话在服务器上跑出的计数贴进 Comments。
 - [ ] 单元测试（只用公开字段的小样例，不连库、不调模型）：
   - 默认参数时生成的任务和改动前逐字节相同（`tests/acceptance/test_livesqlbench_tasks.py` 全部照旧通过）；
-  - 打开管理题时，每道管理题一个任务，说明要一组修改语句写进 `/app/pred.json`，不含 `sol_sql`、`test_cases`、`external_knowledge` 的内容；`[metadata]` 有类别；
-  - 管理题判分：替身执行器下，预测出错记 0；测试用例断言失败记 0；全部通过记 1；测试用例里的 `print` 和断言信息不出现在 `diagnostics.json` 和 stdout；
+  - 打开管理题时，每道管理题一个任务，说明要一组修改语句写进 `/app/pred.json`，不含 `sol_sql`、`test_cases`、`external_knowledge` 的内容，不要求在库里执行；管理题 `task_type = "management"`，查询题的 `task.toml` 没有新键；
+  - 管理题判分（替身 `session`，经 `evaluate_management`）：预测出错记 0；测试用例断言失败记 0；全部通过记 1；没有测试用例且预测执行成功记 1；测试用例里的 `print` 和断言信息不出现在 `diagnostics.json` 和 stdout；`diagnostics.json` 有 `category`；
   - 查询题判分的现有测试全部照旧；
-  - 报告：一个含两类题的假 job 出三行（查询、管理、合计），只有一类题时和今天的输出相同。
+  - oracle：`passed()` 的新口径（两边都判 0 且原因同类时算一致）和 `oracle_category` 的管理题类别；
+  - 报告：一个含两类题的假 job 出三行（查询、管理、合计），类别从 `diagnostics.json` 读，读不到时按 `_M_` 兜底并报兜底数；只有一类题时和今天的输出相同；
+  - 数据变体：`lite`、`full` 各自的常量和 ROOT 不相同；Full 题号的 32 字符前缀不和 `dev` 的相同；冲榜清单补完后 `dev` 270 个（180 + 90）、`holdout` 600 个、互不重叠。
 - [ ] `uv run pytest tests/acceptance -k livesqlbench -q` 通过。
 - [ ] 本机用公开 HF 数据生成 Lite 270 道任务（管理题开），Harbor `Task()` 都能加载，贴命令和输出（$0）。
-- [ ] 给主会话的服务器顺序写全：统计 → 重建镜像（如果改了）→ 重新生成 → `check` → oracle → 对拍；对拍要求：oracle 管理题接近全对（判错的逐题有类别），和上游逐题一致。
+- [ ] 给主会话的服务器顺序写全：`da-remote setup` → `da-remote benchmarks`（重建镜像：`Dockerfile.main` 改了；重新生成 270 道）→ `da-remote check` → `livesqlbench-parity stats` → oracle → 对拍；对拍要求照 Context 4 的 `passed()` 口径。Full 一段另写（答案到手前后各一次）。
 - [ ] `make check` 通过。
 
 ## Evidence required
 
-`make check` 输出；本机生成与加载的命令和输出；统计脚本的本地测试输出；服务器顺序。主会话跑完后把统计计数、oracle 和对拍的汇总贴进 Comments。
+`make check` 输出；本机生成与加载的命令和输出；统计的本地测试输出；服务器顺序。主会话跑完后把统计计数、oracle 和对拍的汇总贴进 Comments。
 
 ## Stop conditions
 
-- 查不到 Full 的公开数据（HF id、revision、dump 地址）：先交 Lite 部分，停下说明。
-- 167 没合入、而本工单要往冲榜清单补 Full 题号：先交别的部分，停下说明。
-- 默认参数下做不到现有任务逐字节不变，或要改 `tests/acceptance/`。
+- 开工时用 HF API 核对 Full 的公开数据（Context 6），和上面写的不一致：先交 Lite 部分，停下说明。
+- 167 没合入、而本工单要往冲榜清单补题号：先交别的部分，停下说明。
+- 默认参数下做不到现有任务逐字节不变，或要改 `tests/acceptance/`、`evals/__main__.py`、`init-db.sh`。
 - 一道审查修复两轮后仍不过。
 
 ## Failure handling
@@ -94,3 +108,4 @@ Branch: —
 
 - 2026-11-29（对齐会话建票）：依据 `../../livesqlbench/decisions.md` 第 2–5 项；spec 见 `../spec.md`。
 - 2026-11-29（主会话）：驱动、分类报分由本工单定；可改 `scripts/da-remote` 的 LiveSQLBench 几段；Full 公开数据由第一步查证；答案文件位置照 Lite（spec "主会话已定" 8、9、11、12）。
+- 2026-11-29（主会话，审查之后）：照审查改（spec "主会话已定" 14、18）：统计做成 `livesqlbench-parity stats`（拿得到写库凭据），每条语句一个 savepoint；驱动定为测试用例用 psycopg2（`psycopg2-binary==2.9.9` 现在就加进 `Dockerfile.main`），不再等统计；类别写进 `diagnostics.json`、`_M_` 兜底，不加 `--tasks-dir`；`lite`/`full` 两个变体各自 ROOT；`task_type` 键不变，只在管理题设 `"management"`；判分接缝 `evaluate_management`；写进上游事实（`clean_up_sqls` 不跑、没有测试用例记 1、`efficiency` 不参与）；oracle 通过线改成上游 `passed()` 口径；`prepare` 生成全部 270；Full 题号前缀冲突的处理；Full 公开数据写进 Context 6，去掉 `未确认`；管理题说明不要求执行写；一道审查。管理题 90 个题号由本工单补进冲榜清单 `dev`。原第 5 行的"主会话已定"头部行挪进 Comments（模板里没有这一行）。
