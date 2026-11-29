@@ -36,17 +36,18 @@ COPY --from=docker:29-cli /usr/local/bin/docker /usr/local/bin/docker
 
 ENV PATH=/opt/venv/bin:$PATH \
     UV_LINK_MODE=copy
-# dbt runs on data-agent's side (`dbt_execute`), at the versions uv.lock pins for the dev group
-# (pyproject.toml: not a runtime dependency, "an installed agent uses the environment's dbt").
+# dbt runs on data-agent's side (`dbt_execute`); pyproject.toml has it in the dev group only
+# ("an installed agent uses the environment's dbt"), so the constraints give uv.lock's versions.
 RUN --mount=from=build,source=/dist,target=/dist \
     uv venv /opt/venv --python /usr/local/bin/python3 \
     && uv pip install --no-cache --python /opt/venv/bin/python \
         -r /dist/requirements.txt -c /dist/constraints.txt \
-        "dbt-core==1.10.23" "dbt-duckdb==1.10.0" "dbt-postgres==1.10.2" \
+        dbt-core dbt-duckdb dbt-postgres \
     && uv pip install --no-cache --python /opt/venv/bin/python --no-deps /dist/*.whl
 # A wheel built without pnpm only warns (hatch_build.py); this image must serve the page.
-RUN test -f /opt/venv/lib/python3.12/site-packages/data_agent/web/static/index.html \
-    || { echo "the wheel has no web UI: pnpm was not found when it was built" >&2; exit 1; }
+RUN python -c "import data_agent.web, pathlib, sys; \
+ui = pathlib.Path(data_agent.web.__file__).parent / 'static' / 'index.html'; \
+sys.exit(0 if ui.is_file() else 'the wheel has no web UI: pnpm was not found when it was built')"
 
 # Not root: a sandbox runs as data-agent's user (`docker run --user`), and a root sandbox could
 # change its copy of the Skills (decisions.md "主会话定" 14). The Claude Code CLI and the value

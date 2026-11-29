@@ -93,18 +93,20 @@ def free_port() -> int:
         return sock.getsockname()[1]
 
 
-def socket_gid(image: str) -> str:
-    """The group of the daemon's socket, as the daemon's host has it (colima: its VM's)."""
-    done = subprocess.run(
-        [
-            *("docker", "run", "--rm", "--user", "0", "-v", "/var/run/docker.sock:/s", image),
-            *("stat", "-c", "%g", "/s"),
-        ],
+def as_root(image: str, mount: str, *argv: str) -> subprocess.CompletedProcess[str]:
+    """`argv` in a throwaway container of `image`, as root, with `mount` (`source:target`)."""
+    return subprocess.run(
+        ["docker", "run", "--rm", "--user", "0", "-v", mount, image, *argv],
         capture_output=True,
         text=True,
-        check=True,
         timeout=120,
     )
+
+
+def socket_gid(image: str) -> str:
+    """The group of the daemon's socket, as the daemon's host has it (colima: its VM's)."""
+    done = as_root(image, "/var/run/docker.sock:/s", "stat", "-c", "%g", "/s")
+    done.check_returncode()
     return done.stdout.strip()
 
 
@@ -155,14 +157,7 @@ def deployment() -> Iterator[Deployment]:
         print(logs.stdout[-4000:], logs.stderr[-2000:])
         deployment.compose("down", "--remove-orphans")
         # Files data-agent's user made; on a Linux host the test's user cannot remove them.
-        subprocess.run(
-            [
-                *("docker", "run", "--rm", "--user", "0", "-v", f"{directory}:/d", project),
-                *("sh", "-c", "rm -rf /d/* /d/.[!.]*"),
-            ],
-            capture_output=True,
-            timeout=120,
-        )
+        as_root(project, f"{directory}:/d", "sh", "-c", "rm -rf /d/* /d/.[!.]*")
         subprocess.run(["docker", "rmi", project], capture_output=True, timeout=120)
         shutil.rmtree(directory, ignore_errors=True)
 

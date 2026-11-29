@@ -130,7 +130,8 @@ def test_the_sandbox_image_is_built_with_the_name_the_sandbox_starts(
     assert sandbox["image"] == SANDBOX_IMAGE
     assert sandbox["build"]["context"] == "../sandbox-image"
     # Built, then done: data-agent starts only once it has been.
-    assert service["depends_on"]["sandbox-image"]["condition"] == ("service_completed_successfully")
+    condition = service["depends_on"]["sandbox-image"]["condition"]
+    assert condition == "service_completed_successfully"
     assert sandbox["restart"] == "no"
     assert service["build"]["context"] == ".."
 

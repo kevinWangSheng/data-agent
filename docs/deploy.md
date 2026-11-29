@@ -93,7 +93,7 @@ Mac 上用 colima 也能跑，差别见"Docker 套接字"和"持久目录"两节
 | `DATA_AGENT_API_KEY` | 是 | 模型的 API key（没在 `[models.<名字>].api_key` 里另写 `${VAR}` 时用它） |
 | `DATA_AGENT_BASE_URL` | 否 | 模型端点，盖过 `[models.<名字>].base_url`；cloud 照样认（部署层的键）。单次运行（网页表单、命令行）改不了端点 |
 | `DATA_AGENT_MODEL` | 否 | 主模型，盖过文件的 `[roles].main`；盖过时运行打一条警告 |
-| `DATA_AGENT_ADMIN_TOKEN` | 监听非本机地址时是 | 见"管理令牌"。示例配置监听 `0.0.0.0`，所以必须设 |
+| `DATA_AGENT_ADMIN_TOKEN` | cloud 下是 | 见"管理令牌" |
 | 数据源的连接串，如 `DATA_AGENT_WAREHOUSE_URL` | 用 Postgres 数据源时 | 变量名由 `[sources.<名字>].env` 指定，任意名字；连接串只在环境里 |
 | `DATA_AGENT_SLACK_BOT_TOKEN`、`DATA_AGENT_SLACK_APP_TOKEN` | 配了 `[im.slack]` 时 | Slack 的 bot token（`xoxb-`）和 Socket Mode 的 app token（`xapp-`）；名字由 `bot_token_env`、`app_token_env` 指定，必须以 `DATA_AGENT_SLACK_` 开头 |
 | `DATA_AGENT_TELEGRAM_BOT_TOKEN` | 配了 `[im.telegram]` 时 | 名字必须以 `DATA_AGENT_TELEGRAM_` 开头 |
@@ -106,7 +106,7 @@ Mac 上用 colima 也能跑，差别见"Docker 套接字"和"持久目录"两节
 - 配置文件里只写变量名或 `${VAR}` 引用，不写值；配置引用的 `${VAR}` 缺一个，data-agent 拒绝启动并点名缺哪个。
 - 运行的子进程拿不到 `DATA_AGENT_ADMIN_TOKEN`，也拿不到 IM 令牌；沙箱容器拿不到 data-agent 容器的任何环境变量。
 
-**见后续**（对应工单合入后补进本文，现在的版本不认这些键，写进配置会被当作未知键拒绝启动）：
+**见后续**（对应工单合入后补进本文。现在的版本不认这些配置键，写进配置文件会被当作未知键拒绝启动；这些环境变量设了也不起作用）：
 
 - Sign in with Slack（settings 159）：`DATA_AGENT_SLACK_OIDC_CLIENT_ID`、`DATA_AGENT_SLACK_OIDC_CLIENT_SECRET`、`DATA_AGENT_SESSION_KEY`、`[server].public_url`、`[server].org_admins`。
 - 设置库 `[server].db_path`（settings 158）。
@@ -115,7 +115,7 @@ Mac 上用 colima 也能跑，差别见"Docker 套接字"和"持久目录"两节
 
 ## 管理令牌
 
-`DATA_AGENT_ADMIN_TOKEN` 是脚本调 API 的 bearer 令牌，权限等于组织管理员。没有单独的网页令牌。任何模式下，`[server].host` 不是本机回环地址（`127.0.0.1`、`::1`、`localhost`）时都要设它，否则退出码 2：
+`DATA_AGENT_ADMIN_TOKEN` 是脚本调 API 的 bearer 令牌，权限等于组织管理员。没有单独的网页令牌。cloud 下每个 `/api` 请求都要它：没设时，监听本机回环地址照样能启动，但所有 `/api` 请求都是 401。任何模式下，`[server].host` 不是本机回环地址（`127.0.0.1`、`::1`、`localhost`）时没设它就退出码 2：
 
 ```text
 data-agent web: error: [server].host 0.0.0.0: listening on an address other than the loopback one (127.0.0.1, ::1, localhost) needs DATA_AGENT_ADMIN_TOKEN set; every /api request then carries it as a bearer token
@@ -166,7 +166,7 @@ data-agent 容器把宿主机目录 `DATA_AGENT_DIR` 以**同一路径**挂进�
 
 - `runs_dir` 不能是 `DATA_AGENT_DIR` 本身，也不能和任何 `dbt_project`、docs 目录互相包含（启动时拒绝；复制 dbt 项目时会把运行目录复制进自己）。数据源的目录和 `runs/` 并列。
 - 只在 data-agent 一侧读的文件（DuckDB 文件、模型配置）不受同路径的限制，放在这里只是为了一起持久保存。
-- **Linux**：目录要让 uid 10001 可写（`chown -R 10001:10001 /srv/data-agent`）。沙箱以同一个 uid 运行，它在工作区里写的文件也属于 10001。
+- **Linux**：目录要让 uid 10001 可写（`chown -R 10001:10001 /srv/data-agent`）。沙箱以同一个 uid 运行，它在工作区里写的文件应当也属于 10001（Linux 宿主机上未实测）。
 - **colima（Mac）**：colima 只把 `$HOME` 以同一路径共享进 VM，`DATA_AGENT_DIR` 要放在 `$HOME` 下（如 `$HOME/data-agent`），配置里的路径跟着改。virtiofs 会映射所有权，不用 `chown`。
 
 备份：停服务后复制整个目录，`docker compose -f deploy/docker-compose.yml stop`，`cp -a /srv/data-agent <备份位置>`，再 `start`。设置库的备份（复制库文件）、启动时的自动迁移、首次启动用 `config.toml` 播种：**见后续**（settings 158）。
@@ -216,4 +216,5 @@ docker image prune                                    # 可选：删掉旧镜像
 - 镜像里的 `BUILD_COMMIT` 是 `unknown`：构建上下文不带 `.git`，运行的 `version` 事件里没有提交号。
 - 镜像里没有 `git`：上下文从 git 拉（cloud-deploy 154）合入时要加上。
 - data-agent 不做 TLS，公网访问要自己放反向代理。
+- 实例的 hostname 改了（比如不用 Compose、直接在一台 Mac 上跑，而 Mac 改了名字），旧名字下留下的孤儿沙箱只靠 24 小时的存活上限删掉。Compose 固定了 `hostname`，不受影响。
 - 没有多机部署、Kubernetes / Helm、托管 secret 管理器（spec Out of Scope）；密钥只从环境变量来。
