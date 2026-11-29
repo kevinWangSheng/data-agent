@@ -1,6 +1,6 @@
 # 158 — 设置存储：sqlite、迁移、四层作用域、播种、生效设置解析、改动记录
 
-Status: in-review
+Status: ready-for-agent
 Blocked by: product-config 143, product-config 144, 157
 Spec: ../spec.md（Implementation Decisions"设置的两类键（S7）""作用域与权限"的作用域部分"临时覆盖（S4）"的解析部分"存储与审计（S9）"）
 Claimed by: claude-code (opus 5.5), 2026-11-28
@@ -170,3 +170,7 @@ Branch: worktree-158-settings-store
   - check that `<runs_dir>/<run_id>/config/<name>.toml` contains `max_turns.query = 5` (and no `db_path`), and that the run's `config` event shows the same limit.
 - 2026-11-28（主会话）：本工单自定的 1–8 条规则接受（`decisions.md`"主会话定"第 13 条）；IM 作用域归 161，表单按作用域列选项归 160（已写进 160）。
 - 2026-11-28（主会话）：合并前真实运行（服务器 `1316e2c`，约 $0.008）：存储组织层设 `limits.max_turns.query = 5` 后网页对话问"How many orders are there?"：运行的 `config/config.toml` 有 `query = 5`、没有 `db_path`；`config` 事件同；`turn_budget` `max_turns: 5`；答案 37 orders、`success`。`config show` 输出 `limits.max_turns.query = 5  # org` 和"files give 40, the store 5"的不一致提示。
+- 2026-11-28（主会话）：PR #162 Codex GitHub app 2 条 P2。**退回（第 1 轮）：在原分支 `worktree-158-settings-store` 上接着修**：
+  1. **选择列表没展开就校验**（`src/data_agent/settings/resolve.py:281` 附近）：`chat.sources = ["${SOURCE_NAME}"]`、`SOURCE_NAME=shop` 时加载器已展开成 `["shop"]`，这里却拿未展开的 `${SOURCE_NAME}` 去比登记的名字、拒绝运行；`resolve(config, None)` 就能复现，只用文件的合法配置起不来。`chat.mcp` 的内联选择同理。改成校验展开后的值；配修复前会失败的单元测试。
+  2. **设置改坏后连引导消息也被拒**（`src/data_agent/web/conversations.py:115` 附近）：回合运行中把设置改成解析失败的值（如存的预算高于 `policy.max_budget_usd`），之后的引导消息在到达"有回合在跑"的判断前就被拒，而在跑的回合仍用原来合法的配置。先判断是不是引导，再为新回合解析设置；联网请求的校验保留。配修复前会失败的单元测试。
+  - 先 merge origin/main（147、165、153 已合入）。
