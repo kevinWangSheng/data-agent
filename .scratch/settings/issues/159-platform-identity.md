@@ -163,3 +163,18 @@ Branch: worktree-159-platform-identity
      ```
      或者等 160 合入后用它的 API。`users.info` 和 `conversations.members` 要求 bot token 有 `users:read`、`channels:read`（私有频道还要 `groups:read`）。
 - 2026-11-28（主会话）：第 5 条自定规则接受（`decisions.md`"主会话定"第 17 条）；162 合入前的可见性暴露按第 16 条处理（先合 159，162 合入前 cloud 部署不接 Slack 登录，写进 `docs/deploy.md`，归 160）。
+- 2026-11-28（工单 agent 交回，主会话抄）**给 `docs/deploy.md` 的新增键和环境变量**（160 照这张表写）：
+
+| 名字 | 用途 | 缺了或不对时 |
+|---|---|---|
+| `DATA_AGENT_SESSION_KEY` | 签网页会话的密钥；cloud 必填 | 退出 2：`cloud mode needs DATA_AGENT_SESSION_KEY set: the key web sessions are signed with (a long random string)` |
+| `DATA_AGENT_SLACK_OIDC_CLIENT_ID` | Slack 应用的 OpenID client id；cloud 且有 `[im.slack]` 时必填 | 退出 2：`Sign in with Slack needs DATA_AGENT_SLACK_OIDC_CLIENT_ID set: the Slack app's OpenID Connect client (Basic Information > App Credentials)` |
+| `DATA_AGENT_SLACK_OIDC_CLIENT_SECRET` | 同上，client secret | 同上，点名这个变量 |
+| `[server].public_url` | 浏览器访问服务器的 https 地址；回调地址是 `<public_url>/auth/slack/callback`；只在接了 Slack 登录时必填 | 退出 2：`[server].public_url: Sign in with Slack needs the https address browsers reach this server at (its callback is <public_url>/auth/slack/callback)` |
+| `[im.slack].team_id` | 允许登录的 Slack 工作区（`T...`）；cloud 且有 `[im.slack]` 时必填 | 退出 2：`[im.slack].team_id: cloud mode signs people in with Slack and needs the team id of the workspace (T...) whose people may sign in` |
+| `[policy].behavior_admins_only` | 设为 true 时，频道的行为类键只有工作区管理员能改 | — |
+| 没装 `im` extra 却配了 Slack 登录 | — | 退出 2：`Sign in with Slack needs slack_sdk: install data-agent with its im extra (data-agent[im])` |
+
+另外两点：
+- 运行子进程拿不到这些变量（会话密钥、两个 OIDC 变量），也拿不到管理令牌。
+- 部署文档要写明：Cookie 总是带 `Secure`，所以 cloud 必须经 https 访问。没接 Slack 时不强制填 `public_url`，如果用 http 访问，浏览器会悄悄丢掉 Cookie，令牌登录就不成功。
