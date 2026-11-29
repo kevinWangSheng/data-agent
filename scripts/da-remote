@@ -36,6 +36,10 @@
 #                                                 an ablate run brings back its summary only, unless
 #                                                 all its tasks are in the server's dev list; a
 #                                                 board run its reports and non-holdout trials
+#        da-remote pull-submission <name>         copy the server's runs/<name>/submission/*.jsonl.gz
+#                                                 (evals lsb-submission, ticket 172) into this
+#                                                 checkout's, nothing else; prints names and byte
+#                                                 sizes only; refuses a file that is already here
 #        da-remote exec -- <command> [<args>]     run one command in the server's repo dir, each
 #                                                 argument as given (no shell: use bash -c for one);
 #                                                 stdin closed, stderr merged into stdout, output
@@ -955,6 +959,52 @@ EOF
   fi
 }
 
+# The LiveSQLBench submission files only (ticket 172): the job dir, answers and per-task scores of
+# a holdout run stay on the server, and the files are never printed (they hold every trajectory).
+pull_submission() {
+  local root listing line names=() sizes=() filters=() i local_file
+  root=$(checkout_root)
+  if ! listing=$(
+    run_script NAME "$1" <<'EOF'
+sub="$DIR/runs/$NAME/submission"
+[ -d "$sub" ] || {
+  echo "pull-submission: no runs/$NAME/submission on the server"
+  exit 1
+}
+for f in "$sub"/*.jsonl.gz; do
+  [ -f "$f" ] && [ ! -L "$f" ] || continue
+  printf 'file %s %s\n' "$(wc -c <"$f" | tr -d ' ')" "${f##*/}"
+done
+EOF
+  ); then
+    printf '%s\n' "$listing" >&2
+    exit 1
+  fi
+  while IFS= read -r line; do
+    [[ $line =~ ^file\ ([0-9]+)\ ([A-Za-z0-9][A-Za-z0-9._-]*\.jsonl\.gz)$ ]] || continue
+    sizes+=("${BASH_REMATCH[1]}")
+    names+=("${BASH_REMATCH[2]}")
+  done <<<"$listing"
+  if [ ${#names[@]} -eq 0 ]; then
+    echo "pull-submission: no *.jsonl.gz in the server's runs/$1/submission" >&2
+    exit 1
+  fi
+  for i in "${!names[@]}"; do
+    local_file="$root/runs/$1/submission/${names[$i]}"
+    if [ -e "$local_file" ] || [ -L "$local_file" ]; then
+      echo "pull-submission: runs/$1/submission/${names[$i]} exists here; move it aside first" >&2
+      exit 1
+    fi
+    filters+=(--include="/${names[$i]}")
+  done
+  filters+=(--exclude='*')
+  mkdir -p "$root/runs/$1/submission"
+  copy "${filters[@]}" "$host:$(rsync_dir)/runs/$1/submission/" "$root/runs/$1/submission/"
+  for i in "${!names[@]}"; do
+    echo "pull-submission: ${names[$i]} ${sizes[$i]} bytes -> runs/$1/submission/"
+  done
+}
+
 exec_cmd() { # not `exec`: that name is the shell builtin
   # The words travel quoted inside the script and are expanded once there, so the server's shell
   # never re-splits them. stdin is closed: the command must not read the rest of the script.
@@ -994,6 +1044,11 @@ case "$cmd" in
     [ $# -eq 1 ] || usage
     check_name "$1"
     "$cmd" "$1"
+    ;;
+  pull-submission)
+    [ $# -eq 1 ] || usage
+    check_name "$1"
+    pull_submission "$1"
     ;;
   exec)
     if [ $# -lt 2 ] || [ "$1" != -- ]; then usage; fi
