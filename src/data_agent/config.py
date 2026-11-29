@@ -851,7 +851,11 @@ def load_effective_config(
         sources=sources,
         raw=raw,
         overridden=overridden,
-        git={key: value for key, value in raw.items() if any(map(is_git_value, items(value)))},
+        git={
+            key: value
+            for key, value in raw.items()
+            if is_git_key(key) and any(map(is_git_value, items(value)))
+        },
     )
 
 

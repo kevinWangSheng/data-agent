@@ -38,7 +38,7 @@ import stat
 import subprocess
 import tempfile
 import threading
-from collections.abc import Generator, Mapping
+from collections.abc import Generator, Iterable, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -168,7 +168,7 @@ class GitSources:
         with self.lock:
             directory = self.current.get(parsed.clone)
         if directory is None:
-            pulled = self.pull(parsed)
+            pulled = self.pull(parsed, [parsed.path])
             with self.lock:
                 # Another thread may have pulled it meanwhile: the first one in is kept.
                 directory = self.current.setdefault(parsed.clone, pulled)
@@ -176,6 +176,8 @@ class GitSources:
                 self.forget(pulled)
             else:
                 self.write_current(directory)
+        # Another value of a pull already there: its path is checked as a pull's are.
+        check_paths(directory, parsed.where(), [parsed.path])
         with self.lock:
             self.values[value] = parsed
         return str(self.inside(directory, parsed))
@@ -206,9 +208,14 @@ class GitSources:
         with self.refreshing:
             with self.lock:
                 clones = {parsed.clone: parsed for parsed in self.values.values()}
+                # Every value's path of a pull is checked in the new one before the switch.
+                paths = {
+                    clone: [p.path for p in self.values.values() if p.clone == clone]
+                    for clone in clones
+                }
             for clone, parsed in clones.items():
                 try:
-                    directory = self.pull(parsed)
+                    directory = self.pull(parsed, paths[clone])
                 except PullError as exc:
                     log.error("%s; still using the previous pull", exc)
                     continue
@@ -263,9 +270,10 @@ class GitSources:
         ref = parsed.ref[:40] if parsed.ref else "HEAD"
         return self.root / SLUG.sub("-", f"{name}-{ref}-{digest}")
 
-    def pull(self, parsed: GitValue) -> Path:
+    def pull(self, parsed: GitValue, paths: Iterable[str]) -> Path:
         """A new shallow clone of `parsed`'s repository at its ref, in a directory of its own;
-        PullError naming the repository when git fails or the path is not in it."""
+        PullError naming the repository when git fails or one of `paths` is not in it
+        (`check_paths`)."""
         clone_dir = self.clone_dir(parsed)
         clone_dir.mkdir(parents=True, exist_ok=True)
         stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S")
@@ -278,8 +286,7 @@ class GitSources:
             self.git(where, "-C", str(work), "-c", "advice.detachedHead=false", "checkout", "-q",
                      "--detach", "FETCH_HEAD")  # fmt: skip
             commit = self.git(where, "-C", str(work), "rev-parse", "HEAD").strip()
-            if parsed.path and not (work / parsed.path).exists():
-                raise PullError(f"git pull of {where}: no {parsed.path} in it")
+            check_paths(work, where, paths)
             directory = clone_dir / f"{stamp}-{secrets.token_hex(4)}"
             work.rename(directory)
         except BaseException:
@@ -356,6 +363,18 @@ class GitSources:
 
     def scrub(self, text: str) -> str:
         return text.replace(self.token, "***") if self.token else text
+
+
+def check_paths(directory: Path, where: str, paths: Iterable[str]) -> None:
+    """PullError when a path is not in the checkout `directory`, or leads out of it through a
+    link (a repository's link to a host file would put that file in a run's prompt)."""
+    top = directory.resolve()
+    for path in paths:
+        target = directory / path if path else directory
+        if not target.exists():
+            raise PullError(f"git pull of {where}: no {path} in it")
+        if not target.resolve().is_relative_to(top):
+            raise PullError(f"git pull of {where}: {path} is a link out of the repository")
 
 
 def home_root(environ: Mapping[str, str]) -> Path:

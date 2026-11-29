@@ -333,6 +333,56 @@ def test_prune_keeps_the_current_pulls_only(repo: Repo, tmp_path: Path) -> None:
     assert not leftover.parent.exists()
 
 
+def test_a_path_linking_out_of_the_repository_is_refused(repo: Repo, tmp_path: Path) -> None:
+    secret = tmp_path / "host-secret.txt"
+    secret.write_text("host only")
+    (repo.path / "linked.md").symlink_to(secret)
+    repo.commit({})
+    with pytest.raises(PullError, match="link out of the repository"):
+        sources(tmp_path).resolve(repo.value(path="linked.md"))
+
+
+def test_a_second_value_of_a_pull_is_checked_too(repo: Repo, tmp_path: Path) -> None:
+    secret = tmp_path / "host-secret.txt"
+    secret.write_text("host only")
+    (repo.path / "linked.md").symlink_to(secret)
+    repo.commit({})
+    git_sources = sources(tmp_path)
+    git_sources.resolve(repo.value())
+    with pytest.raises(PullError, match=r"no missing\.md in it"):
+        git_sources.resolve(repo.value(path="missing.md"))
+    with pytest.raises(PullError, match="link out of the repository"):
+        git_sources.resolve(repo.value(path="linked.md"))
+
+
+def test_a_refresh_losing_any_values_path_keeps_the_previous_pull(
+    repo: Repo, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    git_sources = sources(tmp_path)
+    notes = git_sources.resolve(repo.value(path="notes.md"))
+    skills = git_sources.resolve(repo.value())
+    (repo.path / "notes.md").unlink()
+    repo.commit({"skills/demo/SKILL.md": "v2"})
+    with caplog.at_level(logging.ERROR):
+        git_sources.refresh()
+    assert git_sources.resolve(repo.value(path="notes.md")) == notes
+    assert git_sources.resolve(repo.value()) == skills
+    assert Path(notes).read_text() == "notes v1"
+    assert any("no notes.md in it" in r.getMessage() for r in caplog.records)
+
+
+def test_a_git_like_string_on_another_key_is_left_alone(tmp_path: Path) -> None:
+    text = "git+https://example.invalid/context"
+    path = write_config(
+        tmp_path,
+        f'[sources.shop]\nkind = "postgres"\nenv = "SHOP_URL"\ndescription = "{text}"\n',
+    )
+    config = load_effective_config([path], {}, {})
+    assert config.git == {}
+    assert resolve_git(config, lambda value: "/cache/clone") is config
+    assert config.value("sources.shop.description") == text
+
+
 def test_a_refresh_finding_the_same_commit_keeps_the_directory(repo: Repo, tmp_path: Path) -> None:
     git_sources = sources(tmp_path)
     path = git_sources.resolve(repo.value())
