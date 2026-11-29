@@ -1,8 +1,9 @@
 # 170 — 产品功能：试运行写操作工具；LSB 任务给工具服务器一个可写连接（spec D）
 
-Status: needs-info
-Blocked by: 168；人定 `--sandbox local` 下写库 URL 可被沙箱读到是否接受（HANDOFF 2026-11-29 LSB 冲榜交接）
-主会话已定（spec "主会话已定" 6、7）：新建非超级用户角色、只对本题的库有写权限，不用 `lsb_writer`；`--sandbox local` 下的 `/proc` 暴露接受为已知限制。
+Status: ready-for-agent
+Blocked by: 168
+隔离要求（人 2026-11-29 定，替代"主会话已定 7"的接受方案）：评测里 agent 和它的沙箱命令都拿不到写库凭据，包括环境变量、文件和 `/proc`。做法由本工单选，推荐：在 LSB 任务的 compose 里加一个单独的服务（容器）运行试运行写操作工具，写库 URL 只在这个容器里；主容器只拿到这个服务的地址。备选：数据库里建一个 SECURITY DEFINER 函数，在子事务里执行语句和检查查询、收集结果后回滚，只读角色只有 EXECUTE 权限。验收要有一条测试：在主容器里查环境变量、`/proc/*/environ` 和工作目录，都找不到写库口令。
+主会话已定（spec "主会话已定" 6、7）：新建非超级用户角色、只对本题的库有写权限，不用 `lsb_writer`；`--sandbox local` 下的 `/proc` 暴露不接受，必须隔离（见上）。
 Spec: ../spec.md
 Claimed by: —
 Branch: —
@@ -21,7 +22,7 @@ agent 多一个 MCP 工具：给它一组修改语句和几条检查查询，它
   - `evals/livesqlbench.py`：只限 `task_toml` 的 `[environment.env]`（`:260-266`）加写连接串变量；
   - `evals/livesqlbench_images/`：按 Context 4 加角色（`bootstrap-db-image.sh`、`db-entrypoint.sh`）；
   - 新建 `evals/profiles/layers/lsb/trial-write.toml`；
-  - `tests/`（除 `tests/acceptance/`）；`docs/setup.md`；README 的 Limitations（Context 5 的已知限制）。
+  - `tests/`（除 `tests/acceptance/`）；`docs/setup.md`；README（写明隔离方式）。
 - Must not edit：`tests/acceptance/`、`tests/fixtures/product_config/snapshots/`、`evals/profiles/*.toml` 和现有层、`skills/`、`evals/livesqlbench_verifier.py`、其他工单的文件、`.claude/`、`CODING_STANDARDS.md`、`AGENTS.md`、`docs/adr/`。
 - Server access：工单 agent 没有。角色权限的核实（Context 4）和真实运行由主会话在服务器上做。
 - Spend cap：工单 agent $0。
@@ -49,11 +50,12 @@ agent 多一个 MCP 工具：给它一组修改语句和几条检查查询，它
    - 照 spec "主会话已定" 6：在镜像里新建一个非超级用户的角色（名字本工单定，如 `lsb_trial`），只能连 agent 的库、只对这个库有写权限（含管理题要的 DDL），不用 `lsb_writer`；口令和只读角色一样不当密钥（库是每个 trial 一份、判分在新起的环境里）；URL 放 `[environment.env]` 的另一个变量。表的属主是谁、管理题的语句要哪些权限 `未确认`：交一个只出计数的检查（同 168 第一步：用这个角色在事务里跑 Lite 管理题的 `sol_sql`，数成功、权限不足、`25001` 各多少），主会话在服务器上跑。
    - 改 `livesqlbench_images/` 会改 `image_version`（`evals/livesqlbench.py:122-128`），所有镜像重建、任务重新生成；写进给主会话的服务器顺序。
    - 验证在新起的环境里跑（`[verifier] environment_mode = "separate"`，`evals/livesqlbench.py:236-240`），agent 对库做过什么都不影响判分。
-5. **已知限制**（spec "主会话已定" 7，已接受）：LSB 用 `--sandbox local`，沙箱命令和 data-agent 在同一个容器、同一个用户下；沙箱命令拿不到这个变量（`src/data_agent/sandbox.py:224-234`），但可能从 `/proc/<pid>/environ` 读到。接受的理由：评测容器和库都是一次性的，判分从模板复制新库，agent 直接写库不影响判分；产品里这个功能默认关，Docker 沙箱下凭据只在工具服务器。照 ADR-0010 `:31` 的写法写进 README Limitations，不为它加防护。在 Comments 写明是否实测到（例如本机 local 沙箱里 `cat /proc/<MCP server 的 pid>/environ` 能不能读到）。
+5. **隔离**（spec "主会话已定" 7，人 2026-11-29 定）：LSB 用 `--sandbox local`，沙箱命令和 data-agent 在同一个容器、同一个用户下；`src/data_agent/sandbox.py:224-234` 只挡环境变量，`/proc/<pid>/environ` 仍可能读到。所以写库 URL 不能进主容器，照上面的隔离要求做，并实测：在本机 local 沙箱里读不到口令。
 6. **审查**：改 `src/`，两道审查和 Codex PR 审查。
 
 ## Acceptance
 
+- [ ] 隔离测试：主容器里的环境变量、`/proc/*/environ`、工作目录都找不到写库口令；试运行工具仍能执行写语句并回滚。
 - [ ] 单元测试（替身连接，不连真库）：默认配置下工具列表、系统提示词和改动前相同；打开后工具注册、注解不是只读；多库时要 `database` 参数。
 - [ ] 集成测试（本机临时 Postgres，若 `make check` 没有 Postgres 就放进 `make test-integration`，写明）：
   - `statements` 建表插行、`checks` 查到行；调用结束后另开连接查不到；

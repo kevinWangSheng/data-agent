@@ -96,7 +96,7 @@
 4. **LSB Skill 目录**（冲突 3）：`evals/profiles/livesqlbench/skills/` 下放 LSB 规则 Skill，用链接引用共用的 `sql-workflow`、`postgres-sql`（方言替换要用的其他方言 Skill 一样）。167 先测 wheel 构建后链接内容还在，不在就停下交回。
 5. **开发集口径**（冲突 4）：新建一份 LSB 冲榜清单（Lite 270 全部 `dev`，Full 600 全部 `holdout`）；`da-remote pull` 按运行自己的清单判断；旧 `evals/manifest.json` 和钉它的验收测试不动。归 167（Authority 含 `scripts/da-remote` 里 `pull` 的相关段）；Full 的题号由 168 在 Full 数据到手后补进这份清单。
 6. **写库角色**：新建非超级用户角色，只对本题的库有写权限，不用 `lsb_writer`。归 170。改镜像会让所有镜像重建；168 若也改镜像（第 8 条），各自合入后由主会话各重建一次。
-7. **`/proc` 暴露**：`--sandbox local` 下沙箱命令可能从 `/proc` 读到写库 URL（`src/data_agent/sandbox.py:224-234` 只管环境变量）。接受，记为已知限制。理由：评测容器和库都是一次性的，判分从模板复制新库，agent 直接写库不影响判分；产品里这个功能默认关，Docker 沙箱下凭据只在工具服务器。170 在 Comments 写明是否实测到。
+7. **写库凭据隔离**（人 2026-11-29 定）：`--sandbox local` 下沙箱命令可能从 `/proc` 读到同容器进程的环境变量（`src/data_agent/sandbox.py:224-234` 只管环境变量），所以写库 URL 不进主容器。170 用单独的服务容器（推荐）或数据库里的 SECURITY DEFINER 函数实现试运行写操作，并配隔离测试。
 8. **驱动**（冲突 6）、**10 导出细节**、**12 分类报分**：由各工单（168、172、168）定，记进 Comments。
 9. **168 改 `scripts/da-remote`**：可以改 LiveSQLBench 的那几段（准备 Full 的数据、dump、镜像、题目）。
 11. **Full 的公开数据**：HF 数据集 id、revision、dump 地址由 168 第一步查证（取证笔记只写了 22 个库、600 题，`docs/research/2026-11-23-livesqlbench.md:39`；`evals/livesqlbench_images/init-db.sh:15-36` 已有 22 个 `*_template` 的表顺序，推断是 Full 的库，`未确认`）。答案文件由人放到服务器，位置照 Lite（`../da-benchmarks/` 下，Lite 是 `livesqlbench-answers.jsonl`，`scripts/da-remote:132`），文件名由 168 约定一个，写进交接。
