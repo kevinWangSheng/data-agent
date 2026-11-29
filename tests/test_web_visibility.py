@@ -291,6 +291,17 @@ def test_a_chat_platform_s_conversation_is_read_only_on_the_web(world: World) ->
     assert world.client(person(EVE)).get(f"/api/conversations/{conversation}").status_code == 403
 
 
+def test_a_chat_platform_s_conversation_of_no_turn_yet_is_read_only_too(world: World) -> None:
+    # A thread whose first message was refused (another run going): its adapter made the
+    # conversation, no turn of it is in the index yet.
+    conversation = world.app.state.conversations.create()
+    path = f"/api/conversations/{conversation}/messages"
+    for who in (person(ROOT), ADMIN):
+        response = world.client(who).post(path, json={"text": "Here?"})
+        assert response.status_code == 403, response.text
+    assert world.processes == []
+
+
 def test_an_unknown_id_is_still_404(world: World) -> None:
     alice = world.client(person(ALICE))
     assert alice.get("/api/runs/nope/events").status_code == 404

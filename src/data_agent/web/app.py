@@ -376,13 +376,21 @@ def create_app(
 
     async def check_conversation(request: Request, conversation: str) -> None:
         """403 for a message or a cancel on a chat platform's conversation, or on one the person
-        may not see; an id that is no conversation is left to the route (404, 400)."""
+        may not see; an id that is no conversation is left to the route (404, 400). With a
+        store, a conversation of no turn that was not made on the web (no `web_thread` entry)
+        is a chat platform's too: its thread's first message was refused, say."""
         row = await to_thread.run_sync(conversations.row, conversation)
         if row is None:
             return
         turns = [turn["run_id"] for turn in row["turns"]]
         entries = await to_thread.run_sync(viewing.entries, turns)
         if any(is_chat_platform(entry) for entry in entries.values()):
+            raise HTTPException(403, READ_ONLY)
+        made_elsewhere = store is not None and not turns and not row["single_run"]
+        if (
+            made_elsewhere
+            and await to_thread.run_sync(viewing.conversation_entry, conversation) is None
+        ):
             raise HTTPException(403, READ_ONLY)
         if not await shown(request, [row]):
             raise HTTPException(403, NOT_SHOWN)
