@@ -78,6 +78,7 @@ Branch: —
 - [ ] 不登录的 local 服务器上，已有的 vitest、`web/src/*/acceptance/` 和 `web/e2e/chat.spec.ts` 不改就通过（`make test-integration` 的 Playwright 部分由主会话跑）
 - [ ] 后端接口的单元测试：权限拒绝时库不变；数据源接口的响应里没有连接串和密码
 - [ ] `make check` 通过（含 `pnpm --dir web typecheck`、`pnpm --dir web test`）
+- [ ] `docs/deploy.md` 补 159 新增的键和环境变量（`DATA_AGENT_SESSION_KEY`、`DATA_AGENT_SLACK_OIDC_CLIENT_ID`/`_SECRET`、`[server].public_url`、`[im.slack].team_id`、`[policy].behavior_admins_only`、缺了时的报错原文、Cookie 总是 `Secure` 所以 cloud 必须走 https）、Slack 应用要配的重定向地址和 scope（`openid`、`profile`，bot 的 `users:read`、`channels:read`、`groups:read`），以及"162 合入前 cloud 部署不要接 Slack 登录"（`decisions.md`"主会话定"第 16 条；162 合入后删掉这句）。159 交回里的表格原文见 159 工单最后一条工单 agent Comment。本工单 Authority 照此放宽到 `docs/deploy.md`。
 
 ## Evidence required
 
@@ -119,3 +120,4 @@ Branch: —
 - 2026-11-27（主会话）：按"建 settings 工单时主会话定的细节"第 2 条改票：设置的 HTTP API 归本工单；审查分两半（后端文件 `da-review` + `eng:code-review` + Codex GitHub app，前端文件 Opus）。
 - 2026-11-28（主会话）：按 157 合并前契约复核补（`/api/me` 形状、lifespan）。
 - 2026-11-28（主会话）：按 158 交回补 Context：`/api/options` 按作用域列选项。
+- 2026-11-28（主会话）：按 159 交回补验收标准：`docs/deploy.md` 的登录配置和"162 前不接 Slack 登录"。
