@@ -371,10 +371,12 @@ def create_app(
 
     async def check_conversation(request: Request, conversation: str, *, sending: bool) -> None:
         """403 on a conversation the person may not see; `sending` (a message), also on a chat
-        platform's (S8: the web only shows it). With a store, a conversation that was not made on
-        the web is a chat platform's too, whether its turns are in the index or not yet (its
-        thread's first message was refused, a turn the adapter has not recorded yet, one from
-        before the index). An id that is no conversation is left to the route (404, 400)."""
+        platform's (S8: the web only shows it). With people signing in (`login`) and a store, a
+        conversation that was not made on the web is a chat platform's too, whether its turns are
+        in the index or not yet (its thread's first message was refused, a turn the adapter has
+        not recorded yet, one from before the index); without sign-in (local mode) a web
+        conversation from before the index takes messages as it did. An id that is no
+        conversation is left to the route (404, 400)."""
         row = await to_thread.run_sync(conversations.row, conversation)
         if row is None:
             return
@@ -383,7 +385,7 @@ def create_app(
             entries = await to_thread.run_sync(viewing.entries, turns)
             if any(is_chat_platform(entry) for entry in entries.values()):
                 raise HTTPException(403, READ_ONLY)
-            elsewhere = store is not None and not row["single_run"]
+            elsewhere = login is not None and store is not None and not row["single_run"]
             if elsewhere and not await to_thread.run_sync(viewing.made_on_web, conversation):
                 raise HTTPException(403, READ_ONLY)
         if not await shown(request, [row]):

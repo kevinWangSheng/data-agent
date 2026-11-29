@@ -419,3 +419,46 @@ def test_a_list_asks_slack_once_per_channel_even_when_slack_fails(world: World) 
     # The next request asks again: a failure is not kept past the request.
     world.client(person(ALICE)).get("/api/runs")
     assert world.slack.asked.count(SALES) == 2
+
+
+def test_without_sign_in_a_conversation_from_before_the_index_takes_messages(
+    tmp_path: Path,
+) -> None:
+    # Local mode keeps a store too (`data-agent web`'s settings store) but signs no one in: a web
+    # conversation made before 162 has no web entry and stays open to messages there.
+    config = load_effective_config([], {}, {})
+    runs_dir = tmp_path / "runs"
+    runs_dir.mkdir()
+    shop = tmp_path / "shop.duckdb"
+    shop.write_bytes(b"")
+    processes: list[subprocess.Popen[bytes]] = []
+
+    def start_run(args: Sequence[str], cwd: Path) -> "subprocess.Popen[bytes]":
+        process = subprocess.Popen(
+            [sys.executable, "-c", "import time; time.sleep(60)"], cwd=cwd, stdin=subprocess.PIPE
+        )
+        processes.append(process)
+        return process
+
+    app = create_app(
+        runs_dir,
+        [DataSource("shop", duckdb=shop)],
+        start_run,
+        config=config,
+        store=open_store(tmp_path / "settings.sqlite", config),
+    )
+    try:
+        with TestClient(app) as client:
+            conversations = app.state.conversations
+            conversation = conversations.create()
+            conversations.send(conversation, "Before the index")
+            conversations.cancel(conversation)
+            response = client.post(
+                f"/api/conversations/{conversation}/messages", json={"text": "Still here?"}
+            )
+            assert response.status_code == 201, response.text
+    finally:
+        for process in processes:
+            if process.poll() is None:
+                process.kill()
+            process.wait(timeout=30)
