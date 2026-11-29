@@ -6,6 +6,7 @@ token through `GIT_ASKPASS` only, the config with its values replaced, the web s
 A local repository in `tmp_path` stands in for the remote one (`git+file://`); nothing goes on the
 network."""
 
+import argparse
 import importlib
 import logging
 import os
@@ -344,7 +345,7 @@ def test_a_path_linking_out_of_the_repository_is_refused(repo: Repo, tmp_path: P
 
 @pytest.mark.parametrize(
     "link",
-    ["file", "directory", "chain", "through-a-directory"],
+    ["file", "directory", "chain", "through-a-directory", "loop"],
 )
 def test_a_link_out_of_the_repository_below_a_values_path_is_refused(
     repo: Repo, tmp_path: Path, link: str
@@ -357,6 +358,8 @@ def test_a_link_out_of_the_repository_below_a_values_path_is_refused(
         (demo / "host-data.txt").symlink_to(host / "data" / "secret.txt")
     elif link == "directory":
         (demo / "host-dir").symlink_to(host / "data")
+    elif link == "loop":
+        (demo / "host-data.txt").symlink_to("host-data.txt")
     elif link == "through-a-directory":
         # A link to a directory in the repository holding a link out of it.
         (repo.path / "other").mkdir()
@@ -368,10 +371,12 @@ def test_a_link_out_of_the_repository_below_a_values_path_is_refused(
         (demo / "host-data.txt").symlink_to(Path("..") / ".." / "hop")
     repo.commit({})
     git_sources = sources(tmp_path)
-    with pytest.raises(PullError, match=r"skills/demo/host-\w+(\.txt|/out\.txt)? is a link out of"):
+    with pytest.raises(
+        PullError, match=r"skills/demo/host-\w+(\.txt|/out\.txt)? is a link (out of|loop)"
+    ):
         git_sources.resolve(repo.value())
-    # Nothing of the refused pull is left.
-    assert not any(p.is_dir() for c in git_sources.root.iterdir() for p in c.iterdir())
+    # Nothing of the refused pull is left, not even its clone's directory.
+    assert not any(git_sources.root.iterdir())
 
 
 def test_a_link_inside_the_repository_below_a_values_path_is_taken(
@@ -458,6 +463,49 @@ def test_a_restarted_server_whose_first_pull_fails_keeps_the_earlier_pull(
     # A run on its own does not take another's pull.
     with pytest.raises(PullError):
         GitSources(root, dict(os.environ)).resolve(repo.value())
+
+
+def test_a_restarted_server_whose_new_commit_lacks_a_later_values_path_keeps_the_earlier_pull(
+    repo: Repo, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    root = tmp_path / "runs" / ".cache" / "git"
+    path = write_config(
+        tmp_path,
+        f'[skills]\ndirs = ["{repo.value()}"]\n\n'
+        f'[instructions]\nfiles = ["{repo.value(path="notes.md")}"]\n',
+    )
+    config = load_effective_config([path], {}, {})
+    earlier = cli.pull_git(argparse.ArgumentParser(), config, cli.git_sources(config, root, True))
+    (repo.path / "notes.md").unlink()
+    repo.commit({"skills/demo/SKILL.md": "v2"})
+    restarted = cli.git_sources(config, root, server=True)
+    with caplog.at_level(logging.ERROR):
+        again = cli.pull_git(argparse.ArgumentParser(), config, restarted)
+    assert again.value("skills.dirs") == earlier.value("skills.dirs")
+    assert again.value("instructions.files") == earlier.value("instructions.files")
+    dirs = again.value("skills.dirs")
+    assert dirs
+    skills = Path(str(dirs[0]))
+    assert (skills / "demo" / "SKILL.md").read_text() == "v1"
+    # `current` still names the earlier pull, for the next restart.
+    assert restarted.pulled(repo.value()) == str(skills)
+    assert any("no notes.md in it" in r.getMessage() for r in caplog.records)
+
+
+def test_a_first_pull_missing_a_later_values_path_names_that_values_key(
+    repo: Repo, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = write_config(
+        tmp_path,
+        f'[skills]\ndirs = ["{repo.value()}"]\n\n'
+        f'[instructions]\nfiles = ["{repo.value(path="missing.md")}"]\n',
+    )
+    config = load_effective_config([path], {}, {})
+    git_sources = cli.git_sources(config, tmp_path / "runs" / ".cache" / "git", server=True)
+    with pytest.raises(SystemExit):
+        cli.pull_git(argparse.ArgumentParser(), config, git_sources)
+    stderr = capsys.readouterr().err
+    assert f"{path}: instructions.files: " in stderr and "no missing.md in it" in stderr
 
 
 def test_a_refresh_finding_the_same_commit_keeps_the_directory(repo: Repo, tmp_path: Path) -> None:

@@ -78,7 +78,12 @@ class GitValueError(ValueError):
 
 
 class PullError(RuntimeError):
-    """A pull that failed; the message names the repository and never holds the token."""
+    """A pull that failed; the message names the repository and never holds the token. `path`
+    is the path after `#` the checkout failed for (`check_paths`), None when git failed."""
+
+    def __init__(self, message: str, path: str | None = None) -> None:
+        super().__init__(message)
+        self.path = path
 
 
 def is_git_value(value: object) -> bool:
@@ -160,6 +165,8 @@ class GitSources:
         self.current: dict[tuple[str, str | None], Path] = {}
         # Every value resolved, parsed.
         self.values: dict[str, GitValue] = {}
+        # clone -> the paths of the values to be resolved (`expect`), checked by its first pull.
+        self.expected: dict[tuple[str, str | None], set[str]] = {}
         # Every directory this instance pulled into (`discard`), and the commit it holds.
         self.pulled_dirs: list[Path] = []
         self.commits: dict[Path, str] = {}
@@ -168,6 +175,18 @@ class GitSources:
         self.refreshing = threading.Lock()
 
     # --- Resolving -----------------------------------------------------------------------
+
+    def expect(self, values: Iterable[str]) -> None:
+        """Names the values about to be resolved, so the first pull of a repository and ref
+        checks every one's path before it becomes the current pull (`resolve`). A value that is
+        no git value, or one written wrong, is left to `resolve`."""
+        for value in values:
+            try:
+                parsed = parse(value)
+            except GitValueError:
+                continue
+            with self.lock:
+                self.expected.setdefault(parsed.clone, set()).add(parsed.path)
 
     def resolve(self, value: str) -> str:
         """The absolute path `value` names in its current pull, pulled on the first call for
@@ -179,16 +198,17 @@ class GitSources:
         parsed = parse(value)
         with self.lock:
             directory = self.current.get(parsed.clone)
+            paths = sorted(self.expected.get(parsed.clone, set()) | {parsed.path})
         if directory is None:
             try:
-                pulled = self.pull(parsed, [parsed.path])
+                pulled = self.pull(parsed, paths)
             except PullError as exc:
                 directory = self.recorded(parsed) if self.keep_previous else None
                 if directory is None:
                     raise
                 # A server restarted while the repository cannot be reached: the pull an
                 # earlier one left (its `current` file) is the previous content (spec).
-                check_paths(directory, parsed.where(), [parsed.path])
+                check_paths(directory, parsed.where(), paths)
                 log.error("%s; using the previous pull %s", exc, directory)
                 pulled = directory
             with self.lock:
@@ -331,6 +351,9 @@ class GitSources:
             work.rename(directory)
         except BaseException:
             shutil.rmtree(work, ignore_errors=True)
+            # A clone's directory this refused pull made goes too (`rmdir`: only when empty).
+            with suppress(OSError):
+                clone_dir.rmdir()
             raise
         with self.lock:
             self.pulled_dirs.append(directory)
@@ -414,24 +437,29 @@ def check_paths(directory: Path, where: str, paths: Iterable[str]) -> None:
     for path in paths:
         target = directory / path if path else directory
         if not target.exists():
-            raise PullError(f"git pull of {where}: no {path} in it")
+            raise PullError(f"git pull of {where}: no {path} in it", path)
         link = link_out(directory, top, target)
         if link is not None:
-            raise PullError(f"git pull of {where}: {link} is a link out of the repository")
+            raise PullError(f"git pull of {where}: {link}", path)
 
 
 def link_out(directory: Path, top: Path, target: Path) -> str | None:
-    """The first of `target` and the links below it whose target, after every link on the way,
-    is not under `top`, as its path in the checkout `directory`; None when there is none. A
-    link to a directory in the checkout has the links below that directory checked too (a copy
-    that follows links reaches them)."""
+    """What is wrong with the first of `target` and the links below it whose target, after
+    every link on the way, is not under `top` or is never reached (a loop), naming it by its
+    path in the checkout `directory`; None when there is none. A link to a directory in the
+    checkout has the links below that directory checked too (a copy that follows links reaches
+    them)."""
     seen: set[Path] = set()
     pending = [target]
     while pending:
         entry = pending.pop()
-        real = entry.resolve()
+        name = entry.relative_to(directory).as_posix()
+        try:
+            real = entry.resolve()
+        except (OSError, RuntimeError):
+            return f"{name} is a link loop"
         if not real.is_relative_to(top):
-            return entry.relative_to(directory).as_posix()
+            return f"{name} is a link out of the repository"
         if real in seen or not real.is_dir():
             continue
         seen.add(real)

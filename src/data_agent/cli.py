@@ -68,6 +68,7 @@ from data_agent.git_sources import (
     PullError,
     home_root,
     is_git_value,
+    parse,
     server_root,
 )
 from data_agent.mcp_server import build_multi_server, build_server
@@ -592,19 +593,43 @@ def pull_git(
     parser: argparse.ArgumentParser, config: EffectiveConfig, git: GitSources
 ) -> EffectiveConfig:
     """`config` with its git values pulled and replaced by their local paths (`resolve_git`);
-    exit 2 naming the key and the repository when a first pull fails."""
-    for key, written in config.git.items():
-        for item in written if isinstance(written, list) else [written]:
-            if not is_git_value(item):
-                continue
-            try:
-                git.resolve(item)
-            except (PullError, GitValueError) as exc:
-                parser.error(f"{config.source(key)}: {key}: {exc}")
+    exit 2 naming the key and the repository when a first pull fails: the key of the value
+    whose path the pull failed for (a pull checks every value's of its repository, `expect`),
+    else the key being resolved."""
+    items = [
+        (key, item)
+        for key, written in config.git.items()
+        for item in (written if isinstance(written, list) else [written])
+        if is_git_value(item)
+    ]
+    git.expect(item for _, item in items)
+    for key, item in items:
+        try:
+            git.resolve(item)
+        except GitValueError as exc:
+            parser.error(f"{config.source(key)}: {key}: {exc}")
+        except PullError as exc:
+            named = failed_key(items, item, exc) or key
+            parser.error(f"{config.source(named)}: {named}: {exc}")
     try:
         return resolve_git(config, git.resolve)
     except ConfigFileError as exc:
         parser.error(str(exc))
+
+
+def failed_key(items: Sequence[tuple[str, str]], item: str, exc: PullError) -> str | None:
+    """The key of the value of `item`'s repository and ref whose path `exc` names, if any."""
+    if exc.path is None:
+        return None
+    clone = parse(item).clone
+    for key, other in items:
+        try:
+            parsed = parse(other)
+        except GitValueError:
+            continue
+        if parsed.clone == clone and parsed.path == exc.path:
+            return key
+    return None
 
 
 def server_config(
