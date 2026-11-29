@@ -1,6 +1,6 @@
 # 167 — LSB 冲榜：`ablate` 叠加层文件、冲榜专用的数据源层、LSB Skill 目录、冲榜清单（spec A）
 
-Status: in-review
+Status: done
 Blocked by: —
 Spec: ../spec.md
 Claimed by: claude (worktree 167-ablate-layers)
@@ -190,3 +190,4 @@ Branch: worktree-167-ablate-layers
     3. `da-remote benchmarks`, which regenerates the tasks with the new `/lsb_docs` mount. The image tag does not change, so `da-remote check` will not flag stale tasks; a task missing `/lsb_docs` shows up as an exit-2 smoke run.
     4. `da-remote check`
     5. After 168 merges, E0 (command in `docs/setup.md`). The changed `pull` is confirmed by one dev run on the server.
+- 2026-11-29（主会话）：PR #171 CI 绿（两次 check 都 pass，含 test_trial_deadline），squash 合并为 `4b76bea`；done。
