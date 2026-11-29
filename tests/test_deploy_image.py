@@ -131,9 +131,10 @@ def deployment() -> Iterator[Deployment]:
     project = f"da-155-smoke-{secrets.token_hex(3)}"
     directory = TESTS_ROOT / project
     (directory / "runs").mkdir(parents=True)
-    # The image's user (10001) passes through and writes here; on a Linux host it is not the
-    # test's user.
-    TESTS_ROOT.chmod(0o777)
+    # The image's user (10001), not the test's on a Linux host, passes through TESTS_ROOT (a
+    # shared temporary directory, so not writable by others) and writes in this run's directory.
+    if TESTS_ROOT.stat().st_uid == os.getuid():
+        TESTS_ROOT.chmod(0o755)
     directory.chmod(0o777)
     (directory / "runs").chmod(0o777)
     (directory / "config.toml").write_text(
@@ -142,6 +143,7 @@ def deployment() -> Iterator[Deployment]:
     token = secrets.token_hex(16)
     env_file = directory / "data-agent.env"
     env_file.write_text(f"DATA_AGENT_ADMIN_TOKEN={token}\n")
+    env_file.chmod(0o600)  # read by Compose, the test's user; not by the container
     port = free_port()
     env = {
         **os.environ,
