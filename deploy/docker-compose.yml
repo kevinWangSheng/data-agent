@@ -1,0 +1,77 @@
+# data-agent on one machine (ticket 155; docs/deploy.md walks through it). From the repo root:
+#
+#   docker compose -f deploy/docker-compose.yml build    # the product image and data-agent-sandbox
+#   docker compose -f deploy/docker-compose.yml up -d
+#
+# Variables Compose reads from the shell or deploy/.env (none is a secret):
+#   DATA_AGENT_DIR       the host directory bound at the same path inside the container (default
+#                        /srv/data-agent); it holds config.toml and runs/. Change it, and change
+#                        the paths in config.toml to match.
+#   DOCKER_GID           the group of the host's /var/run/docker.sock (docs/deploy.md "Docker 套接字")
+#   DATA_AGENT_HOSTNAME  this instance's hostname (default data-agent-1); unique per instance
+#   DATA_AGENT_PORT      the host port published on 127.0.0.1 (default 8765)
+#   DATA_AGENT_IMAGE     the product image's name (default data-agent)
+#   DATA_AGENT_ENV_FILE  the file with the secrets (default /etc/data-agent/data-agent.env, outside
+#                        the repo so neither version control nor the image build picks it up)
+
+name: data-agent
+
+services:
+  # Built, never left running: each run's sandbox is a container DockerSandbox starts from this
+  # image with `--pull never`, so the host's daemon must have it (decisions.md Q8).
+  sandbox-image:
+    build:
+      context: ../sandbox-image
+    image: data-agent-sandbox
+    command: ["true"]
+    restart: "no"
+    network_mode: none
+
+  data-agent:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    image: ${DATA_AGENT_IMAGE:-data-agent}
+    depends_on:
+      sandbox-image:
+        condition: service_completed_successfully
+    # Sandboxes are labelled with the hostname of the instance that started them, and an
+    # instance cleans up only its own orphans (ticket 163). Two instances with the same hostname
+    # on one Docker host remove each other's sandboxes: give each its own.
+    hostname: ${DATA_AGENT_HOSTNAME:-data-agent-1}
+    # The image's user is 10001, not root; the socket's group lets it start sandboxes.
+    group_add:
+      - "${DOCKER_GID:-0}"
+    environment:
+      DATA_AGENT_MODE: cloud
+      DATA_AGENT_CONFIG: ${DATA_AGENT_DIR:-/srv/data-agent}/config.toml
+      # The value dictionaries' cache, kept across restarts beside the runs.
+      XDG_CACHE_HOME: ${DATA_AGENT_DIR:-/srv/data-agent}/cache
+    # Model keys, DATA_AGENT_ADMIN_TOKEN, IM tokens, connection strings: values live only here.
+    env_file:
+      - path: ${DATA_AGENT_ENV_FILE:-/etc/data-agent/data-agent.env}
+        required: false
+    volumes:
+      # The host's Docker socket. Whoever controls this container controls the host's Docker,
+      # which is root on the host: it can start any container and mount any host path. Needed
+      # to start each run's sandbox container (ADR-0011).
+      - /var/run/docker.sock:/var/run/docker.sock
+      # The same path on both sides: a sandbox's bind source (the run's workspace under
+      # runs_dir, a source's docs) is resolved by the host's daemon, so data-agent must see the
+      # directory where the host has it (docs/research/2026-11-27-sandbox-in-container-spike.md).
+      # The runs, the settings database beside them, and the cache persist here.
+      - ${DATA_AGENT_DIR:-/srv/data-agent}:${DATA_AGENT_DIR:-/srv/data-agent}
+    ports:
+      # Only on the host's loopback: put a TLS reverse proxy in front for outside access.
+      - "127.0.0.1:${DATA_AGENT_PORT:-8765}:8765"
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8765/healthz', timeout=5)"
+      interval: 30s
+      timeout: 10s
+      start_period: 30s
+      retries: 3
+    restart: unless-stopped

@@ -1,0 +1,24 @@
+# The product image's build context (Dockerfile, ticket 155): the repo root, without secrets, run
+# output or local environments. Kept: src/, skills/, skills-frozen/, evals/ (the wheel
+# force-includes evals/profiles), web/ and hatch_build.py, which the wheel's build needs.
+.env
+.env.*
+**/.env
+**/.env.*
+**/*.env
+.git
+.claude
+.venv
+**/node_modules
+**/__pycache__
+**/*.py[cod]
+runs
+jobs
+dist
+build
+src/data_agent/web/static
+*.duckdb
+*.duckdb.wal
+.pytest_cache
+.ruff_cache
+.DS_Store
