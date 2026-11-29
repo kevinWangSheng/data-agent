@@ -642,6 +642,11 @@ class EffectiveConfig:
         """As `value`, every `${VAR}` reference as written."""
         return lookup(self.raw, key)
 
+    def written(self) -> dict[str, Any]:
+        """`raw` without the code defaults: the values a file, the environment, the command line
+        or the policy gave."""
+        return {key: value for key, value in self.raw.items() if self.source(key) != DEFAULT_SOURCE}
+
     def source(self, key: str) -> str | None:
         """Where the key's value came from: `default`, a file's path, `env:<VAR>`, `cli` or
         `policy`; None when unset."""
