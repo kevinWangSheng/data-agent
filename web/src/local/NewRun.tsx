@@ -43,10 +43,12 @@ export function NewRun({ live, onStarted, onClose }: { live: LiveSource; onStart
     return () => window.removeEventListener('keydown', onKey)
   }, [onClose])
 
-  // A server without the network refuses a run asking for it (409): such a server's runs never ask.
-  const allowed = options === null ? null : options.config.network
+  // Settings without the network refuse a run asking for it (409): such runs never ask. Whether
+  // they have it is the effective setting where the person is (`networkDefault`), which a stored
+  // layer may turn on over the server's startup switch (`config.network`).
+  const allowed = options === null ? null : networkDefault(options)
   // Before the options load the box shows on, as it always did (no run can start until they do).
-  const asked = askedNetwork(network ?? (options === null || networkDefault(options)), allowed)
+  const asked = askedNetwork(network ?? allowed ?? true, allowed)
 
   const submit = async (e: FormEvent) => {
     e.preventDefault()

@@ -7,11 +7,11 @@
 // `<base>settings?scope=<scope id>` opens a layer (the link `!configure` gives opens a channel's).
 
 import { Lock } from 'lucide-react'
-import { useCallback, useEffect, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 
 import type { AccountSource, Change, Layer, Me, SettingRow } from '../data/source'
 import { errorText } from '../format'
-import { changeText, editText, grouped, parseValue, scopeLabel, setHere, shownValue, sourceLabel, tabsFor } from './model'
+import { changeText, editText, grouped, parseValue, scopeLabel, shownValue, sourceLabel, tabsFor } from './model'
 
 /** The page's address for a layer. */
 export function settingsUrl(scope: string | null, base: string): string {
@@ -46,14 +46,10 @@ export function SettingsPage({ account, scope, onScope }: { account: AccountSour
     }
   }, [account])
 
-  const loadHistory = useCallback(
-    () =>
-      account
-        .history(shown)
-        .then(setHistory)
-        .catch(() => setHistory([])),
-    [account, shown],
-  )
+  // The layer on show now: an answer for another one (a save that came back after the person
+  // switched layers) is dropped.
+  const current = useRef(shown)
+  current.current = shown
 
   useEffect(() => {
     let gone = false
@@ -76,10 +72,14 @@ export function SettingsPage({ account, scope, onScope }: { account: AccountSour
   /** A change made: the layer as the server answers it, and the history again. */
   const changed = useCallback(
     (next: Layer) => {
+      if (next.scope !== current.current) return
       setLayer(next)
-      void loadHistory()
+      account
+        .history(next.scope)
+        .then((h) => current.current === next.scope && setHistory(h))
+        .catch(() => {})
     },
-    [loadHistory],
+    [account],
   )
 
   const tabs = tabsFor(me, shown)
@@ -262,7 +262,7 @@ export function SettingLine({ account, scope, row, onChanged }: { account: Accou
     e.preventDefault()
     let value: unknown
     try {
-      value = parseValue(row.type, text)
+      value = parseValue(row.type, text, row.value)
     } catch (err: unknown) {
       setError(`${row.key}: ${errorText(err)}`)
       return
@@ -271,6 +271,13 @@ export function SettingLine({ account, scope, row, onChanged }: { account: Accou
   }
 
   const readOnly = !row.editable
+  // A value this layer stores may be taken away, a locked key's too (one the policy came to
+  // refuse after it was stored).
+  const reset = row.resettable && (
+    <button type="button" className="btn btn-sm" disabled={busy} onClick={() => void save(null)} title="Take this layer's value away; the layer above holds again">
+      Reset
+    </button>
+  )
   const why = row.locked ? 'Locked by [policy]' : row.kind === 'deployment' ? 'A deployment key: set in the config files' : 'You may not change this here'
   return (
     <tr data-testid={`setting-${row.key}`} data-editable={row.editable} data-locked={row.locked} className={row.locked ? 'opacity-50' : undefined}>
@@ -280,9 +287,12 @@ export function SettingLine({ account, scope, row, onChanged }: { account: Accou
       </td>
       <td className="align-top">
         {readOnly ? (
-          <span className="mono" title={why}>
-            {row.locked && <Lock className="inline h-3 w-3 mr-1" aria-label="locked" />}
-            {shownValue(row.value)}
+          <span className="flex items-center gap-1.5">
+            <span className="mono" title={why}>
+              {row.locked && <Lock className="inline h-3 w-3 mr-1" aria-label="locked" />}
+              {shownValue(row.value)}
+            </span>
+            {reset}
           </span>
         ) : (
           <form className="flex items-center gap-1.5" onSubmit={submit}>
@@ -290,11 +300,7 @@ export function SettingLine({ account, scope, row, onChanged }: { account: Accou
             <button type="submit" className="btn btn-sm" disabled={busy}>
               Save
             </button>
-            {setHere(row, scope) && (
-              <button type="button" className="btn btn-sm" disabled={busy} onClick={() => void save(null)} title="Take this layer's value away; the layer above holds again">
-                Reset
-              </button>
-            )}
+            {reset}
           </form>
         )}
         {error && (

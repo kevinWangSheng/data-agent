@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'vitest'
 
 import { keepReturn, takeReturn } from './LoginPage'
-import { changeText, editText, parseValue, setHere, sourceLabel, tabsFor } from './model'
+import { changeText, editText, parseValue, sourceLabel, tabsFor } from './model'
 import { isSettingsPath, readScope, settingsUrl } from './SettingsPage'
 
 const ALICE = { user: 'slack:U0ALICE01', workspace: 'workspace:slack:T0ACME001', org_admin: false }
@@ -18,12 +18,6 @@ describe('where a value comes from (spec S7)', () => {
     expect(sourceLabel({ source: 'policy', locked: true })).toBe('locked by [policy]')
     expect(sourceLabel({ source: 'env:DATA_AGENT_MODEL', locked: false })).toBe('environment DATA_AGENT_MODEL')
     expect(sourceLabel({ source: null, locked: false })).toBe('not set')
-  })
-
-  test('a layer sets a key itself only when the source is that layer', () => {
-    expect(setHere({ source: 'channel' }, SALES)).toBe(true)
-    expect(setHere({ source: 'org' }, SALES)).toBe(false)
-    expect(setHere({ source: null }, 'org')).toBe(false)
   })
 })
 
@@ -50,6 +44,10 @@ describe('the editor reads its text back as the key types it', () => {
     expect(parseValue('list[str]', 'shop, warehouse,')).toEqual(['shop', 'warehouse'])
     expect(parseValue('str', 'Answer in euros.')).toBe('Answer in euros.')
     expect(parseValue('str', '  ')).toBeNull()
+    // An empty list stays one (it opens nothing); an unset list stays unset.
+    expect(parseValue('list[str]', '', [])).toEqual([])
+    expect(parseValue('list[str]', ' ', ['shop'])).toEqual([])
+    expect(parseValue('list[str]', '', null)).toBeNull()
     expect(editText(['a', 'b'])).toBe('a, b')
     expect(editText(null)).toBe('')
   })

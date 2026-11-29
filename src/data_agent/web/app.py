@@ -431,8 +431,17 @@ def add_settings(
         except SettingsError as exc:
             raise HTTPException(400, f"the settings of {scope}: {exc}") from None
         effective = settings.config
+        # What this layer itself stores, even where the policy now refuses it (`tolerant` left
+        # it out of the values): it can be taken away here.
+        stored = {str(key) for key in await to_thread.run_sync(base.overrides, scope)}
         keys = in_section_order(
-            dict.fromkeys([*settings_leaves(), *(Key(parts_of(k)) for k in effective.raw)])
+            dict.fromkeys(
+                [
+                    *settings_leaves(),
+                    *(Key(parts_of(k)) for k in effective.raw),
+                    *(Key(parts_of(k)) for k in stored),
+                ]
+            )
         )
         rows: list[dict[str, Any]] = []
         for key in keys:
@@ -440,16 +449,17 @@ def add_settings(
                 continue
             kind = kind_of(key)
             locked = config.source(key) == POLICY
-            editable = (
-                kind != DEPLOYMENT and not locked and await access.can_edit(person, scope, key)
-            )
+            may = kind != DEPLOYMENT and await access.can_edit(person, scope, key)
             rows.append(
                 {
                     "key": str(key),
                     "value": effective.raw.get(key),
                     "source": settings.source(key),
                     "locked": locked,
-                    "editable": editable,
+                    "editable": may and not locked,
+                    # The layer stores a value of its own the person may take away (`value`
+                    # null), the layer above then holding; a locked key's too.
+                    "resettable": may and str(key) in stored,
                     "kind": kind,
                     **leaf_type(config, key),
                 }
@@ -548,6 +558,10 @@ def add_settings(
         base = scope_of(scope, person)
         if not access.is_org_admin(person):
             raise HTTPException(403, "only an organisation admin takes the files' values")
+        for key in body.keys:
+            # As a write of each key would be: no one's personal layer but their own.
+            if not await access.can_edit(person, scope, key):
+                raise HTTPException(403, f"you may not change {key} in {scope}")
         await check(person, scope, base, {key: file_value(config, key) for key in body.keys})
         try:
             await to_thread.run_sync(

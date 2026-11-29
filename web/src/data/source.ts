@@ -80,6 +80,8 @@ export type SettingRow = {
   source: string | null
   locked: boolean
   editable: boolean
+  /** The layer stores a value of its own the person may take away (a locked key's too). */
+  resettable?: boolean
   kind: KeyKind
   type: string | null
   choices: string[]

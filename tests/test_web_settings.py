@@ -176,6 +176,41 @@ def test_a_stored_value_the_policy_refuses_shows_and_can_be_fixed(tmp_path: Path
     assert store.get(ORG, "limits.max_budget_usd") == 1.5
 
 
+def test_a_stored_value_a_later_lock_refuses_can_be_taken_away(tmp_path: Path) -> None:
+    config, store, runs = setup(tmp_path, "[policy]\nnetwork = false\n")
+    store.set(ORG, "sandbox.network", True, by=ROOT)
+    app = cloud_app(config, store, runs)
+    root, alice = client_of(app, ROOT_ID), client_of(app, ALICE)
+    body = root.get("/api/settings", params={"scope": ORG}).json()
+    assert [e["key"] for e in body["errors"]] == ["sandbox.network"]
+    network = next(r for r in body["keys"] if r["key"] == "sandbox.network")
+    assert (network["locked"], network["editable"], network["resettable"]) == (True, False, True)
+    # Alice may not change the org layer, so has nothing to take away there.
+    row = next(
+        r
+        for r in alice.get("/api/settings", params={"scope": ORG}).json()["keys"]
+        if r["key"] == "sandbox.network"
+    )
+    assert row["resettable"] is False
+    response = write(root, ORG, "sandbox.network", None)
+    assert response.status_code == 200, response.text
+    assert response.json()["errors"] == []
+    assert store.get(ORG, "sandbox.network") is None
+
+
+def test_the_files_values_go_only_where_the_admin_may_write(tmp_path: Path) -> None:
+    config, store, runs = setup(tmp_path, '[limits]\neffort = "low"\n')
+    bob = "user:slack:U0BOB0002"
+    store.set(bob, "limits.effort", "high", by="slack:U0BOB0002")
+    root = client_of(cloud_app(config, store, runs), ROOT_ID)
+    before = snapshot(store, bob)
+    response = root.post(
+        "/api/settings/use-file", params={"scope": bob}, json={"keys": ["limits.effort"]}
+    )
+    assert response.status_code == 403, response.text
+    assert snapshot(store, bob) == before
+
+
 def test_a_null_value_takes_the_layers_override_away(tmp_path: Path) -> None:
     config, store, runs = setup(tmp_path)
     alice = client_of(cloud_app(config, store, runs), ALICE)

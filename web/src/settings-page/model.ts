@@ -44,12 +44,6 @@ export function sourceLabel(row: Pick<SettingRow, 'source' | 'locked'>): string 
   return source
 }
 
-/** Whether the layer on show sets the key itself (so it can be taken away, the layer below
- *  holding again). */
-export function setHere(row: Pick<SettingRow, 'source'>, scope: string): boolean {
-  return row.source !== null && row.source === scope.split(':')[0]
-}
-
 /** A value as one line of text: lists joined by commas, unset as an em dash. */
 export function shownValue(value: unknown): string {
   if (value === null || value === undefined) return '—'
@@ -59,9 +53,12 @@ export function shownValue(value: unknown): string {
 }
 
 /** What the editor's text means for a key of `type`; an Error naming the problem when it is no
- *  such value (the server checks again). An empty text takes the layer's value away (null). */
-export function parseValue(type: string | null, text: string): unknown {
+ *  such value (the server checks again). An empty text is no value (null), except for a list
+ *  that is one now (`shown`): it stays an empty list, which opens nothing (`chat.sources`), not
+ *  everything; taking a value away is Reset's. */
+export function parseValue(type: string | null, text: string, shown: unknown = null): unknown {
   const trimmed = text.trim()
+  if (trimmed === '' && type?.startsWith('list[') && Array.isArray(shown)) return []
   if (type === 'bool') {
     if (trimmed === 'true') return true
     if (trimmed === 'false') return false

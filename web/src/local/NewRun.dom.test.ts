@@ -59,26 +59,34 @@ async function start() {
   await act(async () => (container.querySelector('button[type="submit"]') as HTMLButtonElement).click())
 }
 
-test('network_default false: the box starts off, and a run asks for no network', async () => {
+test('network_default false: the box starts off (and cannot ask), and a run asks for no network', async () => {
   const submitted = await form({ data_sources: ['shop'], task_types: ['query'], config: CONFIG, network_default: false })
   expect(box().checked).toBe(false)
-  expect(box().disabled).toBe(false)
+  expect(box().disabled).toBe(true)
   await start()
   expect(submitted.at(-1)?.network).toBe(false)
 })
 
-test('network_default true: the box starts on', async () => {
+test('network_default true: the box starts on, and may be turned off', async () => {
   const submitted = await form({ data_sources: ['shop'], task_types: ['query'], config: CONFIG, network_default: true })
   expect(box().checked).toBe(true)
+  act(() => box().click())
+  await start()
+  expect(submitted.at(-1)?.network).toBe(false)
+})
+
+test("a stored layer's network over a server started without it: the box follows the settings", async () => {
+  const off = { ...CONFIG, network: false }
+  const submitted = await form({ data_sources: ['shop'], task_types: ['query'], config: off, network_default: true })
+  expect(box().checked).toBe(true)
+  expect(box().disabled).toBe(false)
   await start()
   expect(submitted.at(-1)?.network).toBe(true)
 })
 
-test("the server's 409 detail is shown when the box is turned on against it", async () => {
+test("the server's 409 detail is shown", async () => {
   const detail = 'the settings turn the network off here (sandbox.network = false): runs have no network'
-  await form({ data_sources: ['shop'], task_types: ['query'], config: CONFIG, network_default: false }, async () => Promise.reject(new Error(detail)))
-  act(() => box().click())
-  expect(box().checked).toBe(true)
+  await form({ data_sources: ['shop'], task_types: ['query'], config: CONFIG, network_default: true }, async () => Promise.reject(new Error(detail)))
   await start()
   expect(container.querySelector('[role="alert"]')?.textContent).toBe(detail)
 })

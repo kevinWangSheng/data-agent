@@ -33,7 +33,7 @@ const row = (key: string, patch: Partial<SettingRow>): SettingRow => ({
 const KEYS: SettingRow[] = [
   row('roles.main', { value: 'deepseek-flash', source: 'default', choices: ['deepseek-flash', 'deepseek-v4-pro'] }),
   row('limits.effort', { value: 'high', source: 'org', kind: 'behavior', editable: true }),
-  row('instructions.text', { value: 'Answer in euros.', source: 'channel', kind: 'behavior', editable: true }),
+  row('instructions.text', { value: 'Answer in euros.', source: 'channel', kind: 'behavior', editable: true, resettable: true }),
   row('limits.max_turns.query', { value: 50, source: 'file', type: 'int', editable: true }),
   row('sandbox.network', { value: false, source: 'policy', locked: true, type: 'bool' }),
   row('server.port', { value: 8765, source: 'default', kind: 'deployment', type: 'int' }),
@@ -226,6 +226,33 @@ describe('a save', () => {
     const detail = 'limits.max_budget_usd: 5 is over policy.max_budget_usd (2, /srv/config.toml)'
     await render(fakeAccount(ROOT, layer('org', { errors: [{ key: 'limits.max_budget_usd', detail }] })), 'org')
     expect(container.querySelector('[data-testid="settings-error"]')!.textContent).toContain(detail)
+  })
+
+  test('a locked key the layer still stores can be taken away, though not edited', async () => {
+    const keys = KEYS.map((r) => (r.key === 'sandbox.network' ? { ...r, resettable: true } : r))
+    const account = fakeAccount(ROOT, layer('org', { keys }))
+    await render(account, 'org')
+    expect(editorOf('sandbox.network')).toBeNull()
+    const reset = line('sandbox.network').querySelector('button') as HTMLButtonElement
+    expect(reset.textContent).toBe('Reset')
+    await act(async () => reset.click())
+    expect(account.calls).toContainEqual(['write', 'org', 'sandbox.network', null])
+  })
+
+  test('an answer for a layer no longer on show is dropped', async () => {
+    let answer: (layer: Layer) => void = () => {}
+    const account = fakeAccount(ALICE, layer(SALES), { writeSetting: () => new Promise<Layer>((resolve) => (answer = resolve)) })
+    container = document.createElement('div')
+    document.body.append(container)
+    root = createRoot(container)
+    const show = (scope: string) => root!.render(createElement(SettingsPage, { account, scope, onScope: () => {} }))
+    await act(async () => show(SALES))
+    await vi.waitFor(() => expect(line('instructions.text')).not.toBeNull())
+    await act(async () => (line('instructions.text').querySelector('button[type="submit"]') as HTMLButtonElement).click())
+    await act(async () => show('org'))
+    await vi.waitFor(() => expect(container.querySelector('nav [aria-current="page"]')?.textContent).toBe('Organisation'))
+    await act(async () => answer(layer(SALES, { keys: KEYS.map((r) => ({ ...r, value: 'from the channel' })) })))
+    expect(line('limits.effort').querySelector('input')!.value).toBe('high')
   })
 })
 
