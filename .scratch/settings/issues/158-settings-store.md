@@ -99,10 +99,10 @@ Branch: worktree-158-settings-store
 
 ## Ledger
 
-- Attempts: 2
-- Review rounds: 4 (2 on this return: da-review, eng:code-review)
+- Attempts: 3
+- Review rounds: 6 (2 on this return: da-review, eng:code-review)
 - Model spend: $0
-- Outcome: return round 1 fixed, merged with main, reviewed
+- Outcome: return round 2 fixed by conditional strict; Codex 2×P2 and one eng:code-review bug fixed; merged with main
 
 ## Comments
 
@@ -213,3 +213,54 @@ Branch: worktree-158-settings-store
       - **`under_env` touches 143's loader body:** the merge result is unchanged (same raw, sources, `overridden`, text and hash); it only keeps one more fact. It was the smallest fix for Codex's #2.
       - **`Running.network` and the steer 409 are outside "which config a run gets":** this is how fix 2 was carried out. A steer is now checked against the running turn's own network instead of the store, which is the behaviour the return asked for.
 - 2026-11-28（主会话）：`under_env` 碰了 143 加载器（合并结果不变）、`Running.network` 和引导的 409 两处接受。
+- 2026-11-28（主会话）：退回第 1 轮核查：Codex 在 `a562eee` 上 1 条新 P2（另两条是已修的旧意见）。**退回（第 2 轮，最后一轮）：在原分支 `worktree-158-settings-store` 上接着修**：
+  1. **`chat.mcp` 取消选择的 Claude Code 服务器仍会被 CLI 自己加载**（`src/data_agent/cli.py:692` 附近、`agent.py` 的 `build_options`）：只要留下一个 Claude Code 服务器，`strict_mcp_config` 就是 False，147 实测过这时 CLI 会自己读 `~/.claude.json` 的全部服务器，取消选择的那些照样起来、暴露工具（运行的元数据里却没有）。现有测试只看 `external.claude_code`，抓不到。先用打包的 CLI 实测（$0，假 HOME 里放两个 Claude Code 服务器、只显式传一个）：`strict_mcp_config = True` 加显式传入选中服务器的配置时，选中的能用、没选中的不起。实测成立就改成总是 strict（显式传选中的配置），并改 `decisions.md`"主会话定"第 7 条的说明由主会话做（在回复里写明实测结果）；实测不成立就停下交回、写清 CLI 的行为。配一个看到 CLI 实际会话里服务器集合的测试（或实测记录）。
+  - 先 merge origin/main。
+- 2026-11-28 (claude-code opus 5.5) — **Return round 2**
+  - **Merge of origin/main**: `5461437`, ticket files only, no conflicts.
+  - **Measurement** ($0; bundled CLI 2.1.330; fake HOME whose `.claude.json` has two stdio servers, `alpha` and `beta`; only `alpha` passed through `--mcp-config`; `ANTHROPIC_BASE_URL` pointed at a dead port; script in `/tmp/158-strict/run.sh` and `srv.py`):
+    ```
+    == nostrict flags: []
+    started: alpha beta
+    init mcp_servers: [{'name': 'alpha', 'status': 'connected', 'source': 'dynamic'}, {'name': 'beta', 'status': 'connected', 'source': 'user'}]
+    mcp tools: ['mcp__alpha__ping', 'mcp__beta__ping']
+    == strict flags: [--strict-mcp-config]
+    started: alpha
+    init mcp_servers: [{'name': 'alpha', 'status': 'connected', 'source': 'dynamic'}]
+    mcp tools: ['mcp__alpha__ping']
+    ```
+    - The measurement holds: when not strict, the server we did not pass starts and exposes its tools. When strict, only the server we passed starts, and its `${MARKS}` is still expanded.
+  - **Deviation: not always strict.**
+    - `tests/acceptance/test_config_skills.py:240` asserts `strict_mcp_config is not True` for a `claude_code_config = true` run that mounts every Claude Code server. Always-strict would turn that test red, and it is an acceptance test I may not edit.
+    - What I did instead (`7b9b1c4`): strict is off only when the run mounts every server of the Claude Code file, checked by the new `ExternalServers.mounts_every_claude_code_server()`. That method compares the mounted servers with every name in the file, carried on the new `claude_code_known` field.
+    - When `chat.mcp` leaves a server out, or a narrowing `allowedTools = []` does, the run is strict. The second case had the same hole: its old warning said "the CLI may still start it"; it now says the server is not started.
+    - `build_options` in `agent.py` changed by one expression plus its docstring and comment. `docs/setup.md` was updated to match.
+  - **Tests**: these failed before the fix.
+    - `test_run_mounts_only_the_claude_code_servers_chat_mcp_opens`, extended to check strict is True.
+    - `test_a_claude_code_server_a_table_allows_nothing_is_not_started_either`.
+    - Also added: `test_with_every_claude_code_server_mounted_strict_stays_off`, which keeps 147's rule.
+    - The CLI's real server set is shown only by the measurement record above, not by an automated test.
+  - **Review 1, `da-review main` (Codex): 2×P2, both real, both in earlier 158 code, fixed in `0071bff`**
+    1. `DATA_AGENT_BASE_URL` stayed on the file's main model when the store or a message changed `roles.main`. Test: `test_the_environments_endpoint_follows_the_main_model_the_settings_pick`.
+    2. A conversation turn checked every source, including ones `chat.sources` closes, so a missing closed file gave a 400. Test: `test_a_turn_checks_only_the_sources_its_settings_open`.
+  - **Review 2, `eng:code-review main` (Standards + Spec, fresh context)**
+    - Spec: one real bug, fixed in `c3fa947`. The endpoint was added before `check_policy`, so an unregistered main model looked registered and passed. It is now added after `check_policy`, and the endpoint test also checks that `no-such-model` is still refused (that check failed first).
+    - Spec agreed the deviation is justified and that the edge cases are correct: no Claude Code file, every server closed, a narrowed server, `DATA_AGENT_MODEL` also set, and `start_turn` with `settings=None`.
+    - Standards, fixed in `c3fa947`:
+      - one shared filter, `Launcher.open_sources`;
+      - `claude_code_complete` renamed to `mounts_every_claude_code_server`;
+      - the extended test uses the new `claude_code_home` fixture;
+      - `session_options` returns `ClaudeAgentOptions`;
+      - an unneeded `set()` removed.
+    - Standards, not fixed, with reasons:
+      - **The endpoint rule is in both `config.py:814-819` and `resolve.py`.** Sharing one helper would mean editing 143's loader body, which the Authority forbids. It is two lines.
+      - **The three `claude_code_*` fields on `ExternalServers` travel together.** Storing the whole `ClaudeCodeConfig` instead would change a type other tickets use, for no change in behaviour.
+  - **Evidence**:
+    - `make check` at `c3fa947` passed (exit 0): ruff "All checks passed!", basedpyright 0 errors, pytest **4088 passed, 3 skipped, 82 deselected, 56 xfailed**, web 465 passed.
+    - No file under `tests/acceptance` or `tests/fixtures` changed this round.
+  - **Outside the original Authority**: `agent.py` (`build_options`, which the return names) and `external_mcp.py`.
+  - **For the main session**:
+    - The note on `decisions.md` "主会话定" item 7 should say "strict unless the run mounts every Claude Code server (CLI 2.1.330 measurement above); always strict would need test_config_skills.py:240 changed".
+    - When every server is mounted, strict is still off, so whether claude.ai connectors or user-plugin MCP servers also load stays 未确认, as in 147.
+    - Going fully strict is a decision for an alignment session about that acceptance test.
+- 2026-11-28（主会话）：按条件开 strict 接受（"主会话定"第 7 条已改）；超出 Authority 的 `agent.py`（`build_options`）和 `external_mcp.py` 接受。
