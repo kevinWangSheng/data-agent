@@ -20,14 +20,35 @@ from fastapi.responses import (
     FileResponse,
     JSONResponse,
     PlainTextResponse,
+    RedirectResponse,
     Response,
     StreamingResponse,
 )
 from pydantic import BaseModel, ConfigDict
+from starlette.requests import cookie_parser
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from data_agent.config import EffectiveConfig, default_config, resolve_git
 from data_agent.git_sources import GitSources
+from data_agent.settings.access import ADMIN, Access, Identity, slack_person, slack_workspace
+from data_agent.settings.login import (
+    CALLBACK_PATH,
+    COOKIE,
+    LOGIN_PATH,
+    LOGOUT_PATH,
+    MAX_AGE,
+    STATE_COOKIE,
+    STATE_SECONDS,
+    TOKEN_PATH,
+    Login,
+    SignInFailed,
+    States,
+    same_token,
+    sign,
+    slack_identity,
+    verify,
+)
+from data_agent.settings.resolve import Where
 from data_agent.settings.store import Store
 from data_agent.web.conversations import Conversations
 from data_agent.web.launcher import TASK_TYPES, Launcher, Refused, StartRun
@@ -51,6 +72,8 @@ NOT_BUILT = (
 # How often a stream looks for new events, and how long it stays silent before a keepalive.
 POLL_SECONDS = 0.25
 KEEPALIVE_SECONDS = 15.0
+
+log = logging.getLogger(__name__)
 
 
 class Submit(BaseModel):
@@ -134,17 +157,42 @@ UNAUTHORIZED = (
 )
 
 
+SIGN_IN = "sign in (a session cookie) or send Authorization: Bearer <DATA_AGENT_ADMIN_TOKEN>"
+# Who a request is without a credential to check (local mode, settings detail 12).
+LOCAL = ADMIN
+
+
 def authorized(headers: Mapping[str, str], admin_token: str) -> bool:
     """Whether a request's headers carry the admin token: `Authorization: Bearer <token>`, the
     scheme in any case, the token compared whole in constant time. An empty token lets no one
-    in. The one place a request's credential is checked: settings ticket 159 adds the session
-    cookie here."""
-    if not admin_token:
-        return False
+    in."""
     scheme, _, given = headers.get("authorization", "").partition(" ")
-    if scheme.lower() != "bearer" or not given:
+    if scheme.lower() != "bearer":
         return False
-    return hmac.compare_digest(given.encode(), admin_token.encode())
+    return same_token(given, admin_token)
+
+
+def identity_of(
+    headers: Mapping[str, str], admin_token: str, login: Login | None = None
+) -> Identity | None:
+    """Who a request is; None when it carries no good credential. The one place a request's
+    credential is checked: the admin token as a bearer (`authorized`), the organisation admin;
+    with `login` (cloud mode, settings ticket 159), else the session cookie (`login.verify`), of
+    a Slack workspace the config still lists."""
+    if authorized(headers, admin_token):
+        return ADMIN
+    if login is None:
+        return None
+    value = cookie_parser(headers.get("cookie", "")).get(COOKIE)
+    if not value:
+        return None
+    identity = verify(value, login.session_key, admin_token)
+    if identity is None or identity.org_admin:
+        return identity
+    teams = login.slack.teams if login.slack is not None else frozenset[str]()
+    if identity.workspace not in {slack_workspace(team) for team in teams}:
+        return None
+    return identity
 
 
 def is_api(path: str) -> bool:
@@ -152,13 +200,15 @@ def is_api(path: str) -> bool:
 
 
 class RequireToken:
-    """ASGI middleware: every `/api` request without the admin token (`authorized`) is answered
-    401 before any route, body or id is looked at. `/healthz`, the UI's page and `/assets/*`
-    are served without a credential (the sign-in page must open, settings 159 and 160)."""
+    """ASGI middleware: every `/api` request without a credential (`identity_of`) is answered
+    401 before any route, body or id is looked at; one with it carries its `Identity` as
+    `request.state.identity`. `/healthz`, `/auth/*`, the UI's page and `/assets/*` are served
+    without a credential (the sign-in page must open, settings 159 and 160)."""
 
-    def __init__(self, app: ASGIApp, admin_token: str) -> None:
+    def __init__(self, app: ASGIApp, admin_token: str, login: Login | None = None) -> None:
         self.app = app
         self.admin_token = admin_token
+        self.login = login
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] == "http" and is_api(scope["path"]):
@@ -166,15 +216,38 @@ class RequireToken:
                 name.decode("latin-1").lower(): value.decode("latin-1")
                 for name, value in scope["headers"]
             }
-            if not authorized(headers, self.admin_token):
+            identity = identity_of(headers, self.admin_token, self.login)
+            if identity is None:
                 response = JSONResponse(
-                    {"detail": UNAUTHORIZED},
+                    {"detail": UNAUTHORIZED if self.login is None else SIGN_IN},
                     status_code=401,
                     headers={"WWW-Authenticate": "Bearer"},
                 )
                 await response(scope, receive, send)
                 return
+            scope.setdefault("state", {})["identity"] = identity
         await self.app(scope, receive, send)
+
+
+def identity(request: Request) -> Identity:
+    """The request's `Identity` (`RequireToken`); `LOCAL` when no credential is asked."""
+    found = getattr(request.state, "identity", None)
+    return found if isinstance(found, Identity) else LOCAL
+
+
+def who(person: Identity, access: Access | None = None) -> dict[str, Any]:
+    """`GET /api/me`'s answer: `{"user", "workspace", "org_admin"}`; without `access`, only
+    `person.org_admin` makes an admin."""
+    admin = access.is_org_admin(person) if access is not None else person.org_admin
+    return {"user": person.user, "workspace": person.workspace, "org_admin": admin}
+
+
+def where_of(person: Identity) -> Where | None:
+    """Where a web run of `person` is (settings detail 5): org < their workspace < their own
+    layer; None (the org layer) for the admin token and local mode."""
+    if person.user is None:
+        return None
+    return Where(workspace=person.workspace, user=person.personal_scope())
 
 
 def create_app(
@@ -186,6 +259,8 @@ def create_app(
     network: bool | None = None,
     store: Store | None = None,
     admin_token: str | None = None,
+    login: Login | None = None,
+    access: Access | None = None,
     git: GitSources | None = None,
     refresh_seconds: float | None = None,
 ) -> FastAPI:
@@ -203,11 +278,15 @@ def create_app(
     ticket 158), whose layers over `config` each run gets as they are when it starts (None: the
     config alone). With `admin_token` (`data-agent web` in cloud mode or off the loopback
     address, cloud-deploy ticket 153), every `/api` request must carry it as a bearer
-    (`RequireToken`); an empty one lets no request in. None: no credential is asked.
-    `GET /healthz` answers `{"ready": true}` either way. With `git` (the puller of `config`'s git
-    values, already pulled, ticket 154) and `refresh_seconds` (`[server].refresh`), the app
-    pulls them again at that interval while it serves (`refresh_git`); a run gets the store's
-    layers over the config of the latest pull."""
+    (`RequireToken`); an empty one lets no request in. None: no credential is asked, and every
+    request is the organisation admin (`LOCAL`). With `login` too (cloud mode, settings ticket
+    159), people sign in (`add_login`) and a session cookie stands for the bearer; a run from the
+    web gets the settings of the person who asks (`where_of`). `access`: the permission check
+    `GET /api/me` and the settings page (ticket 160) ask (None: no Slack client, `[server]
+    .org_admins` only). `GET /healthz` answers `{"ready": true}` either way. With `git` (the
+    puller of `config`'s git values, already pulled, ticket 154) and `refresh_seconds`
+    (`[server].refresh`), the app pulls them again at that interval while it serves
+    (`refresh_git`); a run gets the store's layers over the config of the latest pull."""
     config = default_config() if config is None else config
     if network is None:
         network = config.value("sandbox.network") is not False
@@ -248,13 +327,22 @@ def create_app(
         await to_thread.run_sync(launcher.shutdown)
 
     app = FastAPI(title="data-agent", lifespan=lifespan)
+    access = Access(config, {}) if access is None else access
     if admin_token is not None:
-        app.add_middleware(RequireToken, admin_token=admin_token)
+        app.add_middleware(RequireToken, admin_token=admin_token, login=login)
+        if login is not None:
+            add_login(app, login, admin_token)
     app.state.runs = runs
     app.state.conversations = conversations
     app.state.services = services
+    app.state.access = access
 
     summary = config_summary(config, network)
+
+    @app.get("/api/me")
+    def me(request: Request) -> dict[str, Any]:
+        """Who the request is: `{"user", "workspace", "org_admin"}`."""
+        return who(identity(request), access)
 
     @app.get("/api/options")
     def options() -> dict[str, Any]:
@@ -292,11 +380,13 @@ def create_app(
         return JSONResponse({"events": [event for event in events if event["seq"] > after]})
 
     @app.post("/api/runs", status_code=201)
-    async def submit(body: Submit) -> dict[str, str]:
-        """Starts a run; the data source is named, never given as a connection."""
+    async def submit(body: Submit, request: Request) -> dict[str, str]:
+        """Starts a run, with the settings of the person who asks (`where_of`); the data source
+        is named, never given as a connection."""
+        where = where_of(identity(request))
         try:
             run_id = await to_thread.run_sync(
-                partial(launcher.submit, network=body.network),
+                partial(launcher.submit, network=body.network, where=where),
                 body.task,
                 body.task_type,
                 body.data_source,
@@ -331,11 +421,13 @@ def create_app(
         return {"id": await to_thread.run_sync(conversations.create)}
 
     @app.post("/api/conversations/{conversation}/messages")
-    async def send(conversation: str, body: Message) -> JSONResponse:
-        """A new turn (201) when none is running, else a steer into the running one (202)."""
+    async def send(conversation: str, body: Message, request: Request) -> JSONResponse:
+        """A new turn (201) when none is running, else a steer into the running one (202). A new
+        turn has the settings of the person who sends it (`where_of`)."""
+        where = where_of(identity(request))
         try:
             sent = await to_thread.run_sync(
-                conversations.send, conversation, body.text, body.network
+                conversations.send, conversation, body.text, body.network, where
             )
         except Refused as exc:
             raise HTTPException(exc.status, exc.detail) from exc
@@ -357,6 +449,90 @@ def create_app(
 
     serve_ui(app, ui_dir)
     return app
+
+
+def add_login(app: FastAPI, login: Login, admin_token: str) -> None:
+    """The sign-in routes (settings ticket 159; data_agent.settings.login), registered before
+    `serve_ui`, whose catch-all route would take them:
+
+    - `POST /auth/token` `{"token": ...}`: the admin token gives an organisation admin's session
+      (200); anything else 401. The body is read here, never echoed back.
+    - `POST /auth/logout`: the session cookie cleared.
+    - With Sign in with Slack (`login.slack`): `GET /auth/slack/login` redirects to Slack with
+      a fresh one-time `state`; `GET /auth/slack/callback` checks the state (400), has Slack
+      complete the sign-in, refuses a workspace the config does not list (403) and otherwise
+      sets the session and redirects to `/`. Only a sign-in that succeeds sets a cookie."""
+    states = States()
+
+    def signed_in(person: Identity, response: Response) -> Response:
+        response.set_cookie(
+            COOKIE,
+            sign(person, login.session_key, admin_token),
+            max_age=MAX_AGE,
+            path="/",
+            secure=True,
+            httponly=True,
+            samesite="lax",
+        )
+        return response
+
+    @app.post(TOKEN_PATH, include_in_schema=False)
+    async def token_login(request: Request) -> Response:
+        try:
+            body = await request.json()
+        except ValueError:
+            body = None
+        given = body.get("token") if isinstance(body, dict) else None
+        if not isinstance(given, str) or not same_token(given, admin_token):
+            return JSONResponse({"detail": "wrong token"}, status_code=401)
+        return signed_in(ADMIN, JSONResponse(who(ADMIN)))
+
+    @app.post(LOGOUT_PATH, include_in_schema=False)
+    def logout() -> Response:
+        response = JSONResponse({"signed_out": True})
+        response.delete_cookie(COOKIE, path="/", secure=True, httponly=True, samesite="lax")
+        return response
+
+    slack = login.slack
+    if slack is None:
+        return
+
+    @app.get(LOGIN_PATH, include_in_schema=False)
+    def slack_login() -> Response:
+        state = states.issue()
+        response = RedirectResponse(slack.authorize_url(state), status_code=302)
+        # Binds the state to this browser (login CSRF); left to expire, as the state is used
+        # once on the server, so the callback sets nothing but the session.
+        response.set_cookie(
+            STATE_COOKIE,
+            state,
+            max_age=STATE_SECONDS,
+            path=CALLBACK_PATH,
+            secure=True,
+            httponly=True,
+            samesite="lax",
+        )
+        return response
+
+    @app.get(CALLBACK_PATH, include_in_schema=False)
+    async def slack_callback(request: Request, code: str = "", state: str = "") -> Response:
+        started = request.cookies.get(STATE_COOKIE, "")
+        # This browser's own state first: another's callback URL does not use the state up.
+        same_browser = bool(state) and hmac.compare_digest(started.encode(), state.encode())
+        if not same_browser or not states.take(state):
+            raise HTTPException(400, "this sign-in was not started here, or took too long")
+        if not code:
+            raise HTTPException(400, "Slack sent no code")
+        try:
+            user, team = await slack_identity(slack, code)
+        except SignInFailed as exc:
+            log.warning("Sign in with Slack failed: %s", exc)
+            raise HTTPException(400, "Slack did not complete the sign-in") from None
+        if team not in slack.teams:
+            log.info("Sign in with Slack refused: workspace %s is not this server's", team)
+            raise HTTPException(403, "this Slack workspace is not one this server serves")
+        person = slack_person(user, team)
+        return signed_in(person, RedirectResponse("/", status_code=303))
 
 
 def serve_ui(app: FastAPI, ui_dir: Path) -> None:

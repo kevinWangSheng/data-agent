@@ -1,10 +1,10 @@
 # 159 — 平台身份：Sign in with Slack、Slack 角色与频道成员、管理令牌、按 S1 的权限检查、浏览器会话
 
-Status: ready-for-agent
+Status: done
 Blocked by: cloud-deploy 153, 157, 158
 Spec: ../spec.md（Implementation Decisions"作用域与权限（S1、S2、S5、S6）""网页登录（S5、S6）"）
-Claimed by: —
-Branch: —
+Claimed by: claude (2026-11-28)
+Branch: worktree-159-platform-identity
 
 ## Goal
 
@@ -94,11 +94,11 @@ Branch: —
 
 ## Ledger
 
-- Attempts: 0
-- Review rounds: 0
-- Model spend: $0 (data-agent model calls only, read from run event files; Claude Code / Codex subscription usage is not recorded)
-- Outcome: — (accepted | returned)
-- Human review minutes: — (filled by the human at merge, optional)
+- Attempts：1
+- Review rounds：2（Codex 1 轮、eng:code-review 1 轮，各修一次，没有超过 2 轮）
+- Model spend：$0
+- Outcome：—
+-
 
 ## Comments
 
@@ -106,3 +106,76 @@ Branch: —
 - 2026-11-27（主会话）：按"建 settings 工单时主会话定的细节"第 1、5、7、12、13 条改票：Blocked by 加 158；`DATA_AGENT_ADMIN_TOKEN` 同时是 bearer；签名密钥 `DATA_AGENT_SESSION_KEY`、OIDC 变量、`[server].public_url`；local 不发 Cookie；网页运行按登录的人解析设置；用 `im` extra 的 slack_sdk。去掉"签名密钥等没定"的停止条件。
 - 2026-11-28（主会话）：按 151 契约复核补：151 的 cloud 测试不能被 public_url 必填打破。
 - 2026-11-28（主会话）：按 157 合并前契约复核补（键、lifespan、角色表）。
+- 2026-11-28（工单 agent；分支 `worktree-159-platform-identity`，`1a3e7e2`…`0039ff4`）：
+  **1. `make check`**（最后一次，在 `0039ff4` 上）：exit 0。ruff、格式、basedpyright 都通过（0 errors）。pytest `4158 passed, 3 skipped, 82 deselected, 32 xfailed`。web 32 个测试文件、465 条全部通过。
+
+  **2. 验收测试**：`uv run pytest tests/acceptance/test_settings_permissions.py tests/acceptance/test_settings_login.py -v` 结果是 `26 passed`。`git diff main...HEAD -- tests/acceptance tests/fixtures` 只有删除行：2 处 `TICKET_159 = pytest.mark.xfail(...)` 的定义、21 个 `@TICKET_159`，以及删掉定义后多出的 2 个空行（ruff 的 import 排序要求删）。
+
+  **3. 不调模型的真实运行（$0）**：本机起一个 cloud 配置的服务器（`mode = "cloud"`，监听 127.0.0.1:18765），只设随机生成的 `DATA_AGENT_ADMIN_TOKEN` 和 `DATA_AGENT_SESSION_KEY`，用 `curl` 走一遍：
+
+  | 请求 | 结果 |
+  |---|---|
+  | `GET /api/runs`，不带凭据 | `401`，`www-authenticate: Bearer` |
+  | `POST /auth/token`，令牌错 | `401 {"detail":"wrong token"}`，不发 Cookie |
+  | `POST /auth/token`，令牌对 | `200 {"user":null,"workspace":null,"org_admin":true}` |
+  | `GET /api/runs`，只带 Cookie | `200 []` |
+  | `GET /api/me`，只带 Cookie | `{"user":null,"workspace":null,"org_admin":true}` |
+
+  令牌换会话时的响应头（值已打码）：
+  `set-cookie: data_agent_session=<redacted>; HttpOnly; Max-Age=604800; Path=/; SameSite=lax; Secure`
+
+  服务器日志和 Cookie 文件里，令牌和签名密钥原文各出现 0 次；服务器正常退出。
+
+  **4. 审查**
+
+  `da-review main`（Codex）提了 2 条，都属实，已修，各配一个修复前会失败的测试：
+  - **P1 登录 CSRF**：别人的回调地址在另一个浏览器打开，会让那个浏览器登成别人。现在发起登录时用一个 Cookie `data_agent_sign_in`（只发往回调路径、10 分钟、HttpOnly/Secure/Lax）把 `state` 绑到发起的浏览器。先核对 Cookie，再用掉 `state`，所以别人拿来的回调地址也用不掉本人的 `state`。
+  - **P2**：非 ASCII 的会话 Cookie 会导致 500。现在先按 base64url 的形状校验，不对就 401。
+
+  `eng:code-review main`（Standards 和 Spec 两个子 agent）：
+  - 修了：Slack 超时或连不上时回调不再 500，而是 400，错误文字只带异常类型名；组织管理员身份 `ADMIN`、`slack_person`、`slack_workspace`、`/api/me` 的返回体各收成一处定义，消掉重复写法。
+  - 不修，理由如下：
+    - **网页运行的可见性**：已登录的工作区成员现在能看到、取消、插话到所有运行（`/api/runs`、事件流、cancel、给别人的对话发消息）。这归 162（细节 4、18，本工单写明"会话查看是 162 的"），属于计划内的后续，不是遗漏。但 162 合入前这是真实暴露，见下面"需要你注意的"。
+    - `/openapi.json`、`/docs`、`/redoc`（主会话定 11）：定为保持不要凭据。153 的 `test_the_api_schema_pages_hold_no_route_secret` 钉住了这个行为；页面里只有路由形状，新的 `/auth/*` 路由都没进 schema。
+    - 没有 OIDC `nonce`：身份只从 `openid.connect.userInfo` 读，不读 id_token（契约 5），用不上。
+    - 角色和成员缓存不清旧条目：条目数受一个工作区的人数和频道数限制，过期后会重查。
+    - `bot_section` 去掉 `team_id` 再交给 IM 配置：`im/` 不在本工单 Authority 内，161 做多工作区时一并处理。
+    - `Login` 和管理令牌成对传参、`web_login` 放在 `cli.py`：沿用 153 在 `cli.py` 做启动检查的位置，属于风格取舍。
+    - 多工作区的映射（`teams`、按工作区的客户端）：S5 和细节 6 已定要多工作区。
+
+  **5. 本工单自定的规则**（记进 decisions.md 供人事后看，人可推翻）：
+  - 组织管理员（`[server].org_admins`、管理令牌、local 模式）能改组织层、所有工作区层和频道层，但不能改别人的个人层。
+  - 不在某个频道里的 Slack 工作区管理员，也能改该频道的行为类键。
+  - Discord 和 Telegram 频道的行为类键只有组织管理员能改；本人可改自己的个人层。
+  - 登录来源工作区和要改的作用域不一致时，直接拒绝，不查 Slack。
+  - 被删除的 Slack 用户算非管理员。Slack 出错时一律拒绝，且不缓存。
+  - 登录和会话 Cookie 只在 cloud 模式开。local 模式监听非本机地址（153 的情形）仍只认 bearer，不发 Cookie。
+  - 管理令牌换来的会话里存的是令牌的密钥指纹，不是令牌；换令牌后旧会话失效。
+  - 配置里已不登记的工作区，它的会话失效。
+  - `chat.require_mention` 是本工单先加进 schema 的（类型是 bool、没有默认值、算行为类），因为验收测试要它。它原归 161（细节 8），但 157 契约写了"谁先要谁加"。不给默认值，是为了不改变生效配置的哈希和快照；161 接着用。
+  - 测试改动（都在允许范围内）：`tests/test_server_mode.py` 的 cloud 辅助函数补设 `DATA_AGENT_SESSION_KEY`；`tests/test_web_trace.py` 里 `create_app` 的替身补上 `login`、`access` 两个参数。
+  **部署后的真实检查（交主会话，接了真实 Slack 应用后）**：
+  1. 在 Slack 应用的 OAuth & Permissions 里加重定向地址 `<public_url>/auth/slack/callback`，开启 OpenID 的 `openid`、`profile` 两个 scope。部署时设好上表的变量，在 `[im.slack]` 里写上 `team_id`。然后浏览器打开 `<public_url>/auth/slack/login`，应跳到 Slack 授权页，回来后进入 `/`。再用 `curl -s <public_url>/api/me -H "Cookie: data_agent_session=<浏览器里的值>"` 确认返回的 `workspace` 是 `workspace:slack:<team_id>`。
+  2. 用另一个工作区的账号走同样流程，应得到 403，且不发 Cookie。
+  3. 工作区管理员和普通成员各登录一次，看 `/api/me`。设置页的写接口归 160，合入前能改哪些键只能这样验：
+     ```
+     da-remote 'cd <部署目录> && uv run python -c "import asyncio; from data_agent.settings.access import Access, Identity; ..."'
+     ```
+     或者等 160 合入后用它的 API。`users.info` 和 `conversations.members` 要求 bot token 有 `users:read`、`channels:read`（私有频道还要 `groups:read`）。
+- 2026-11-28（主会话）：第 5 条自定规则接受（`decisions.md`"主会话定"第 17 条）；162 合入前的可见性暴露按第 16 条处理（先合 159，162 合入前 cloud 部署不接 Slack 登录，写进 `docs/deploy.md`，归 160）。
+- 2026-11-28（工单 agent 交回，主会话抄）**给 `docs/deploy.md` 的新增键和环境变量**（160 照这张表写）：
+
+| 名字 | 用途 | 缺了或不对时 |
+|---|---|---|
+| `DATA_AGENT_SESSION_KEY` | 签网页会话的密钥；cloud 必填 | 退出 2：`cloud mode needs DATA_AGENT_SESSION_KEY set: the key web sessions are signed with (a long random string)` |
+| `DATA_AGENT_SLACK_OIDC_CLIENT_ID` | Slack 应用的 OpenID client id；cloud 且有 `[im.slack]` 时必填 | 退出 2：`Sign in with Slack needs DATA_AGENT_SLACK_OIDC_CLIENT_ID set: the Slack app's OpenID Connect client (Basic Information > App Credentials)` |
+| `DATA_AGENT_SLACK_OIDC_CLIENT_SECRET` | 同上，client secret | 同上，点名这个变量 |
+| `[server].public_url` | 浏览器访问服务器的 https 地址；回调地址是 `<public_url>/auth/slack/callback`；只在接了 Slack 登录时必填 | 退出 2：`[server].public_url: Sign in with Slack needs the https address browsers reach this server at (its callback is <public_url>/auth/slack/callback)` |
+| `[im.slack].team_id` | 允许登录的 Slack 工作区（`T...`）；cloud 且有 `[im.slack]` 时必填 | 退出 2：`[im.slack].team_id: cloud mode signs people in with Slack and needs the team id of the workspace (T...) whose people may sign in` |
+| `[policy].behavior_admins_only` | 设为 true 时，频道的行为类键只有工作区管理员能改 | — |
+| 没装 `im` extra 却配了 Slack 登录 | — | 退出 2：`Sign in with Slack needs slack_sdk: install data-agent with its im extra (data-agent[im])` |
+
+另外两点：
+- 运行子进程拿不到这些变量（会话密钥、两个 OIDC 变量），也拿不到管理令牌。
+- 部署文档要写明：Cookie 总是带 `Secure`，所以 cloud 必须经 https 访问。没接 Slack 时不强制填 `public_url`，如果用 http 访问，浏览器会悄悄丢掉 Cookie，令牌登录就不成功。
+- 2026-11-28（主会话）：CI 绿、Codex 无意见（`0039ff4`）。PR #167 squash 合并（`4c13999f8be38ca0153bdc075761010572937f6d`）。Status done。真实 Slack 应用的登录检查等部署时做（见上）。

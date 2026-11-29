@@ -95,11 +95,10 @@ Branch: worktree-154-git-context
 
 ## Ledger
 
-- Attempts: 3
-- Review rounds: 6
+- Attempts: 5
+- Review rounds: 8
 - Model spend: $0
-- Outcome: 退回第 2 轮的一条已修（路径按键查类型，三条路径都查）；本轮两道审查：da-review 无问题，eng:code-review 修了 4 处风格问题；等 PR 审查
-- Human review minutes: —
+- Outcome: launcher.py's two places and the store refusal done, each with a test that failed first; eng:code-review fixes in; make check green. The image check on the server and the stale-seed open point are with the main session.
 
 ## Comments
 
@@ -267,3 +266,66 @@ Branch: worktree-154-git-context
     3. 再提交一次，`docs/` 恢复成目录，`notes.md` 换成目录。过了刷新间隔后，`current` 不变，notes 仍是 `notes v1`。日志：`ERROR: … notes.md is no file; still using the previous pull`。
     4. 单独跑 `data-agent run`，首次拉取同一个提交，exit=2：`<R>/config.toml: instructions.files: git pull of file://<R>/remote/context@main: notes.md is no file`。`~/.data-agent/cache/git` 下没留下任何拉取。
 - 2026-11-28（主会话）：155（`67f2c3c`）和 158（`90d25e4`）已合入，本分支和 main 在 `cli.py`、`config.py`、`web/app.py` 冲突。**接着做：合并 origin/main、解冲突**（158 的设置存储、按作用域解析、`open_sources` 与本工单的 git 拉取、刷新、`resolve_git` 两边都保留；git 值解析成本地路径后再交给设置解析），并在 `Dockerfile` 产品阶段装 `git`、改 `docs/deploy.md`：第 113 行"见后续"改成 git 来源的写法（地址、令牌变量、`[server].refresh`）、第 217 行"镜像里没有 `git`"删掉。不算退回轮次。
+- 2026-11-28 (merge round, not a return round): merged origin/main (155 `67f2c3c`, 158 `90d25e4`), commit `d3018c8`.
+  - Conflict resolution:
+    - config.py: kept both sides' schema keys (`refresh`, `git_token`, `db_path`, `org_admins`) and both `EffectiveConfig` fields (`git`, `under_env`).
+    - web/app.py: create_app takes both `store` and `git`/`refresh_seconds`.
+    - cli.py:
+      - `run_config` now pulls git before `apply_store`, because 158's `rebuilt` drops the `git` field.
+      - The 158 functions (`run_settings_of`, `open_servers`, store opening) are all kept.
+      - `config show` is `shown_git` followed by `show_settings`.
+  - Problem the conflicts didn't show: the store's org layer is seeded from the files' `skills.dirs` and `instructions.files` as written, so resolution puts the raw git URL back over the pull's path. Reproduced: the run got `org` + `git+file://…`; mismatches were false.
+    - Fix inside Authority: `config.with_pulls` swaps in the latest pull's path after the layers apply (the store keeps the value as written; a pull's path goes stale on refresh and prune deletes it).
+    - `file_value` returns the git value as written.
+    - Wired into `stored_settings` (`data-agent run`) and `show_settings`.
+    - Tests: `test_the_layers_over_a_pulled_config_get_its_paths`, `test_config_show_with_a_store_gives_the_servers_pull`, `test_a_run_whose_store_was_seeded_from_its_git_values_reads_their_pull`. The first two failed before the fix (the third was stubbed: run exit 2 `org: instructions.files: no instructions file git+file://…`).
+  - Dockerfile: product stage `apt-get install --no-install-recommends git`.
+  - docs/deploy.md:
+    - Removed the git-sources line from "see later"; new "上下文从 git" section (address syntax, path type per key, pull/refresh/failure behaviour, `${VAR}` token and GIT_ASKPASS, `config show`).
+    - Added the git token variable to the secrets table.
+    - Removed the "no git in the image" known limitation.
+  - make check: ruff All checks passed; 575 files already formatted; basedpyright 0 errors; pytest 4192 passed, 3 skipped, 51 xfailed; web 465 passed; exit=0 (runs/154/make-check-merge.txt). test_cloud_git_sources / test_git_sources / test_settings_* / test_deploy / acceptance test_settings*: 202 passed, 51 xfailed, no XPASS.
+  - da-review main (runs/154/da-review-merge.txt), both points confirmed against the code:
+    - P1: `Launcher.settings` doesn't apply `with_pulls`, so web runs get the raw git URL and clone their own copy.
+    - P2: `Launcher.submit` reads the settings and source before taking `self.lock`; a refresh in between lets prune delete the checkout the run is about to use. Conversation turns already read under the lock.
+  - Blocked: both fixes are in web/launcher.py, outside Authority, and this branch never touched it. Proposal:
+    - (1) launcher.py:195 becomes `opened(with_pulls(resolve(self.config, self.store, where).config, self.config))`; remove the xfail on `test_a_web_run_with_a_seeded_store_gets_the_pull_paths` (passes once the change is in, checked by monkeypatch).
+    - (2) In `submit`, move `with self.lock:` up to cover `self.settings(where)` and `self.check(...)` (neither takes the lock, no deadlock), and add a test.
+  - Open point for the main session: a git value set only in a store layer (not in the files) is never pulled by the server; with_pulls leaves it as written. Is that allowed or refused at write time? No contract decides it.
+  - Not done this round: eng:code-review; real web run; image built and checked on the server.
+- 2026-11-28（主会话）：授权本工单改 `src/data_agent/web/launcher.py` 这两处（主会话扩 Authority）：(1) `Launcher.settings` 套 `with_pulls`，去掉 `test_a_web_run_with_a_seeded_store_gets_the_pull_paths` 的 xfail；(2) `submit` 把 `with self.lock:` 上移盖住读设置和检查，配测试。开放问题由主会话定（`decisions.md`"主会话定"第 15 条）：只在存储层（没在文件里）写的 git 值，写入时拒绝（`Store.set` 和设置 API 报错，点名键：git 来源只能写在部署层的配置文件里）。**接着做以上三条**，再 `eng:code-review main`，然后交回。不算退回轮次。
+- **2026-11-28 (ticket agent, claude-code opus 5.5; this round is not a return round)**: did the three items from the main session's last Comment.
+  - **Implementation** (`20ba17b`):
+    1. `web/launcher.py` `Launcher.settings`: now returns `opened(with_pulls(resolve(self.config, self.store, where).config, self.config))`. The xfail on `test_a_web_run_with_a_seeded_store_gets_the_pull_paths` is removed and the test body is unchanged. Before the fix the run's config file held the raw `git+file://…`.
+    2. `Launcher.submit`: `with self.lock:` now covers `settings`, `network_for` and `check`, the same order `Conversations.send` already uses. This closes the gap where a refresh between reading the settings and starting the run could prune the pull the run was about to use.
+       - New test `test_a_web_run_reads_its_settings_and_source_under_the_lock`. Before the fix it failed with `('settings', False)`.
+       - Nothing inside the block takes the lock again, so it cannot deadlock (checked by the Standards reviewer).
+    3. `settings/store.py` `Store.set`: refuses a git value in any scope, naming the key: `<key>: a git source is set only in the deployment's config files, which the server pulls; the settings store takes a local path` (decisions.md 主会话定 item 15).
+       - `seed` and `use_file` still store the files' git values as written, and `with_pulls` swaps in the latest pull's path.
+       - `sources.*.docs` is not a settings key, so the store already refused it.
+       - New test `test_the_store_refuses_a_git_value_naming_its_key`, run for org and `workspace:slack:…` against `skills.dirs` and `instructions.files`. Before the fix it did not raise.
+       - The assertion I added last round that wrote a git value with `store.set` is deleted; it was my own test, not an acceptance test.
+  - **Review: `eng:code-review main`** (Standards and Spec sub-agents, run on `20ba17b`):
+    - Spec: items (1)–(3) are all met and nothing is out of scope.
+    - Standards: no hard violations. Fixed in `e4b2376`:
+      - The store now checks the key is a settings key before checking for a git value, so a key that isn't a settings key keeps its old error message.
+      - The git-value check (`is_git_key` + `is_git_value`) was repeated in the store and in `with_pulls`; both now call one helper, `config.holds_git_value`.
+      - The lock test now also covers `network_for`.
+  - **Not fixed, and why:**
+    - The settings HTTP API (159/160) does not exist yet. The refusal is in `Store.set`, so the API is covered as long as 159/160 write through it.
+    - The lock now also covers the sqlite store read, so a slow write can briefly block `cancel` and `watch`. Conversation turns already work this way.
+    - `prepare` and `config_args` are not separately tested under the lock (the test stubs `launch`). They run inside the same `with` block, and `launch` is documented as called with the lock held.
+  - **Open point for the main session** (existed before this round): `seed` runs only when the store is first created. If an operator later changes a git value's URL or ref in the files, the org layer still holds the old one. The server doesn't pull it, so `with_pulls` passes the raw `git+…` through to the run, and `resolve`'s mismatches note shows it without stopping it.
+    - This conflicts with item 15's "服务器只拉文件里的" (the server pulls only what is in the files).
+    - Choices: handle it in a follow-up ticket (refuse or replace stale seeded git values at resolve time), or document "after changing a git value, run use_file".
+    - The branch in `with_pulls` that keeps an unpulled value as written stays for this case.
+  - **`make check`** (code at `e4b2376`, output in `runs/154/make-check-r6.txt`):
+    - ruff: All checks passed; format: 575 files already formatted.
+    - basedpyright: 0 errors.
+    - pytest: 4198 passed, 3 skipped, 50 xfailed.
+    - web: 465 passed.
+    - exit=0.
+    - The run on `20ba17b` (`runs/154/make-check-r5.txt`) had the same result.
+  - **`uv run pytest tests/test_git_sources.py tests/acceptance/test_cloud_git_sources.py -q`**: 95 passed.
+  - **Not done:** `da-review` was not run this round (it was not in the instructions). No real web run and no image check on the server yet.
+- 2026-11-28（主会话）：开放问题由主会话定（`decisions.md`"主会话定"第 15 条补完）：git 值永远以部署层文件为准，存储里播种的 git 值副本在解析时忽略（文件里改了 git 地址或 ref 不需要 `use_file`）。159 已合入（PR #167），本分支在 `cli.py`、`web/app.py` 冲突。**接着做**：(1) 合并 origin/main、解冲突（159 的登录、`Access`、`login`/`access` 参数和 Cookie 与本工单的 `git`/`refresh_seconds` 两边都保留）；(2) 解析时对 git 键忽略存储层的值、用文件的（配修复前会失败的测试：播种后改文件的 git ref，运行拿到新 ref 的拉取路径）。之后 `make check`、`da-review main`。不算退回轮次。
