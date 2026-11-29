@@ -316,3 +316,4 @@ Branch: worktree-160-settings-page
 - **Known behaviour change, for the main session:**
   - Text of only whitespace or blank lines is now saved as items, as the return asked. For example, a stray Enter in a cleared `chat.sources` saves `['']`, not `[]`. I haven't checked how the server's validation treats an empty source name.
   - Sighted users no longer get a tooltip with the read-only reason. The return allowed removing the `title`; using `aria-describedby` would have kept the tooltip.
+- 2026-11-29（主会话）：第 2 轮前端由上下文干净的 Opus 子 agent 复审（`34d1812..7540029`）：无 must-fix/should-fix；列表各情形往返成立，新测试修复前会失败；`chat.sources` 和内联 `chat.mcp` 里的空名被 422 拒绝、不存。nit：用 `mcp.file` 时空名到运行时才报错、报错里名字显示为空，进后续清单（"主会话定"第 22 条）。
