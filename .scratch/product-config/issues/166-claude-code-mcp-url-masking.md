@@ -1,6 +1,6 @@
 # 166 — Claude Code MCP 服务器的连接串按组成部分打码（147 之后）
 
-Status: in-review
+Status: done
 Blocked by: 147
 Spec: ../spec.md
 Claimed by: claude-code (opus-5-5) 2026-11-28
@@ -58,3 +58,4 @@ Branch: worktree-166-claude-code-mcp-url-masking
   - Review: da-review main, round 1: no findings. eng:code-review: Standards flagged duplicated URL-splitting (fixed with url_secrets) and other judgement-call smells (bare tuple, names() re-parsing claude_code_secrets; kept to stay in scope). Spec flagged a templated env URL whose host leaks (fixed, [template] case added). da-review main after the fix: "No actionable regressions".
   - Not fixed, with reasons: (1) The "ticket 166" mention in the docstring stays; the repo cites tickets that way throughout. (2) ExternalServers.names() was edited, which is outside the "about :139" line range; it is needed for "主机名单独出现时也打码" on single-label hosts. (3) Known limitation: for [mcp].file servers, a literal host written around a ${VAR} is still not masked, because that path's rule says literal values are not secrets. This ticket did not change that; a follow-up ticket can decide it if wanted.
 - 2026-11-28（主会话）：`ExternalServers.names()` 的改动（超出 `:139` 附近）接受；`[mcp].file` 里写在 `${VAR}` 周围的字面主机不打码记为已知限制（那条路径的规矩是字面值不算密钥）。
+- 2026-11-28（主会话）：CI 绿、Codex 无意见（`99360f7`）。PR #164 squash 合并（`ce90a6bcedaa607879b366b4c4db8b87cfa4ebcd`）。Status done。
