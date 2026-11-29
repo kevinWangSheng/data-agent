@@ -101,7 +101,7 @@ test('without Slack, the admin token: a wrong one says so, the right one opens t
   const input = page()!.querySelector('input[type="password"]') as HTMLInputElement
   const type = (value: string) => {
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value)
-    input.dispatchEvent(new Event('input', { bubbles: true }))
+    act(() => void input.dispatchEvent(new Event('input', { bubbles: true })))
   }
   const submit = () => (page()!.querySelector('button[type="submit"]') as HTMLButtonElement).click()
 

@@ -41,14 +41,20 @@ describe('the editor reads its text back as the key types it', () => {
     expect(parseValue('number', '0.5')).toBe(0.5)
     expect(() => parseValue('number', 'lots')).toThrow('a number')
     expect(parseValue('bool', 'false')).toBe(false)
-    expect(parseValue('list[str]', 'shop, warehouse,')).toEqual(['shop', 'warehouse'])
+    expect(parseValue('list[str]', 'shop\nwarehouse\n')).toEqual(['shop', 'warehouse'])
     expect(parseValue('str', 'Answer in euros.')).toBe('Answer in euros.')
     expect(parseValue('str', '  ')).toBeNull()
     // An empty list stays one (it opens nothing); an unset list stays unset.
     expect(parseValue('list[str]', '', [])).toEqual([])
     expect(parseValue('list[str]', ' ', ['shop'])).toEqual([])
     expect(parseValue('list[str]', '', null)).toBeNull()
-    expect(editText(['a', 'b'])).toBe('a, b')
+    expect(editText(['a', 'b'])).toBe('a\nb')
+  })
+
+  test('a list goes through the editor as it is: commas and spaces in an item stay', () => {
+    const args = ['--header', 'Accept: application/json,text/plain', '  indented ']
+    expect(parseValue('list[str]', editText(args), args)).toEqual(args)
+    expect(parseValue('list[path]', 'C:\\a b\r\n/x,y')).toEqual(['C:\\a b', '/x,y'])
     expect(editText(null)).toBe('')
   })
 })

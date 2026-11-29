@@ -376,6 +376,7 @@ def key_of(text: str) -> Key:
     """The key the settings API is given, its parts back; 422 when `text` is not a key in the
     form `key_text` gives (a TOML dotted key, each part quoted only where TOML needs it)."""
     try:
+        # TOML reads the key as written into nested tables, one per part, down to the 0.
         node: Any = tomllib.loads(f"{text} = 0")
     except tomllib.TOMLDecodeError:
         node = None

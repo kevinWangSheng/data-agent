@@ -283,9 +283,9 @@ test("a list's edit not yet saved stays when another key is saved", async () => 
   // The server answers with a new layer each time: every list a new array.
   const account = fakeAccount(ALICE, layer(SALES, { keys }), { writeSetting: async () => JSON.parse(JSON.stringify(layer(SALES, { keys }))) as Layer })
   await render(account, SALES)
-  setValue(editorOf('chat.sources')!, 'shop, warehouse')
+  setValue(editorOf('chat.sources')!, 'shop\nwarehouse')
   await act(async () => (line('limits.effort').querySelector('button[type="submit"]') as HTMLButtonElement).click())
-  expect((editorOf('chat.sources') as HTMLInputElement).value).toBe('shop, warehouse')
+  expect((editorOf('chat.sources') as HTMLTextAreaElement).value).toBe('shop\nwarehouse')
 })
 
 test("a value the server changes shows in the editor", async () => {
@@ -294,7 +294,7 @@ test("a value the server changes shows in the editor", async () => {
   const account = fakeAccount(ALICE, layer(SALES, { keys }), { writeSetting: async () => layer(SALES, { keys: changed }) })
   await render(account, SALES)
   await act(async () => (line('limits.effort').querySelector('button[type="submit"]') as HTMLButtonElement).click())
-  expect((editorOf('chat.sources') as HTMLInputElement).value).toBe('warehouse')
+  expect((editorOf('chat.sources') as HTMLTextAreaElement).value).toBe('warehouse')
 })
 
 test('a screen reader hears which key a button is for, and why a key is read only', async () => {
@@ -307,4 +307,16 @@ test('a screen reader hears which key a button is for, and why a key is read onl
   expect(line('sandbox.network').textContent).toContain('Locked by [policy]')
   const lock = line('sandbox.network').querySelector('[aria-label="locked"]')!
   expect(lock.getAttribute('role')).toBe('img')
+})
+
+test('while a change is on its way, no other is sent: an older answer cannot undo a newer one', async () => {
+  let answer: (layer: Layer) => void = () => {}
+  const account = fakeAccount(ALICE, layer(SALES), { writeSetting: () => new Promise<Layer>((resolve) => (answer = resolve)) })
+  await render(account, SALES)
+  const save = (key: string) => line(key).querySelector('button[type="submit"]') as HTMLButtonElement
+  await act(async () => save('instructions.text').click())
+  expect(save('limits.effort').disabled).toBe(true)
+  expect([...line('instructions.text').querySelectorAll('button')].every((b) => b.disabled)).toBe(true)
+  await act(async () => answer(layer(SALES)))
+  expect(save('limits.effort').disabled).toBe(false)
 })

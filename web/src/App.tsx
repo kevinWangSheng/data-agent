@@ -68,13 +68,14 @@ const currentPlace = (): Place => {
 }
 
 /** The first place: the address kept before Slack's sign-in, when the browser comes back from it. */
+const here = () => window.location.pathname + window.location.search
+
 const firstPlace = (): Place => {
-  const back = account ? takeReturn(window.sessionStorage, BASE, window.location.pathname + window.location.search) : null
-  if (back !== null && back !== window.location.pathname + window.location.search) window.history.replaceState(null, '', back)
+  const landed = here()
+  const back = account ? takeReturn(window.sessionStorage, BASE, landed) : null
+  if (back !== null && back !== landed) window.history.replaceState(null, '', back)
   return currentPlace()
 }
-
-const here = () => window.location.pathname + window.location.search
 
 const runHref = (id: string) => routeUrl({ id, step: null, filter: 'all' }, BASE)
 const chatHref = (id: string) => chatUrl(id, BASE)

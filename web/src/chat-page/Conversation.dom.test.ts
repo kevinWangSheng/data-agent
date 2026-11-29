@@ -50,7 +50,7 @@ const box = () => container.querySelector('[data-testid="chat-network"]') as HTM
 async function say(text: string) {
   const input = container.querySelector('[data-testid="chat-input"]') as HTMLTextAreaElement
   Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(input, text)
-  input.dispatchEvent(new Event('input', { bubbles: true }))
+  act(() => void input.dispatchEvent(new Event('input', { bubbles: true })))
   await act(async () => (container.querySelector('[data-testid="chat-send"]') as HTMLButtonElement).click())
 }
 

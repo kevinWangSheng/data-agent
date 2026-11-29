@@ -69,15 +69,30 @@ export function SettingsPage({ account, scope, onScope }: { account: AccountSour
     }
   }, [account, shown])
 
-  /** A change made: the layer as the server answers it, and the history again. */
-  const changed = useCallback(
-    (next: Layer) => {
-      if (next.scope !== current.current) return
-      setLayer(next)
-      account
-        .history(next.scope)
-        .then((h) => current.current === next.scope && setHistory(h))
-        .catch(() => {})
+  // One change at a time: each answer is the whole layer, so an older one arriving last would
+  // undo a newer change on the page.
+  const [saving, setSaving] = useState(false)
+  const pending = useRef(false)
+
+  /** Makes a change (a refusal goes up to the caller); then the layer as the server answers it,
+   *  and the history again. */
+  const change = useCallback(
+    async (call: () => Promise<Layer>) => {
+      if (pending.current) return
+      pending.current = true
+      setSaving(true)
+      try {
+        const next = await call()
+        if (next.scope !== current.current) return
+        setLayer(next)
+        account
+          .history(next.scope)
+          .then((h) => current.current === next.scope && setHistory(h))
+          .catch(() => {})
+      } finally {
+        pending.current = false
+        setSaving(false)
+      }
     },
     [account],
   )
@@ -106,7 +121,7 @@ export function SettingsPage({ account, scope, onScope }: { account: AccountSour
           </div>
         )}
         {!layer && !error && <div className="text-ink-3">Loading {scopeLabel(shown, me)}…</div>}
-        {layer && <LayerView account={account} layer={layer} me={me} onChanged={changed} />}
+        {layer && <LayerView account={account} layer={layer} me={me} saving={saving} onChange={change} />}
         {layer && <HistoryView history={history} />}
       </div>
     </div>
@@ -136,7 +151,10 @@ function ScopeBox({ onScope }: { onScope: (scope: string) => void }) {
   )
 }
 
-export function LayerView({ account, layer, me, onChanged }: { account: AccountSource; layer: Layer; me: Me | null; onChanged: (layer: Layer) => void }) {
+/** Makes a change through the server, which answers with the layer. */
+type OnChange = (call: () => Promise<Layer>) => Promise<void>
+
+export function LayerView({ account, layer, me, saving, onChange }: { account: AccountSource; layer: Layer; me: Me | null; saving: boolean; onChange: OnChange }) {
   const { settings, deployment } = grouped(layer.keys)
   return (
     <>
@@ -145,10 +163,10 @@ export function LayerView({ account, layer, me, onChanged }: { account: AccountS
           {e.detail}. Runs here are refused until <code className="mono">{e.key}</code> is changed.
         </div>
       ))}
-      {layer.mismatches.length > 0 && <Mismatches account={account} layer={layer} admin={me?.org_admin ?? false} onChanged={onChanged} />}
+      {layer.mismatches.length > 0 && <Mismatches account={account} layer={layer} admin={me?.org_admin ?? false} saving={saving} onChange={onChange} />}
       <section className="pane" aria-label="Settings">
         <h2 className="sec text-[13px] font-semibold px-3 pt-2.5">{scopeLabel(layer.scope, me)}</h2>
-        <SettingsTable account={account} scope={layer.scope} rows={settings} onChanged={onChanged} />
+        <SettingsTable account={account} scope={layer.scope} rows={settings} saving={saving} onChange={onChange} />
       </section>
       <section className="pane" aria-label="Data sources">
         <h2 className="text-[13px] font-semibold px-3 pt-2.5">Data sources</h2>
@@ -179,20 +197,20 @@ export function LayerView({ account, layer, me, onChanged }: { account: AccountS
       <section className="pane" aria-label="Deployment">
         <h2 className="text-[13px] font-semibold px-3 pt-2.5">Deployment</h2>
         <p className="px-3 text-[11.5px] text-ink-3">Set in the server's config files and environment; shown here, changed there.</p>
-        <SettingsTable account={account} scope={layer.scope} rows={deployment} onChanged={onChanged} />
+        <SettingsTable account={account} scope={layer.scope} rows={deployment} saving={saving} onChange={onChange} />
       </section>
     </>
   )
 }
 
-function Mismatches({ account, layer, admin, onChanged }: { account: AccountSource; layer: Layer; admin: boolean; onChanged: (layer: Layer) => void }) {
+function Mismatches({ account, layer, admin, saving, onChange }: { account: AccountSource; layer: Layer; admin: boolean; saving: boolean; onChange: OnChange }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const take = async () => {
     setBusy(true)
     setError(null)
     try {
-      onChanged(await account.useFile(layer.scope, layer.mismatches.map((m) => m.key)))
+      await onChange(() => account.useFile(layer.scope, layer.mismatches.map((m) => m.key)))
     } catch (e: unknown) {
       setError(errorText(e))
     } finally {
@@ -211,7 +229,7 @@ function Mismatches({ account, layer, admin, onChanged }: { account: AccountSour
       </ul>
       {admin && (
         <div>
-          <button type="button" className="btn btn-sm" onClick={() => void take()} disabled={busy}>
+          <button type="button" className="btn btn-sm" onClick={() => void take()} disabled={saving}>
             {busy ? 'Taking…' : "Use the file's values"}
           </button>
         </div>
@@ -221,7 +239,7 @@ function Mismatches({ account, layer, admin, onChanged }: { account: AccountSour
   )
 }
 
-function SettingsTable({ account, scope, rows, onChanged }: { account: AccountSource; scope: string; rows: SettingRow[]; onChanged: (layer: Layer) => void }) {
+function SettingsTable({ account, scope, rows, saving, onChange }: { account: AccountSource; scope: string; rows: SettingRow[]; saving: boolean; onChange: OnChange }) {
   return (
     <table className="runs-tbl w-full text-[12px]">
       <thead>
@@ -233,16 +251,15 @@ function SettingsTable({ account, scope, rows, onChanged }: { account: AccountSo
       </thead>
       <tbody>
         {rows.map((row) => (
-          <SettingLine key={row.key} account={account} scope={scope} row={row} onChanged={onChanged} />
+          <SettingLine key={row.key} account={account} scope={scope} row={row} saving={saving} onChange={onChange} />
         ))}
       </tbody>
     </table>
   )
 }
 
-export function SettingLine({ account, scope, row, onChanged }: { account: AccountSource; scope: string; row: SettingRow; onChanged: (layer: Layer) => void }) {
+export function SettingLine({ account, scope, row, saving, onChange }: { account: AccountSource; scope: string; row: SettingRow; saving: boolean; onChange: OnChange }) {
   const [text, setText] = useState(editText(row.value))
-  const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
   // By the text, not the value: each answer of the server is new JSON (a list a new array), and an
@@ -251,14 +268,11 @@ export function SettingLine({ account, scope, row, onChanged }: { account: Accou
   useEffect(() => setText(valueText), [valueText])
 
   const save = async (value: unknown) => {
-    setBusy(true)
     setError(null)
     try {
-      onChanged(await account.writeSetting(scope, row.key, value))
+      await onChange(() => account.writeSetting(scope, row.key, value))
     } catch (e: unknown) {
       setError(errorText(e))
-    } finally {
-      setBusy(false)
     }
   }
   const submit = (e: FormEvent) => {
@@ -277,7 +291,7 @@ export function SettingLine({ account, scope, row, onChanged }: { account: Accou
   // A value this layer stores may be taken away, a locked key's too (one the policy came to
   // refuse after it was stored).
   const reset = row.resettable && (
-    <button type="button" className="btn btn-sm" disabled={busy} onClick={() => void save(null)} aria-label={`Reset ${row.key}`} title="Take this layer's value away; the layer above holds again">
+    <button type="button" className="btn btn-sm" disabled={saving} onClick={() => void save(null)} aria-label={`Reset ${row.key}`} title="Take this layer's value away; the layer above holds again">
       Reset
     </button>
   )
@@ -301,7 +315,7 @@ export function SettingLine({ account, scope, row, onChanged }: { account: Accou
         ) : (
           <form className="flex items-center gap-1.5" onSubmit={submit}>
             <Editor row={row} text={text} onText={setText} />
-            <button type="submit" className="btn btn-sm" disabled={busy} aria-label={`Save ${row.key}`}>
+            <button type="submit" className="btn btn-sm" disabled={saving} aria-label={`Save ${row.key}`}>
               Save
             </button>
             {reset}
@@ -336,10 +350,14 @@ function Editor({ row, text, onText }: { row: SettingRow; text: string; onText: 
       </select>
     )
   }
+  if (row.type?.startsWith('list[')) {
+    // One item a line (`parseValue`): an item may hold a comma.
+    return <textarea aria-label={label} className={box} rows={Math.max(2, text.split('\n').length)} value={text} onChange={(e) => onText(e.target.value)} placeholder="one per line" />
+  }
   if (row.key === 'instructions.text') {
     return <textarea aria-label={label} className={`${box} min-h-[52px]`} value={text} onChange={(e) => onText(e.target.value)} />
   }
-  return <input aria-label={label} className={box} value={text} onChange={(e) => onText(e.target.value)} placeholder={row.type?.startsWith('list[') ? 'a, b, c' : undefined} />
+  return <input aria-label={label} className={box} value={text} onChange={(e) => onText(e.target.value)} />
 }
 
 /** A change's time in UTC, to the second, saying so (the server's carries its offset). */

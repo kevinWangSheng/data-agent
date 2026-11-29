@@ -72,10 +72,12 @@ export function parseValue(type: string | null, text: string, shown: unknown = n
     return n
   }
   if (type?.startsWith('list[')) {
-    return trimmed
-      .split(',')
-      .map((item) => item.trim())
-      .filter(Boolean)
+    // One item a line, each as written (an MCP server's argument may hold a comma or a space);
+    // an empty line is none.
+    return text
+      .split('\n')
+      .map((line) => line.replace(/\r$/, ''))
+      .filter((line) => line !== '')
   }
   return text
 }
@@ -83,7 +85,7 @@ export function parseValue(type: string | null, text: string, shown: unknown = n
 /** The editor's text for a value: the inverse of `parseValue`. */
 export function editText(value: unknown): string {
   if (value === null || value === undefined) return ''
-  if (Array.isArray(value)) return value.map(String).join(', ')
+  if (Array.isArray(value)) return value.map(String).join('\n')
   return String(value)
 }
 
