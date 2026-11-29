@@ -1,6 +1,6 @@
 # 160 — 设置页（前端为主）：分层编辑、来源标注、锁定灰显、不一致提示与覆盖、改动历史；登录页；联网勾选跟随生效设置
 
-Status: in-review
+Status: in-progress
 Blocked by: 158, 159
 Spec: ../spec.md（Implementation Decisions"设置的两类键（S7）""作用域与权限""网页登录"；"存储与审计"的改动记录）；cloud-deploy 156 的联网默认值部分（156 已作废，并入本工单）
 Claimed by: claude-code (Opus 5.5) 2026-11-28
@@ -201,3 +201,6 @@ Branch: worktree-160-settings-page
   3. 可访问性（顺手）：每行的 Save/Reset 加 `aria-label`（含键名）；只读原因不只放 `title`（屏幕阅读器读不到），在行内给可见或 `sr-only` 文字；锁图标加 `role="img"`。
   4. 历史时间标 UTC（`SettingsPage.tsx:362` 截掉了 `+00:00`）。
   5. 可选：放弃的 Slack 登录留下的返回地址，在 `/api/me` 成功时清掉（`LoginPage.tsx:73`、`App.tsx:71-75`）；`Conversation.dom.test.ts` 那条 `act(...)` 警告包进 `await act(async …)`。
+- 2026-11-28（主会话）：PR #169 CI 绿；Codex 1 条 P2，加进第 1 轮。**退回（第 1 轮）：在原分支 `worktree-160-settings-page` 上接着修**：上一条 Comment 的前端 1–5，加：
+  6. **带点的名字的键过设置 API 丢了边界**（`src/data_agent/web/app.py:452` 附近）：`[mcp.servers."gh.mirror"]` 这种合法配置，`Key` 转成字符串后 `gh.mirror` 的边界没了；GET 标为可编辑，保存返回的键（如 `mcp.servers.gh.mirror.allowedTools`）时交给 `Access.can_edit` 的是普通字符串，`node_at` 拆成别的段，403。这类 MCP 服务器在设置页改不了也重置不了。API 里保留键的段（如返回时用 TOML 风格的带引号写法 `mcp.servers."gh.mirror".allowedTools`，或单独给 `parts` 数组），收到后先还原成 `Key` 再做权限检查和存储；前端照传。配修复前会失败的测试（GET 后原样 PUT 带点名字的键成功）。
+  - 先 merge origin/main（161 已合入，`web/app.py`、`docs/deploy.md` 可能冲突，两边行为都保留）。
