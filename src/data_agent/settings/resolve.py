@@ -187,7 +187,10 @@ def resolve(
         changed.add(key)
 
     def expanded(key: str) -> Any:
-        """The key's value now, its references expanded: the loader's for an unchanged key."""
+        """The key's value now, its references expanded: the loader's for an unchanged key; None
+        when unset."""
+        if key not in raw:
+            return None
         if key not in changed and key in config.values:
             return config.values[key]
         try:
@@ -221,7 +224,7 @@ def resolve(
         value = checked_value(key, value, environ, OVERRIDE)
         if str(key) in SELECTIONS:
             # A message picks from what its scope opens, never opens more (S4).
-            opened_here = expanded(key) if key in raw else None
+            opened_here = expanded(key)
             asked = expand(key, value, environ)
             outside = [
                 name for name in asked if opened_here is not None and name not in opened_here
@@ -233,7 +236,7 @@ def resolve(
                     key,
                 )
         take(key, value, OVERRIDE, OVERRIDE)
-    check_policy(config, raw, sources, changed, environ, expanded)
+    check_policy(config, raw, sources, changed, expanded)
     values = {key: expanded(key) for key in raw}
     overridden = {key: was for key, was in overridden.items() if sources[key].startswith("env:")}
     return Settings(rebuilt(config, raw, values, sources, overridden), tuple(mismatches))
@@ -244,7 +247,6 @@ def check_policy(
     raw: dict[str, Any],
     sources: dict[str, str],
     changed: set[str],
-    environ: Mapping[str, str],
     expanded: Callable[[str], Any],
 ) -> None:
     """`[policy]` over the store's and the overrides' values (the locked keys are `take`'s): no
@@ -263,7 +265,7 @@ def check_policy(
             )
         if model in disabled:
             raise SettingsError(
-                f"{key}: the model {raw[key]} is disabled by policy.disabled_models "
+                f"{key}: the model {model} is disabled by policy.disabled_models "
                 f"({config.source('policy.disabled_models')})",
                 key,
             )
@@ -281,7 +283,7 @@ def check_policy(
         raw[budget_key], sources[budget_key] = cap, POLICY
         changed.add(budget_key)
     sources_named = names(raw, ("sources",))
-    for name in (expanded("chat.sources") if "chat.sources" in raw else None) or []:
+    for name in expanded("chat.sources") or []:
         if name not in sources_named:
             raise SettingsError(
                 f"chat.sources: no data source {name!r}; the deployment has "
@@ -292,7 +294,7 @@ def check_policy(
     # reads them (`cli.open_servers`); here only the inline ones.
     if raw.get("mcp.file") is None and not raw.get("mcp.claude_code_config"):
         servers = names(raw, ("mcp", "servers"))
-        for name in (expanded("chat.mcp") if "chat.mcp" in raw else None) or []:
+        for name in expanded("chat.mcp") or []:
             if name not in servers:
                 raise SettingsError(
                     f"chat.mcp: no MCP server {name!r}; the deployment has "
