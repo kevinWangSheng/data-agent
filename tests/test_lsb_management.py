@@ -940,3 +940,13 @@ def test_the_ablation_table_gets_the_three_rows_when_the_reports_have_them() -> 
 def test_the_main_image_pins_psycopg2_as_upstream_does() -> None:
     dockerfile = (livesqlbench.IMAGES_DIR / "Dockerfile.main").read_text()
     assert '"psycopg2-binary==2.9.9"' in dockerfile
+
+
+def test_parity_takes_its_dev_set_from_the_leaderboard_manifest() -> None:
+    from evals import livesqlbench_parity
+
+    leaderboard = json.loads((REPO_ROOT / "evals" / "lsb-leaderboard.json").read_text())
+    dev = livesqlbench_parity.dev_set()
+    assert dev == set(leaderboard["dev"])
+    assert "lsb-alien_M_1" in dev  # a Lite management task is dev, not holdout
+    assert not dev & set(leaderboard["holdout"])

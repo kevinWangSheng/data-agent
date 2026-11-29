@@ -403,7 +403,8 @@ def scored_tasks(root: Path, only: Sequence[str]) -> list[Path]:
 
 
 def dev_set() -> set[str]:
-    return set(json.loads((REPO_ROOT / "evals" / "manifest.json").read_text())["dev"])
+    """The LSB leaderboard manifest's dev list (ticket 167): all 270 Lite tasks; Full held out."""
+    return set(json.loads((REPO_ROOT / "evals" / "lsb-leaderboard.json").read_text())["dev"])
 
 
 @dataclass

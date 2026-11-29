@@ -442,12 +442,25 @@ def test_compose_mounts_the_assets_read_only_in_and_outside_the_workspace():
 
 
 def test_the_leaderboard_dev_list_holds_every_lite_query_task_once():
-    dev = json.loads(LEADERBOARD.read_text())["dev"]
+    leaderboard = json.loads(LEADERBOARD.read_text())
+    dev, holdout = leaderboard["dev"], leaderboard["holdout"]
     assert set(OLD_LSB_DEV + OLD_LSB_HOLDOUT) <= set(dev)
-    assert all(task.startswith("lsb-") for task in dev)
-    assert len(dev) == len(set(dev))
+    assert all(task.startswith("lsb-") for task in dev + holdout)
+    # Lite's 180 query and 90 management tasks; Full's 600 held out (ticket 168).
+    assert len(dev) == len(set(dev)) == 270
+    assert sum("_M_" in task for task in dev) == 90
+    assert len(holdout) == len(set(holdout)) == 600
+    assert not set(dev) & set(holdout)
     # da-remote pull tells a trial's task by Harbor's trial name, the task's first 32 characters.
     assert len({task[:32] for task in dev}) == len(dev)
+
+
+def test_no_full_task_shares_its_first_32_characters_with_a_dev_task():
+    # da-remote pull judges a dev trial without result.json by `task[:32]` (evals/livesqlbench.py
+    # module docstring); two Full ids may share a prefix, a Full id and a dev id may not.
+    leaderboard = json.loads(LEADERBOARD.read_text())
+    dev = {task[:32] for task in leaderboard["dev"]}
+    assert not {task[:32] for task in leaderboard["holdout"]} & dev
 
 
 def test_check_dev_list_lets_old_lite_holdout_tasks_through(tmp_path: Path):
