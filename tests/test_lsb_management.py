@@ -508,6 +508,17 @@ class Refused(Exception):
         self.sqlstate = sqlstate
 
 
+class Rows:
+    def __init__(self, rows: list[tuple[Any, ...]]) -> None:
+        self.rows = rows
+
+    def fetchall(self) -> list[tuple[Any, ...]]:
+        return self.rows
+
+    def fetchone(self) -> tuple[Any, ...]:
+        return self.rows[0]
+
+
 class Database:
     """A stand-in connection in autocommit mode: tracks the transaction and its savepoint as
     PostgreSQL does, refuses what the test names, and records every statement it was sent."""
@@ -677,9 +688,11 @@ def test_the_shipped_probe_runs_as_the_container_runs_it(
         def __exit__(self, *_: Any) -> None:
             pass
 
-        def execute(self, statement: str) -> None:
+        def execute(self, statement: str) -> Any:
             if self.dbname == "postgres":
                 admin.append(str(statement))
+            elif str(statement).startswith("SELECT"):  # ticket 170's owner and role queries
+                return Rows([("root", 2)] if "tableowner" in str(statement) else [("root",)])
             else:
                 work(str(statement))
 
@@ -700,9 +713,12 @@ def test_the_shipped_probe_runs_as_the_container_runs_it(
     exec(stats_probe(), namespace)
     line = capsys.readouterr().out.strip()
     assert line.startswith("LSB-STATS ")
+    owner_pass = {"statements": [["UPDATE", None], ["VACUUM", "25001"]], "role_kept": True}
     assert json.loads(line.removeprefix("LSB-STATS ")) == {
         "preprocess_errors": 0,
         "statements": [["UPDATE", None], ["VACUUM", "25001"]],
+        "table_owners": {"root": 2},
+        "owner_passes": {"owner": owner_pass, "owner_schema_create": owner_pass},
     }
     assert work.sent[0] == "SET x = 1" and work.sent[-1] == "ROLLBACK"
     # A copy of its own from the template, any backend on it ended before each drop.

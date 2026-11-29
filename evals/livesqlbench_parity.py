@@ -18,6 +18,9 @@ with upstream's evaluator, on the server, once the gold answers are in the tasks
             throwaway copy of its database, counting the statements that cannot run in a
             transaction (25001) and the other errors by SQLSTATE class, by statement kind and
             by task; and what its test cases use of upstream's helpers and the connection.
+            Ticket 170 Context 6: the gold again on fresh copies as the tables' owner role
+            (`root`), counting privilege refusals (42501), with the tables' owners and what of
+            the session's identity, procedures and transaction control the gold names.
             Prints counts only
     leaks   how often a gold SQL statement (whitespace-normalised, as written and as soft EX
             cleans it) occurs in the files under a directory; prints the count only
@@ -800,6 +803,53 @@ UPSTREAM_HELPERS = (
     "pred_query_result",
 )
 
+# Ticket 170 Context 6: whether the trial-write tool's SECURITY DEFINER function (plan A) can
+# run the gold. The probe runs it again as the role the dumps hand the tables to
+# (bootstrap-db-image.sh), once with the image's grants as they are and once with USAGE and
+# CREATE on every schema given to it, a grant plan A's image could make.
+OWNER_ROLE = "root"
+OWNER_PASSES = ("owner", "owner_schema_create")
+TRANSACTION_KINDS = {"BEGIN", "START", "END", "COMMIT", "ROLLBACK", "ABORT", "SAVEPOINT", "RELEASE"}
+# What a statement run as the function's owner cannot do as the agent's own session would:
+# name the session's identity, change it, or call a procedure (which may control the
+# transaction). Matched on the gold's text without comments; counts leave the server, no text.
+IDENTITY_USES = {
+    "current_user": r"\bcurrent_user\b",
+    "session_user": r"\bsession_user\b",
+    "current_role": r"\bcurrent_role\b",
+    "SET ROLE": r"\bSET\s+(?:SESSION\s+|LOCAL\s+)?ROLE\b",
+    "RESET ROLE": r"\bRESET\s+ROLE\b",
+    "SET SESSION AUTHORIZATION": r"\bSET\s+(?:SESSION\s+|LOCAL\s+)?SESSION\s+AUTHORIZATION\b",
+    "CALL": r"(?:^|;)\s*CALL\b",
+}
+
+
+def gold_uses(sqls: Sequence[str]) -> list[str]:
+    """Which of `IDENTITY_USES` and transaction control the gold statements use, by name. A
+    transaction keyword counts as a statement's leading word (every PL/pgSQL body has BEGIN and
+    END), or anywhere for COMMIT, ROLLBACK and SAVEPOINT but `ON COMMIT` (a temporary
+    table's)."""
+    found: set[str] = set()
+    for sql in sqls:
+        text = re.sub(r"/\*.*?\*/", " ", sql, flags=re.DOTALL)
+        text = re.sub(r"--[^\n]*", " ", text)
+        for name, pattern in IDENTITY_USES.items():
+            if re.search(pattern, text, flags=re.IGNORECASE):
+                found.add(name)
+        leading = statement_kind(text)
+        anywhere = re.search(
+            r"\b(COMMIT|ROLLBACK|SAVEPOINT)\b",
+            re.sub(r"\bON\s+COMMIT\b", " ", text, flags=re.IGNORECASE),
+            flags=re.IGNORECASE,
+        )
+        if (
+            leading in TRANSACTION_KINDS
+            or re.match(r"\s*(SET|PREPARE)\s+TRANSACTION\b", text, flags=re.IGNORECASE)
+            or anywhere
+        ):
+            found.add("transaction control")
+    return sorted(found)
+
 
 def statement_kind(sql: str) -> str:
     """A statement's group by its leading keywords, never more of its text: the first keyword,
@@ -894,37 +944,103 @@ def admin(*statements):
 
 
 drop = q.SQL("DROP DATABASE IF EXISTS {}").format(q.Identifier(work))
-# A probe killed on its timeout may leave its backend on the copy: end it before the drop.
-admin(
-    q.SQL(terminate).format(q.Literal(work)),
-    drop,
-    q.SQL("CREATE DATABASE {} WITH TEMPLATE {}").format(
-        q.Identifier(work), q.Identifier(base + "_template")
-    ),
+
+
+def fresh():
+    # A probe killed on its timeout may leave its backend on the copy: end it before the drop.
+    admin(
+        q.SQL(terminate).format(q.Literal(work)),
+        drop,
+        q.SQL("CREATE DATABASE {} WITH TEMPLATE {}").format(
+            q.Identifier(work), q.Identifier(base + "_template")
+        ),
+    )
+
+
+def preprocess(conn):
+    errors = 0
+    for statement in sql_list(payload.get("preprocess_sql")):
+        try:
+            conn.execute(statement)
+        except psycopg.Error:
+            errors += 1
+    return errors
+
+
+USER_SCHEMAS = (
+    "SELECT nspname FROM pg_namespace WHERE nspname NOT IN "
+    "('pg_catalog', 'information_schema', 'pg_toast') "
+    "AND nspname NOT LIKE 'pg_temp_%' AND nspname NOT LIKE 'pg_toast_temp_%'"
 )
+TABLE_OWNERS = (
+    "SELECT tableowner, count(*) FROM pg_tables "
+    "WHERE schemaname NOT IN ('pg_catalog', 'information_schema') GROUP BY tableowner"
+)
+
+
+def owner_pass(schema_create):
+    # The gold again on a fresh copy as the tables' owner role (ticket 170 Context 6). The role
+    # is set for the session before the transaction, so no ROLLBACK reverts it; with
+    # `schema_create` it first gets USAGE and CREATE on every schema (the image grants neither).
+    # None: not measured, never counted as no denial.
+    try:
+        fresh()
+        with psycopg.connect(dbname=work, autocommit=True, **settings) as conn:
+            preprocess(conn)
+            if schema_create:
+                for (schema,) in conn.execute(USER_SCHEMAS).fetchall():
+                    conn.execute(
+                        q.SQL("GRANT USAGE, CREATE ON SCHEMA {} TO {}").format(
+                            q.Identifier(schema), q.Identifier(OWNER_ROLE)
+                        )
+                    )
+            conn.execute(q.SQL("SET ROLE {}").format(q.Identifier(OWNER_ROLE)))
+            found = transaction_counts(sql_list(payload.get("sol_sql")), conn.execute)
+            (role,) = conn.execute("SELECT current_user").fetchone()
+            return {"statements": found, "role_kept": role == OWNER_ROLE}
+    except Exception:
+        return None
+
+
+fresh()
 preprocess_errors = 0
+owners = None
 try:
     with psycopg.connect(dbname=work, autocommit=True, **settings) as conn:
-        for statement in sql_list(payload.get("preprocess_sql")):
-            try:
-                conn.execute(statement)
-            except psycopg.Error:
-                preprocess_errors += 1
+        preprocess_errors = preprocess(conn)
+        # After the preprocess: the tables it makes belong to the superuser that ran it.
+        try:
+            owners = {str(o): int(n) for o, n in conn.execute(TABLE_OWNERS).fetchall()}
+        except Exception:
+            owners = None
         found = transaction_counts(sql_list(payload.get("sol_sql")), conn.execute)
+    passes = {name: owner_pass(name == "owner_schema_create") for name in OWNER_PASSES}
 finally:
     admin(q.SQL(terminate).format(q.Literal(work)), drop)
-print("LSB-STATS " + json.dumps({"preprocess_errors": preprocess_errors, "statements": found}))
+print(
+    "LSB-STATS "
+    + json.dumps(
+        {
+            "preprocess_errors": preprocess_errors,
+            "statements": found,
+            "table_owners": owners,
+            "owner_passes": passes,
+        }
+    )
+)
 """
 
 
 def stats_probe() -> str:
     """The script the probe container runs on one task's `tests/` (psycopg, in the `main`
     image): a throwaway `<db>_stats` from the template, the task's preprocess (committed, as
-    upstream runs it), then `transaction_counts` on its gold SQL; prints one line of counts."""
+    upstream runs it), then `transaction_counts` on its gold SQL, then each `OWNER_PASSES` pass
+    on a fresh copy (ticket 170); prints one line of counts."""
     return "\n\n".join(
         [
             # What the two functions' bodies and annotations name (3.12 evaluates the latter).
             "import contextlib\nimport re\nfrom typing import Any",
+            f"OWNER_ROLE = {OWNER_ROLE!r}\nOWNER_PASSES = {OWNER_PASSES!r}",
             inspect.getsource(statement_kind),
             inspect.getsource(transaction_counts),
             STATS_DRIVER,
@@ -940,6 +1056,12 @@ class TaskStats:
     statements: list[list[Any]] | None
     test_cases: list[str]
     preprocess_errors: int = 0
+    # Ticket 170 Context 6: each `OWNER_PASSES` pass's `{"statements", "role_kept"}` (None or
+    # missing: not measured), the tables' owners after the preprocess (role: tables), and
+    # `gold_uses` of the gold.
+    owner_passes: dict[str, dict[str, Any] | None] = field(default_factory=dict)
+    table_owners: dict[str, int] | None = None
+    uses: list[str] = field(default_factory=list)
 
 
 def stats_summary(tasks: Sequence[TaskStats]) -> dict[str, Any]:
@@ -987,7 +1109,84 @@ def stats_summary(tasks: Sequence[TaskStats]) -> dict[str, Any]:
             "performance_compare_by_qep_tasks": helpers["performance_compare_by_qep"],
             "without_test_cases": sum(not t.test_cases for t in tasks),
         },
+        "owner": owner_summary(tasks),
     }
+
+
+def owner_summary(tasks: Sequence[TaskStats]) -> dict[str, Any]:
+    """Ticket 170 Context 6, counts only: for each owner pass, its statements that ran, were
+    refused for privilege (42501), cannot run in a transaction (25001) or failed otherwise, and
+    the tasks with any; the 42501 by statement kind; the tasks it did not measure and those whose
+    gold left the owner role. Then the tables by owner (and the tasks whose tables each owns),
+    and the tasks whose gold uses each of `gold_uses`, with those using any `IDENTITY_USES`."""
+    passes: dict[str, Any] = {}
+    for name in OWNER_PASSES:
+        found = [t.owner_passes.get(name) for t in tasks if t.statements is not None]
+        measured = [p for p in found if p is not None]
+        outcome = {"ok": 0, "42501": 0, "25001": 0, "other": 0}
+        tasks_with = dict.fromkeys(outcome, 0)
+        denied: dict[str, dict[str, int]] = {}
+        for p in measured:
+            states = [s for _, s in p["statements"]]
+            keys = [
+                "ok" if s is None else s if s in ("42501", "25001") else "other" for s in states
+            ]
+            for key in keys:
+                outcome[key] += 1
+            for key in set(keys):
+                tasks_with[key] += 1
+            kinds = [k for k, s in p["statements"] if s == "42501"]
+            for kind in kinds:
+                denied.setdefault(kind, {"statements": 0, "tasks": 0})["statements"] += 1
+            for kind in set(kinds):
+                denied[kind]["tasks"] += 1
+        passes[name] = {
+            "measured": len(measured),
+            "not_measured": len(found) - len(measured),
+            "role_lost": sum(not p["role_kept"] for p in measured),
+            "statements": outcome,
+            "tasks_with": tasks_with,
+            "denied_by_kind": dict(sorted(denied.items())),
+        }
+    owners: dict[str, dict[str, int]] = {}
+    for task in tasks:
+        for owner, count in (task.table_owners or {}).items():
+            entry = owners.setdefault(owner, {"tables": 0, "tasks": 0})
+            entry["tables"] += count
+            entry["tasks"] += 1
+    uses = Counter[str](u for t in tasks for u in t.uses)
+    return {
+        "role": OWNER_ROLE,
+        "passes": passes,
+        "table_owners": dict(sorted(owners.items())),
+        "tasks_without_table_owners": sum(t.table_owners is None for t in tasks),
+        "gold_uses": dict(sorted(uses.items())),
+        "identity_or_call_tasks": sum(bool(set(t.uses) & set(IDENTITY_USES)) for t in tasks),
+    }
+
+
+def owner_lines(owner: Mapping[str, Any]) -> list[str]:
+    lines = [f"as the tables' owner role {owner['role']} (ticket 170):"]
+    for name, p in owner["passes"].items():
+        s, t = p["statements"], p["tasks_with"]
+        lines.append(
+            f"  {name}: {p['measured']} task(s) measured, {p['not_measured']} not, "
+            f"{p['role_lost']} left the role; statements ok {s['ok']}, 42501 {s['42501']}, "
+            f"25001 {s['25001']}, other {s['other']}; tasks with 42501 {t['42501']}, "
+            f"25001 {t['25001']}, other {t['other']}"
+        )
+        for kind, e in p["denied_by_kind"].items():
+            lines.append(
+                f"    42501 {kind}: {e['statements']} statement(s) in {e['tasks']} task(s)"
+            )
+    lines += [
+        f"  table owners (tables, tasks): {owner['table_owners']}; tasks not read: "
+        f"{owner['tasks_without_table_owners']}",
+        f"  gold uses (tasks): {owner['gold_uses']}",
+        f"  tasks using current_user/session_user/current_role/SET ROLE/RESET ROLE/"
+        f"SET SESSION AUTHORIZATION/CALL: {owner['identity_or_call_tasks']}",
+    ]
+    return lines
 
 
 def stats_lines(summary: Mapping[str, Any]) -> list[str]:
@@ -1016,7 +1215,7 @@ def stats_lines(summary: Mapping[str, Any]) -> list[str]:
         f"performance_compare_by_qep: {cases['performance_compare_by_qep_tasks']}; without a "
         f"test case: {cases['without_test_cases']}",
     ]
-    return lines
+    return lines + owner_lines(summary["owner"])
 
 
 @dataclass(frozen=True)
@@ -1032,6 +1231,7 @@ def probe_task(h: Host, network: str, task_dir: Path) -> TaskStats:
     `LSB-STATS` line holds counts only."""
     data = payload(task_dir)
     cases = [str(t) for t in livesqlbench_verifier.sql_list(data.get("test_cases"))]
+    uses = gold_uses([str(s) for s in livesqlbench_verifier.sql_list(data.get("sol_sql"))])
     try:
         done = h.run(
             [
@@ -1047,18 +1247,22 @@ def probe_task(h: Host, network: str, task_dir: Path) -> TaskStats:
             timeout=CASE_TIMEOUT_SEC,
         )
     except subprocess.TimeoutExpired:
-        return TaskStats(statements=None, test_cases=cases)
+        return TaskStats(statements=None, test_cases=cases, uses=uses)
     line = next(
         (x for x in done.stdout.splitlines() if x.startswith("LSB-STATS ")),
         None,
     )
     if done.returncode != 0 or line is None:
-        return TaskStats(statements=None, test_cases=cases)
+        return TaskStats(statements=None, test_cases=cases, uses=uses)
     found = json.loads(line.removeprefix("LSB-STATS "))
+    owners = found.get("table_owners")
     return TaskStats(
         statements=found["statements"],
         test_cases=cases,
         preprocess_errors=int(found["preprocess_errors"]),
+        owner_passes=dict(found.get("owner_passes") or {}),
+        table_owners=None if owners is None else {str(k): int(v) for k, v in owners.items()},
+        uses=uses,
     )
 
 
