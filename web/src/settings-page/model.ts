@@ -72,12 +72,10 @@ export function parseValue(type: string | null, text: string, shown: unknown = n
     return n
   }
   if (type?.startsWith('list[')) {
-    // One item a line, each as written (an MCP server's argument may hold a comma or a space);
-    // an empty line is none.
-    return text
-      .split('\n')
-      .map((line) => line.replace(/\r$/, ''))
-      .filter((line) => line !== '')
+    // One item a line, each as written (an MCP server's argument may hold a comma, a space, or
+    // nothing); a newline at the end ends the last item.
+    const lines = text.split('\n').map((line) => line.replace(/\r$/, ''))
+    return lines.at(-1) === '' ? lines.slice(0, -1) : lines
   }
   return text
 }

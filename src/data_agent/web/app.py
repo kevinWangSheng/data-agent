@@ -429,6 +429,17 @@ def shown(key: str, value: Any) -> Any:
     return None if is_secret(key) else value
 
 
+def written(config: EffectiveConfig, effective: EffectiveConfig, key: str) -> Any:
+    """A key's value as the page shows it, `effective`'s as written: where it is the files' git
+    value, which `config` (the server's, its git values pulled, ticket 154) holds the pull's path
+    of, the git value (`config.git`), so a save of what is shown puts no pull's path in the store
+    (the rule of `config.with_pulls`)."""
+    value = effective.raw.get(key)
+    if key in config.git and value == config.raw.get(key):
+        return config.git[key]
+    return value
+
+
 def leaf_type(config: EffectiveConfig, key: str) -> dict[str, Any]:
     """What the page's editor needs of a key: its type and choices (a role's are the
     deployment's models)."""
@@ -499,7 +510,7 @@ def add_settings(
             rows.append(
                 {
                     "key": key_text(key),
-                    "value": effective.raw.get(key),
+                    "value": written(config, effective, key),
                     "source": settings.source(key),
                     "locked": locked,
                     "editable": may and not locked,
@@ -538,7 +549,10 @@ def add_settings(
             "keys": rows,
             "sources": sources,
             "mismatches": mismatches,
-            "errors": [{**error, "key": key_text(error["key"])} for error in errors],
+            "errors": [
+                {**error, "key": key_text(parted.get(error["key"], error["key"]))}
+                for error in errors
+            ],
         }
 
     async def check(person: Identity, scope: str, base: Store, changes: dict[str, Any]) -> None:

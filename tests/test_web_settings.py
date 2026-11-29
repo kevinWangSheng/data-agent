@@ -12,7 +12,7 @@ import duckdb
 import pytest
 from fastapi.testclient import TestClient
 
-from data_agent.config import EffectiveConfig, load_effective_config, parts_of
+from data_agent.config import EffectiveConfig, load_effective_config, parts_of, resolve_git
 from data_agent.settings import login
 from data_agent.settings.access import Access, Identity
 from data_agent.settings.login import COOKIE, Login, SlackLogin
@@ -336,3 +336,26 @@ def test_a_key_through_a_name_with_a_dot_is_written_as_the_page_got_it(tmp_path:
     # A key the page did not send as it got it names no key.
     assert write(root, ORG, "mcp.servers.gh.mirror.allowedTools", ["d"]).status_code == 403
     assert write(root, ORG, 'mcp.servers."gh.mirror', ["d"]).status_code == 422
+
+
+def test_a_git_value_shows_as_written_and_is_not_saved_as_its_pull(tmp_path: Path) -> None:
+    """`data-agent web` gives the app its config with the git values pulled (`resolve_git`):
+    the page shows the files' git value as written, not the pull's path, so saving it as shown
+    puts no pull's path (which a later pull may remove) into the store."""
+    pulled = tmp_path / "pull" / "skills"
+    pulled.mkdir(parents=True)
+    git = "git+https://github.com/acme/context.git@main#skills"
+    config, store, runs = setup(tmp_path, f'[skills]\ndirs = ["{git}"]\n')
+    config = resolve_git(config, lambda _: str(pulled))
+    root = client_of(cloud_app(config, store, runs), ROOT_ID)
+    rows = {r["key"]: r for r in root.get("/api/settings", params={"scope": ORG}).json()["keys"]}
+    assert rows["skills.dirs"]["value"] == [git]
+    assert write(root, ORG, "skills.dirs", rows["skills.dirs"]["value"]).status_code == 422
+    assert store.get(ORG, "skills.dirs") == [git]
+    # A local path a layer sets shows as it is.
+    local = tmp_path / "mine"
+    local.mkdir()
+    response = write(root, ORG, "skills.dirs", [str(local)])
+    assert response.status_code == 200, response.text
+    rows = {r["key"]: r for r in response.json()["keys"]}
+    assert rows["skills.dirs"]["value"] == [str(local)]

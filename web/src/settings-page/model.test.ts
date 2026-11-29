@@ -52,7 +52,7 @@ describe('the editor reads its text back as the key types it', () => {
   })
 
   test('a list goes through the editor as it is: commas and spaces in an item stay', () => {
-    const args = ['--header', 'Accept: application/json,text/plain', '  indented ']
+    const args = ['--header', 'Accept: application/json,text/plain', '', '  indented ']
     expect(parseValue('list[str]', editText(args), args)).toEqual(args)
     expect(parseValue('list[path]', 'C:\\a b\r\n/x,y')).toEqual(['C:\\a b', '/x,y'])
     expect(editText(null)).toBe('')
