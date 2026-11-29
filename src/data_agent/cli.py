@@ -568,10 +568,13 @@ def run_config(
         parser.error(str(exc))
 
 
-def git_sources(config: EffectiveConfig, root: Path) -> GitSources:
-    """The config's git values' puller under `root`, with `[server].git_token`'s value."""
+def git_sources(config: EffectiveConfig, root: Path, server: bool = False) -> GitSources:
+    """The config's git values' puller under `root`, with `[server].git_token`'s value; a
+    server's keeps an earlier server's pull when its first pull fails (`keep_previous`)."""
     token = config.value("server.git_token")
-    return GitSources(root, os.environ, token=None if token is None else str(token))
+    return GitSources(
+        root, os.environ, token=None if token is None else str(token), keep_previous=server
+    )
 
 
 def git_log_to_stderr() -> None:
@@ -1238,11 +1241,11 @@ def serve_web(
     refresh: float | None = None
     if config.git:
         # Pulled once here, into <runs_dir>/.cache/git; every run reads these (decisions.md Q8).
-        git = git_sources(config, server_root(runs_dir.resolve()))
+        git = git_sources(config, server_root(runs_dir.resolve()), server=True)
+        git_log_to_stderr()
         config = pull_git(parser, config, git)
         # What an earlier server left.
         git.prune()
-        git_log_to_stderr()
         every = config.value("server.refresh")
         refresh = None if every is None else duration_seconds(str(every))
     network = bool(setting(config, "sandbox.network", True))
@@ -1288,7 +1291,7 @@ def serve_web(
             config=config,
             network=network,
             admin_token=token if guarded else None,
-            # Only with git values: a config without them starts the app as before.
+            # Only with git values, so a config without them calls it exactly as before.
             **({} if git is None else {"git": git, "refresh_seconds": refresh}),
         )
     except ValueError as exc:

@@ -67,6 +67,8 @@ case "$1" in
   *) printf '%s\\n' "${TOKEN_VARIABLE}" ;;
 esac
 """
+# The git commands `GitSources.git` runs, for its messages.
+GIT_COMMANDS = ("init", "fetch", "checkout", "rev-parse")
 # What a clone's directory name keeps of the repository's name.
 SLUG = re.compile(r"[^A-Za-z0-9._-]+")
 
@@ -141,8 +143,17 @@ class GitSources:
     151 contract item 5). `environ` is the environment git runs with (git is the one its `PATH`
     finds); `token` the git token's value or None. Safe to call from several threads."""
 
-    def __init__(self, root: Path, environ: Mapping[str, str], token: str | None = None) -> None:
+    def __init__(
+        self,
+        root: Path,
+        environ: Mapping[str, str],
+        token: str | None = None,
+        keep_previous: bool = False,
+    ) -> None:
         self.root = Path(root)
+        # A server's: a first pull that fails takes the pull an earlier server left under the
+        # root, if any (`resolve`). Not a run's on its own: another run's pull goes with it.
+        self.keep_previous = keep_previous
         self.environ = dict(environ)
         self.token = token or None
         # clone (url, ref) -> its current pull's directory
@@ -161,20 +172,31 @@ class GitSources:
     def resolve(self, value: str) -> str:
         """The absolute path `value` names in its current pull, pulled on the first call for
         its repository and ref; any other value back unchanged, nothing pulled. GitValueError
-        on a git value written wrong, PullError on a first pull that fails."""
+        on a git value written wrong, PullError on a first pull that fails (with
+        `keep_previous`, only when no earlier pull is recorded under the root)."""
         if not is_git_value(value):
             return value
         parsed = parse(value)
         with self.lock:
             directory = self.current.get(parsed.clone)
         if directory is None:
-            pulled = self.pull(parsed, [parsed.path])
+            try:
+                pulled = self.pull(parsed, [parsed.path])
+            except PullError as exc:
+                directory = self.recorded(parsed) if self.keep_previous else None
+                if directory is None:
+                    raise
+                # A server restarted while the repository cannot be reached: the pull an
+                # earlier one left (its `current` file) is the previous content (spec).
+                check_paths(directory, parsed.where(), [parsed.path])
+                log.error("%s; using the previous pull %s", exc, directory)
+                pulled = directory
             with self.lock:
                 # Another thread may have pulled it meanwhile: the first one in is kept.
                 directory = self.current.setdefault(parsed.clone, pulled)
             if directory != pulled:
                 self.forget(pulled)
-            else:
+            elif self.recorded(parsed) != pulled:
                 self.write_current(directory)
         # Another value of a pull already there: its path is checked as a pull's are.
         check_paths(directory, parsed.where(), [parsed.path])
@@ -186,6 +208,11 @@ class GitSources:
         """The path `value` names in the pull its root's `current` file records (a server's,
         `data-agent config show`), without pulling; None when there is none."""
         parsed = parse(value)
+        directory = self.recorded(parsed)
+        return None if directory is None else str(self.inside(directory, parsed))
+
+    def recorded(self, parsed: GitValue) -> Path | None:
+        """The pull directory the clone's `current` file names, None when there is none."""
         record = self.clone_dir(parsed) / CURRENT
         try:
             name = record.read_text(encoding="utf-8").strip()
@@ -194,7 +221,7 @@ class GitSources:
         directory = self.clone_dir(parsed) / name
         if not name or "/" in name or not directory.is_dir():
             return None
-        return str(self.inside(directory, parsed))
+        return directory
 
     def inside(self, directory: Path, parsed: GitValue) -> Path:
         return directory / parsed.path if parsed.path else directory
@@ -298,11 +325,12 @@ class GitSources:
         return directory
 
     def forget(self, directory: Path) -> None:
-        """Removes a pull no value points to."""
+        """Removes a pull of this instance's no value points to (never an earlier one's)."""
         with self.lock:
             self.commits.pop(directory, None)
-            if directory in self.pulled_dirs:
-                self.pulled_dirs.remove(directory)
+            if directory not in self.pulled_dirs:
+                return
+            self.pulled_dirs.remove(directory)
         shutil.rmtree(directory, ignore_errors=True)
 
     def write_current(self, directory: Path) -> None:
@@ -315,7 +343,7 @@ class GitSources:
         """git's output with `args`, the token (if any) through `GIT_ASKPASS`; PullError naming
         the command and `where` (the repository and ref) on a failure, git's first `fatal:` or
         `error:` line after it, the message scrubbed of the token."""
-        command = next(arg for arg in args if arg in ("init", "fetch", "checkout", "rev-parse"))
+        command = next((arg for arg in args if arg in GIT_COMMANDS), "git")
         executable = shutil.which("git", path=self.environ.get("PATH", os.defpath))
         if executable is None:
             raise PullError("git is not installed (not on PATH)")

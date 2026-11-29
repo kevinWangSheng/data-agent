@@ -383,6 +383,24 @@ def test_a_git_like_string_on_another_key_is_left_alone(tmp_path: Path) -> None:
     assert config.value("sources.shop.description") == text
 
 
+def test_a_restarted_server_whose_first_pull_fails_keeps_the_earlier_pull(
+    repo: Repo, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    root = tmp_path / "runs" / ".cache" / "git"
+    earlier = GitSources(root, dict(os.environ), keep_previous=True)
+    path = earlier.resolve(repo.value())
+    repo.path.rename(tmp_path / "moved")
+    restarted = GitSources(root, dict(os.environ), keep_previous=True)
+    with caplog.at_level(logging.ERROR):
+        assert restarted.resolve(repo.value()) == path
+    assert any(str(repo.path) in r.getMessage() for r in caplog.records)
+    restarted.prune()
+    assert (Path(path) / "demo" / "SKILL.md").read_text() == "v1"
+    # A run on its own does not take another's pull.
+    with pytest.raises(PullError):
+        GitSources(root, dict(os.environ)).resolve(repo.value())
+
+
 def test_a_refresh_finding_the_same_commit_keeps_the_directory(repo: Repo, tmp_path: Path) -> None:
     git_sources = sources(tmp_path)
     path = git_sources.resolve(repo.value())

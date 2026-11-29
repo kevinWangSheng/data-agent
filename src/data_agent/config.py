@@ -854,12 +854,12 @@ def load_effective_config(
         git={
             key: value
             for key, value in raw.items()
-            if is_git_key(key) and any(map(is_git_value, items(value)))
+            if is_git_key(key) and any(map(is_git_value, as_list(value)))
         },
     )
 
 
-def items(value: Any) -> list[Any]:
+def as_list(value: Any) -> list[Any]:
     return list(value) if isinstance(value, list) else [value]
 
 
@@ -875,7 +875,7 @@ def resolve_git(config: EffectiveConfig, resolve: Callable[[str], str | None]) -
     values = dict(config.values)
     for key, written in config.git.items():
         resolved = [
-            (resolve(item) or item) if is_git_value(item) else item for item in items(written)
+            (resolve(item) or item) if is_git_value(item) else item for item in as_list(written)
         ]
         raw[key] = resolved if isinstance(written, list) else resolved[0]
         values[key] = expand(key, raw[key], {})
