@@ -86,3 +86,4 @@ data-agent 跑在容器里、经挂进来的 Docker socket 起沙箱时（cloud 
     - Spec also judged the existing-test edits legitimate.
   - Decision: lifetime cap 24h (LIFETIME_S); nothing else bounds a run.
 - 2026-11-28（主会话）：改动的已有单元测试（断言旧的 bind mount、用不存在的 Skill 目录）接受。uid 0 下沙箱能改 Skill 副本：作已知限制（`decisions.md`"主会话定"第 14 条），155 的镜像以非 root 运行；同 hostname 的两个实例、Mac 改 hostname、163 之前的旧容器三条已知限制写进 155。
+- 2026-11-28（主会话）：服务器 Docker 核查（`e374f64`，$0，以 uid 10001 + docker 组运行）：(1) `pytest -m integration tests/test_sandbox_docker.py` 15 passed；(2) 非 root 的 `DockerSandbox` 里 `cat /skills/sql-workflow/SKILL.md` 可读，`touch /skills/x` Permission denied，`/skills` 和文件属 root、无写位；(3) 用 `unshare --uts --pid` 模拟两个 hostname 不同的实例：A 的运行被 SIGKILL 后，B 清理时 A 的沙箱留着，A 自己清理时被删，owner 还活着时不删；(4) 没有 instance 标签为空的旧沙箱容器。注：集成测试自带的 `docker build` 把 `data-agent-sandbox:latest` 换了镜像 id（同一 Dockerfile、创建时间相同）。
