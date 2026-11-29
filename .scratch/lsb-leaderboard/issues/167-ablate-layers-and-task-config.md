@@ -1,10 +1,10 @@
 # 167 — LSB 冲榜：`ablate` 叠加层文件、冲榜专用的数据源层、LSB Skill 目录、冲榜清单（spec A）
 
-Status: ready-for-agent
+Status: in-review
 Blocked by: —
 Spec: ../spec.md
-Claimed by: —
-Branch: —
+Claimed by: claude (worktree 167-ablate-layers)
+Branch: worktree-167-ablate-layers
 
 ## Goal
 
@@ -107,10 +107,10 @@ Branch: —
 
 ## Ledger
 
-- Attempts: 0
-- Review rounds: 0
+- Attempts: 1
+- Review rounds: 1 (`eng:code-review`), plus one follow-up after the advisor's check
 - Model spend: $0
-- Outcome: —
+- Outcome: implemented; `make check` fails only on the worktree-name test above
 - Human review minutes: —
 
 ## Comments
@@ -120,3 +120,73 @@ Branch: —
 - 2026-11-29（主会话，第二次）：数据源条目不进基础配置，改为冲榜专用层 `lsb/sources.toml`（`docs = "/lsb_docs"`），只用 `--layer` 叠加；`--data-source-name` 只在叠了这个层时传；去掉装包时替换链接的绕法；叠加顺序是基础配置 → 命名层 → `--layer`。
 - 2026-11-29（主会话，审查之后）：照审查改：`check_dev_list` 按冲榜清单内容放行（Authority 加 `evals/report.py`）；Skill 目录改成实体目录 + 文件链接，测宿主和 wheel 的 `skill_version` 相等；`--layer` 文件名不得和现有层名或彼此重名，运行记录记 `layers` 和 `manifest`，`pull` 读全部记录；层以一个 JSON 列表 kwarg 传给 Harbor；清单只放 180 道查询题，管理题和 Full 由 168 补；`pull` 的 board 一段不在范围；快照只由主会话重录；`version.config` 的读取已查清，停止条件改写（spec "主会话已定" 13–17）。
 - 2026-11-29（主会话，派工前审查）：上下文干净的只读子 agent 审 167/168，文件:行全部对得上。照审查改：`conditions`/`check_conditions` 新参数 keyword-only 带默认值，`evals/board.py` 不改；Authority 补 `add_parser`/`run` 接线、`report.py` 清单路径常量；删未定义的"显式选项"；已知限制补 `export` 的 `exportable` 和 `--trace` 档；`version.config` 一节补同一 OUT 误合并的例外；`write_reports` 测试用两个配置；新测试放 `tests/test_ablate_layers.py`。
+- **2026-11-29 (ticket agent):**
+  - **What was built:**
+    - `ablate --layer` is repeatable. Order: base config → named layer file → `--layer` files in the order given.
+    - Layers reach Harbor as one `--ak layers=<JSON list>`; a user `--agent-kwarg layers=…` is refused.
+    - `DataAgentOptions.layers` checks each item is a `.toml` file under `PROFILES_DIR`, and refuses layers that name more than one data source.
+    - `--data-source-name` is passed only when a stacked layer has `[sources.*]`.
+    - New files: `layers/lsb/sources.toml`, `layers/lsb/skill.toml`, the LSB Skill directory, and `evals/lsb-leaderboard.json`.
+    - Also changed: `check_dev_list` (lets tasks through by the leaderboard manifest's content), the ablate part of `pull`, `compose` (adds `/lsb_docs:ro`), and a new subsection in `docs/setup.md`.
+  - **Fixed names:**
+    - The data source is `database`; 169 and 170's layers use it.
+    - The LSB Skill is `livesqlbench` (placeholder body; 171 writes it).
+    - The LSB Skill directory holds `sql-workflow`, `postgres-sql` and `duckdb-sql` as real directories of file links, plus `livesqlbench/`.
+  - **Edits outside the named functions:**
+    - `ablate.ensure_job` gets a keyword-only `layers` argument, needed to pass layers on to `check_conditions` and `harbor_run_args`.
+    - `ablate.agent_kwarg` refuses `layers=`; a later `--ak` would silently replace the `--layer` list.
+    - New helpers in `ablate.py`: `check_layers`, `sets_skill_dirs`, `layered_config`, `manifest_label`, `REPO_MANIFEST_PATH`.
+    - New helpers in `harbor_agent.py`: `layer_file`, `source_name`.
+    - The smoke run gets the layers through its existing `run_args` argument (`functools.partial`); `smoke` itself is unchanged.
+    - In `report.py`, the only changes are inside `check_dev_list` plus the `LEADERBOARD_MANIFEST` constant.
+  - **Existing tests changed (Authority allows it):**
+    - `tests/test_eval_ablate.py`, `test_a_request_file_from_before_agent_kwargs_is_still_reused`: its temporary manifest is now recorded in `request.json`, as Context 7 says.
+    - `tests/test_lsb_single_shot.py`, two tests: they used an old Lite holdout task, which the leaderboard manifest now lets through. A fixture empties the leaderboard `dev` so they still test the repo-holdout refusal.
+  - **Behaviour changes for the main session:**
+    - An existing OUT run with a `--manifest` other than `evals/manifest.json` (a temporary one, say) is refused on resume. There is no migration path, per the ticket text.
+    - `improve` and `lsb-single-shot` now treat the 120 old Lite holdout tasks as dev, matching decisions.md "Lite 全部当开发集".
+  - **Real-behaviour evidence:**
+    - The stopped run (base config + `no-verifiers` + `lsb/sources.toml`, docs in a temp directory) prints this section of the system prompt:
+      ```
+      ## Data sources
+
+      What the user says about the data sources. A docs directory is read-only: read it with the Read, Glob and Grep tools at the path given.
+
+      - `database`: The task's PostgreSQL database; its docs describe the schema and the domain.
+        Docs: /private/var/folders/.../lsb_docs
+      ```
+      The `version` event's `config` is `sources`.
+    - `skill_version` on host and wheel was `beba8716061e` for both. After adding a line to `skills/sql-workflow/SKILL.md`, both became `9e043ce3fedf`; after restoring it, both were `beba8716061e` again.
+    - `uv build --wheel` contains:
+      ```
+      data_agent/evals/profiles/layers/lsb/skill.toml
+      data_agent/evals/profiles/layers/lsb/sources.toml
+      data_agent/evals/profiles/livesqlbench/skills/duckdb-sql/SKILL.md      2141
+      data_agent/evals/profiles/livesqlbench/skills/livesqlbench/SKILL.md     183
+      data_agent/evals/profiles/livesqlbench/skills/postgres-sql/SKILL.md    3121
+      data_agent/evals/profiles/livesqlbench/skills/sql-workflow/SKILL.md    9345
+      ```
+  - **Checks run:**
+    - `uv run pytest tests/acceptance -k "livesqlbench or split" -q`: 64 passed.
+    - Snapshot and isolation tests: 29 passed.
+    - `git diff --stat main...HEAD -- tests/fixtures tests/acceptance`: empty.
+    - `tests/test_ablate_layers.py`: 44 passed, covering every acceptance item, an E0-shaped run, and `report`/`diverge` on trials whose `version.config` is `sources`.
+    - `make check`: see the failure note above.
+  - **Review:** one review, `eng:code-review main` (Standards + Spec, Opus subagents), as the spec gives this ticket; no `da-review`. Neither axis found a blocking issue.
+    - Fixed: the smoke closure became `functools.partial`; `skill_dirs` became `sets_skill_dirs` returning a bool; a plain `import os` replaced `__import__("os")`; the edited test's docstring was updated.
+    - Also fixed after the advisor's check: the `/lsb_docs` constant moved inside `compose` to stay within Authority; added the run test and the wheel layer-file assertion.
+    - Not fixed, layer-path validation exists twice (`ablate.check_layers` and `harbor_agent.layer_file`): `ablate` imports Harbor lazily on purpose, and a shared module is outside Authority.
+    - Not fixed, `layers` is threaded through several signatures: this is the minimal keyword-only wiring the ticket asks for, and `evals/board.py` stays unchanged.
+    - Not fixed, `check_dev_list` depends on a hardcoded manifest: that is the decided design (spec 13).
+    - Not fixed, no new board test for `pull`: the board part is untouched, and the existing `tests/test_da_remote.py` board tests pass.
+  - **Known limits** (also in `docs/setup.md`):
+    - `evals attribute` does not see the `lsb/skill.toml` Skill directory.
+    - `evals export` groups by the last layer file's name, and refuses to export the 120 old holdout Lite tasks.
+    - `--trace` assigns tiers from the old manifest.
+    - A layered run's `version.config` is the last layer's file name, so `select` refuses two named configs in one OUT and `report` can wrongly merge them. E0–E3 each use their own `--out`.
+  - **Server order for the main session:**
+    1. push
+    2. `da-remote setup <commit>`
+    3. `da-remote benchmarks`, which regenerates the tasks with the new `/lsb_docs` mount. The image tag does not change, so `da-remote check` will not flag stale tasks; a task missing `/lsb_docs` shows up as an exit-2 smoke run.
+    4. `da-remote check`
+    5. After 168 merges, E0 (command in `docs/setup.md`). The changed `pull` is confirmed by one dev run on the server.
