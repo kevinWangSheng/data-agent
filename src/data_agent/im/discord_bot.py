@@ -476,6 +476,7 @@ class DiscordPlatform:
                 mentioned=True,
                 text="",
                 new_conversation=True,
+                workspace_id=None if interaction.guild_id is None else str(interaction.guild_id),
             )
         acknowledged = False
         try:

@@ -623,6 +623,7 @@ def new_interaction(where: SimpleNamespace, calls: list[tuple[str, dict[str, Any
         user=SimpleNamespace(id=ALICE),
         response=FakeResponse(calls),
         delete_original_response=delete_original_response,
+        guild_id=None,
     )
 
 
@@ -1143,6 +1144,20 @@ async def test_a_private_message_past_configure_is_a_direct_message() -> None:
     assert got == "910000000000000001"
     assert sent[0]["content"] == "Settings: x"
     await client.close()
+
+
+async def test_new_in_a_server_names_its_server() -> None:
+    bot = platform()
+    seen: list[Incoming] = []
+
+    async def on_message(incoming: Incoming) -> None:
+        seen.append(incoming)
+
+    bot.on_message = on_message
+    interaction = new_interaction(channel(PUBLIC_THREAD, THREAD), [])
+    interaction.guild_id = GUILD
+    await bot.handle_new(cast(discord.Interaction, interaction))
+    assert [incoming.workspace_id for incoming in seen] == [str(GUILD)]
 
 
 def test_a_server_message_names_its_server() -> None:

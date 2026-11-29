@@ -168,6 +168,8 @@ LIST_KEYS = ("chat.sources", "chat.mcp")
 # An override's value that drops it.
 DEFAULT = "default"
 OVERRIDE_WORD = re.compile(r"\s*(?P<word>model|effort|source|mcp)=(?P<value>\S+)(?=\s|$)")
+# What starts a reference to the environment (`${VAR}`), which no override may hold.
+REFERENCE_MARK = "$"
 # How much of a value a channel change's announcement shows.
 SHOWN_VALUE_CHARS = 200
 
@@ -412,8 +414,13 @@ class Adapter:
                 await self.write_map()
                 conversation = None
             if self.config is not None:
-                # A new conversation starts the thread over: no overrides, pinned again.
-                await self.save_settings(key, ThreadSettings(self.where_of(message)))
+                # A new conversation starts the thread over: no overrides, pinned again; in
+                # the scope it had when the message names none (a command without a workspace).
+                where = self.where_of(message)
+                known = await self.known_settings(key)
+                if where == Where() and known is not None:
+                    where = known.where
+                await self.save_settings(key, ThreadSettings(where))
             if not text:
                 await self.reply(chat, thread, NEW_CONVERSATION)
                 return
@@ -601,6 +608,22 @@ class Adapter:
     ) -> bool:
         """The thread's overrides with `asked` over them, when the turn's run would take them;
         else the bot says why, and nothing changes."""
+        referenced = [
+            override_words({name: value})
+            for name, value in asked.items()
+            if REFERENCE_MARK in json.dumps(value)
+        ]
+        if referenced:
+            # A message's value is a name; a `${VAR}` would be expanded against the server's
+            # environment, and a refusal would show what it holds.
+            await self.reply(
+                chat,
+                thread,
+                f"Not allowed: {', '.join(referenced)}: an override names a model, an effort, a "
+                "data source or an MCP server; it holds no `$`. Nothing was run, and this "
+                "thread's settings stay as they were.",
+            )
+            return False
         overrides = dict(settings.overrides)
         for name, value in asked.items():
             if value is None:

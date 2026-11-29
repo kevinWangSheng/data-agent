@@ -225,6 +225,29 @@ async def test_a_model_the_environment_fixes_is_refused(tmp_path: Path) -> None:
     assert conversations.sent[-1][2]["overrides"] == {"limits.effort": "high"}
 
 
+@pytest.mark.parametrize("word", ["source", "model", "mcp", "effort"])
+async def test_an_override_holding_a_reference_is_refused_unexpanded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, word: str
+) -> None:
+    secret = "session-" + "Zq8r" + "-made-up"
+    monkeypatch.setenv("DATA_AGENT_SESSION_KEY", secret)
+    _, platform, conversations = await bot(tmp_path)
+    await deliver(platform, message(f"{word}=${{DATA_AGENT_SESSION_KEY}} q"))
+    assert conversations.sent == []
+    [reply] = platform.texts()
+    assert reply.startswith("Not allowed:")
+    assert secret not in reply
+
+
+async def test_new_without_a_workspace_keeps_the_thread_s_scope(tmp_path: Path) -> None:
+    """Discord's `/new` came without the server's id before ticket 161's review."""
+    _, platform, conversations = await bot(tmp_path)
+    await deliver(platform, message("q"))
+    await deliver(platform, message("", new=True, workspace_id=None))
+    await deliver(platform, message("q", mentioned=False))
+    assert conversations.sent[-1][2]["where"].channel == CHANNEL
+
+
 # --- !configure ----------------------------------------------------------------------------------
 
 
