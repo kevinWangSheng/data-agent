@@ -74,10 +74,6 @@ from settings_support import (
     workspace,
 )
 
-TICKET_159 = pytest.mark.xfail(
-    strict=True, raises=AssertionError, reason="ticket 159: the permission checks are not built yet"
-)
-
 ACCESS_KEY = "roles.main"
 BEHAVIOR_KEY = "instructions.text"
 ORG_ADMINS = [platform_user(ROOT), platform_user(DISCORD_USER, "discord")]
@@ -116,7 +112,6 @@ def slack_people() -> dict[str, Any]:
     return {name: slack_person(name) for name in (ROOT, ADMIN, OWNER, ALICE, BOB, EVE)}
 
 
-@TICKET_159
 def test_the_org_layer_is_the_org_admins(tmp_path: Path) -> None:
     access = checker(tmp_path, FakeSlack(), FakeClock())
     identity = settings_attr("access", "Identity")
@@ -133,7 +128,6 @@ def test_the_org_layer_is_the_org_admins(tmp_path: Path) -> None:
         assert can(access, token, ORG, key)
 
 
-@TICKET_159
 def test_a_slack_workspace_layer_is_its_admins_and_owners(tmp_path: Path) -> None:
     access = checker(tmp_path, FakeSlack(), FakeClock())
     people = {name: slack_person(name) for name in (ADMIN, OWNER, ALICE, EVE)}
@@ -146,7 +140,6 @@ def test_a_slack_workspace_layer_is_its_admins_and_owners(tmp_path: Path) -> Non
         }, key
 
 
-@TICKET_159
 def test_a_slack_channel_s_access_keys_are_admins_and_its_behaviour_keys_members(
     tmp_path: Path,
 ) -> None:
@@ -171,7 +164,6 @@ def test_a_slack_channel_s_access_keys_are_admins_and_its_behaviour_keys_members
     assert can(access, slack_person(EVE), channel(ENG), BEHAVIOR_KEY)
 
 
-@TICKET_159
 def test_the_policy_can_keep_behaviour_keys_to_admins(tmp_path: Path) -> None:
     access = checker(tmp_path, FakeSlack(), FakeClock(), "[policy]\nbehavior_admins_only = true\n")
     people = {name: slack_person(name) for name in (ADMIN, ALICE, BOB)}
@@ -182,7 +174,6 @@ def test_the_policy_can_keep_behaviour_keys_to_admins(tmp_path: Path) -> None:
     }
 
 
-@TICKET_159
 def test_a_personal_layer_is_its_own_person_and_behaviour_only(tmp_path: Path) -> None:
     access = checker(tmp_path, FakeSlack(), FakeClock())
     assert can(access, slack_person(ALICE), user(ALICE), BEHAVIOR_KEY)
@@ -193,7 +184,6 @@ def test_a_personal_layer_is_its_own_person_and_behaviour_only(tmp_path: Path) -
     assert not can(access, slack_person(ADMIN), user(ALICE), BEHAVIOR_KEY)
 
 
-@TICKET_159
 def test_no_one_changes_a_deployment_key(tmp_path: Path) -> None:
     access = checker(tmp_path, FakeSlack(), FakeClock())
     root = slack_person(ROOT)
@@ -202,7 +192,6 @@ def test_no_one_changes_a_deployment_key(tmp_path: Path) -> None:
         assert not can(access, root, ORG, key), key
 
 
-@TICKET_159
 def test_discord_and_telegram_workspaces_and_access_keys_are_the_org_admins(
     tmp_path: Path,
 ) -> None:
@@ -232,7 +221,6 @@ def test_discord_and_telegram_workspaces_and_access_keys_are_the_org_admins(
         assert not can(access, member, scope, BEHAVIOR_KEY), scope
 
 
-@TICKET_159
 async def test_slack_answers_are_kept_five_minutes_and_a_revoked_admin_loses_the_right(
     tmp_path: Path,
 ) -> None:
@@ -260,7 +248,6 @@ async def test_slack_answers_are_kept_five_minutes_and_a_revoked_admin_loses_the
     assert slack.count("conversations.members", channel=SALES) == 2
 
 
-@TICKET_159
 def test_no_role_or_member_table_is_stored(tmp_path: Path) -> None:
     config = config_of(tmp_path)
     db = tmp_path / "settings.sqlite"
@@ -274,7 +261,6 @@ def test_no_role_or_member_table_is_stored(tmp_path: Path) -> None:
     )
 
 
-@TICKET_159
 def test_the_admin_token_as_a_bearer_is_the_org_admin(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -232,9 +232,11 @@ MCP_SERVER = Table(
 )
 
 
-def im_platform(*token_keys: str) -> Table:
+def im_platform(*token_keys: str, **extra: Leaf) -> Table:
     # The token keys hold the variable's name (`im.config.TOKEN_KEYS`), not the token.
-    return Table({**{key: Leaf("str") for key in token_keys}, "allowed_users": Leaf("users")})
+    return Table(
+        {**{key: Leaf("str") for key in token_keys}, "allowed_users": Leaf("users"), **extra}
+    )
 
 
 SCHEMA = Table(
@@ -304,7 +306,15 @@ SCHEMA = Table(
         "plugins": Table({"dirs": Leaf("list[path]", []), "enabled": Leaf("list[str]", [])}),
         # What a scope opens of the deployment's (ticket 158): the `[sources.*]` and the
         # `[mcp.servers.*]` names a run may use. Unset: all of them.
-        "chat": Table({"sources": Leaf("list[str]"), "mcp": Leaf("list[str]")}),
+        # `require_mention`: whether a channel's bot answers only when mentioned (ticket 161;
+        # unset: the IM triggers' default), a behaviour key settings ticket 159 needs first.
+        "chat": Table(
+            {
+                "sources": Leaf("list[str]"),
+                "mcp": Leaf("list[str]"),
+                "require_mention": Leaf("bool"),
+            }
+        ),
         # The prompt fragments a config may replace (ticket 148, spec "分节" `[prompts]`). Unset,
         # the product's own (`agent.PRODUCT_ANSWER_RULE`, no `dbt_rule`, the task file note on
         # every dbt run); the evaluations' config files set what their runs had before.
@@ -321,7 +331,9 @@ SCHEMA = Table(
         ),
         "im": Table(
             {
-                "slack": im_platform("bot_token_env", "app_token_env"),
+                # `team_id`: the Slack workspace the bot is in, whose people sign in to the web
+                # UI (settings ticket 159).
+                "slack": im_platform("bot_token_env", "app_token_env", team_id=Leaf("str")),
                 "telegram": im_platform("bot_token_env"),
                 "discord": im_platform("bot_token_env"),
             },
@@ -339,6 +351,9 @@ SCHEMA = Table(
                 "db_path": Leaf("path"),
                 # The organisation's admins, `<platform>:<user id>` (`slack:U0ROOT001`).
                 "org_admins": Leaf("list[str]"),
+                # Where browsers reach the server (`https://data-agent.example`); Sign in with
+                # Slack's callback is `<public_url>/auth/slack/callback` (settings ticket 159).
+                "public_url": Leaf("str"),
             }
         ),
         "policy": Table(
@@ -348,6 +363,9 @@ SCHEMA = Table(
                 "dbt_target": Leaf("enum", choices=TARGETS),
                 # The most any `limits.max_budget_usd` may be (ticket 158).
                 "max_budget_usd": Leaf("number", positive=True),
+                # A channel's behaviour keys for the workspace's admins only, not its members
+                # (spec S1; settings ticket 159).
+                "behavior_admins_only": Leaf("bool"),
             }
         ),
     }
@@ -429,7 +447,11 @@ SETTINGS_KEYS: tuple[tuple[str, ...], ...] = (
 )
 # The settings keys about how the agent behaves, not what it may reach or spend: the only ones a
 # person's own layer counts for (spec "作用域与权限": 个人层只影响私聊里的行为类).
-BEHAVIOUR_KEYS: tuple[tuple[str, ...], ...] = (("instructions",), ("limits", "effort"))
+BEHAVIOUR_KEYS: tuple[tuple[str, ...], ...] = (
+    ("instructions",),
+    ("limits", "effort"),
+    ("chat", "require_mention"),
+)
 
 
 def is_settings_key(key: str) -> bool:
