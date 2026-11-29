@@ -47,6 +47,13 @@ TASK_TYPE = "query"
 log = logging.getLogger(__name__)
 
 
+# A steer asking for the network of a turn started without it.
+STEER_NETWORK_OFF = (
+    "the running turn has no network (it started without it); send the message without it, "
+    "or once the turn has ended"
+)
+
+
 class Conversations:
     def __init__(self, runs: RunsDir, launcher: Launcher, sources: Sequence[DataSource]) -> None:
         self.runs = runs
@@ -107,8 +114,8 @@ class Conversations:
         the web tools and the container's network (`--network`, ticket 98) as the launcher's
         `network_for` decides: without `network`, as the server's switch is (the IM bot sends
         none). A steer goes into the turn as it was started; one asking for the network on a
-        server without it is refused too (409), against the server's switch: the settings are
-        not read again for it. A new turn's settings are those at `where` (None: the
+        turn without it is refused too (409), against the network the turn started with: the
+        settings are not read again for it. A new turn's settings are those at `where` (None: the
         organisation's, ticket 158), resolved once for its network and its config, and only for
         a new turn: a stored value the policy refuses (400) never refuses a steer."""
         if not text.strip():
@@ -117,7 +124,8 @@ class Conversations:
             index = self.existing(conversation)
             live = self.launcher.active()
             if live is not None and live.conversation == conversation:
-                self.launcher.network_for(network)
+                if network and not live.network:
+                    raise Refused(409, STEER_NETWORK_OFF)
                 return self.steer(index, live, text)
             settings = self.launcher.settings(where)
             online = self.launcher.network_for(network, settings)
@@ -166,6 +174,7 @@ class Conversations:
             return args, workspace
 
         running = self.launcher.launch(text, TASK_TYPE, prepare, index["id"])
+        running.network = network
         index["turns"].append(
             {"turn": number, "run_id": running.run_id, "message": text, "steers": []}
         )

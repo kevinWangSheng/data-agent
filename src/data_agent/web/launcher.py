@@ -148,6 +148,9 @@ class Running:
     # The conversation the run is a turn of (data_agent.web.conversations); None for a form run.
     conversation: str | None = None
     cancelling: bool = False
+    # Whether the run has the network, as `network_for` decided when it started (a
+    # conversation's turn, whose steers are checked against it; ticket 158).
+    network: bool | None = None
     # Set once the server has seen the run exit and cleaned up after it (`finish`).
     done: bool = False
 

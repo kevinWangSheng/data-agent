@@ -275,10 +275,17 @@ def test_a_steer_reaches_the_running_turn_after_the_settings_break(
         conversations.send(conversation, "look it up", network=True)
     assert online.value.status == 409
     started.end_all()
+    # A turn the store gave the network takes a steer asking for it.
+    store.set(ORG, "limits.max_budget_usd", 1.0, by=BY)
+    store.set(ORG, "sandbox.network", True, by=BY)
+    assert conversations.send(conversation, "q", network=True)["kind"] == "turn"
+    assert conversations.send(conversation, "look it up", network=True)["kind"] == "steer"
+    store.set(ORG, "limits.max_budget_usd", 5.0, by=BY)
+    started.end_all()
     with pytest.raises(Refused) as refused:
         conversations.send(conversation, "next")
     assert refused.value.status == 400 and "limits.max_budget_usd" in refused.value.detail
-    assert len(started.args) == 1
+    assert len(started.args) == 2
 
 
 class Platform:
@@ -428,6 +435,27 @@ def test_seeding_and_using_the_file_keep_a_value_the_environment_overrides(tmp_p
     store.set(ORG, "roles.main", "model-x", by=BY)
     store.use_file(ORG, ["roles.main"], config, by=BY)
     assert store.get(ORG, "roles.main") == "deepseek-v4-pro"
+
+
+def test_seeding_and_using_the_file_keep_a_value_the_environment_repeats(tmp_path: Path) -> None:
+    """A file's `roles.main` the environment gives again, equal, is still the file's value."""
+    path = write_config(tmp_path, '[roles]\nmain = "deepseek-flash"\n')
+    config = config_of(path, {"DATA_AGENT_MODEL": "deepseek-flash"})
+    assert config.overridden == {}
+    store = open_store(tmp_path / "s.sqlite", config)
+    assert store.get(ORG, "roles.main") == "deepseek-flash"
+    store.set(ORG, "roles.main", "model-x", by=BY)
+    store.use_file(ORG, ["roles.main"], config, by=BY)
+    assert store.get(ORG, "roles.main") == "deepseek-flash"
+
+
+def test_a_stored_role_whose_variable_is_unset_is_refused_naming_it(tmp_path: Path) -> None:
+    config = config_of(write_config(tmp_path))
+    store = open_store(tmp_path / "s.sqlite", config, environ={"TEAM_MODEL": "deepseek-flash"})
+    store.set(ORG, "roles.main", "${TEAM_MODEL}", by=BY)
+    with pytest.raises(SettingsError) as refused:
+        resolve(config, store, environ={})
+    assert refused.value.key == "roles.main" and "TEAM_MODEL" in str(refused.value)
 
 
 def test_a_stored_value_outside_the_policy_refuses_the_run(

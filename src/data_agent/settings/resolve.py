@@ -255,7 +255,7 @@ def check_policy(
     for key in changed:
         if parts_of(key)[0] != "roles":
             continue
-        model = expand(key, raw[key], environ)
+        model = expanded(key)
         if model not in registered:
             # A setting picks among the models the deployment registers (S7).
             raise SettingsError(

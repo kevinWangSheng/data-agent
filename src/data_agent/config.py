@@ -677,6 +677,9 @@ class EffectiveConfig:
     # A file's value the environment replaced, as written, and the file: `roles.main` under
     # `DATA_AGENT_MODEL` (decisions.md "145 实测后定" 4: the run warns, `config show` marks it).
     overridden: Mapping[str, tuple[Any, str]] = field(default_factory=dict[str, tuple[Any, str]])
+    # A file's value under the environment's, as written, and the file, the environment's equal
+    # one too: what the files give, for the settings store's seeding (ticket 158, `file_value`).
+    under_env: Mapping[str, tuple[Any, str]] = field(default_factory=dict[str, tuple[Any, str]])
 
     def value(self, key: str) -> Any | None:
         """The key's effective value; for a table (`mcp.servers`, `sources.shop`) its keys as
@@ -802,7 +805,7 @@ def load_effective_config(
         sources[MODE_KEY] = f"env:{MODE_ENV}"
     overridden: dict[str, tuple[Any, str]] = {}
     if environ.get(MODEL_ENV):
-        if sources["roles.main"] != DEFAULT_SOURCE and raw["roles.main"] != environ[MODEL_ENV]:
+        if sources["roles.main"] != DEFAULT_SOURCE:
             overridden["roles.main"] = (raw["roles.main"], sources["roles.main"])
         raw["roles.main"] = leaf_value(
             Leaf("str"), "roles.main", environ[MODEL_ENV], env_origin, {}
@@ -831,7 +834,9 @@ def load_effective_config(
     for key, (value, _, _) in locked.items():
         raw[key], sources[key] = value, POLICY
     # Only what the environment's value still holds: a command-line override replaced both.
-    overridden = {key: was for key, was in overridden.items() if sources[key] == f"env:{MODEL_ENV}"}
+    under_env = {key: was for key, was in overridden.items() if sources[key] == f"env:{MODEL_ENV}"}
+    # The ones the environment changes are warned of (`overridden`).
+    overridden = {key: was for key, was in under_env.items() if was[0] != raw[key]}
     values = {key: expand(key, value, environ) for key, value in raw.items()}
     check_skill_keys(values, sources)
     text = toml_text(raw)
@@ -843,6 +848,7 @@ def load_effective_config(
         sources=sources,
         raw=raw,
         overridden=overridden,
+        under_env=under_env,
     )
 
 
@@ -969,8 +975,8 @@ def file_value(config: EffectiveConfig, key: str) -> Any:
     """The value the config's files give `key`, as written, even where the environment
     overrides it (`roles.main` under `DATA_AGENT_MODEL`); None when no file sets it. What the
     settings store seeds from and takes back (ticket 158)."""
-    if key in config.overridden:
-        return config.overridden[key][0]
+    if key in config.under_env:
+        return config.under_env[key][0]
     if file_of(config.source(key)) is not None:
         return config.raw_value(key)
     return None
