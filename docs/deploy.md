@@ -94,6 +94,8 @@ Compose 只把端口发布在宿主机的本机回环上（`127.0.0.1:8765`）�
 | `DATA_AGENT_BASE_URL` | 否 | 模型端点，盖过 `[models.<名字>].base_url`；cloud 照样认（部署层的键）。单次运行（网页表单、命令行）改不了端点 |
 | `DATA_AGENT_MODEL` | 否 | 主模型，盖过文件的 `[roles].main`；盖过时运行打一条警告 |
 | `DATA_AGENT_ADMIN_TOKEN` | cloud 下是 | 见"管理令牌" |
+| `DATA_AGENT_SESSION_KEY` | cloud 下是 | 签网页会话 Cookie 的密钥（一长串随机字符，`openssl rand -hex 32`）；见"网页登录" |
+| `DATA_AGENT_SLACK_OIDC_CLIENT_ID`、`DATA_AGENT_SLACK_OIDC_CLIENT_SECRET` | cloud 且配了 `[im.slack]` 时 | Slack 应用的 OpenID Connect client（Basic Information > App Credentials）；见"网页登录" |
 | 数据源的连接串，如 `DATA_AGENT_WAREHOUSE_URL` | 用 Postgres 数据源时 | 变量名由 `[sources.<名字>].env` 指定，任意名字；连接串只在环境里 |
 | `DATA_AGENT_SLACK_BOT_TOKEN`、`DATA_AGENT_SLACK_APP_TOKEN` | 配了 `[im.slack]` 时 | Slack 的 bot token（`xoxb-`）和 Socket Mode 的 app token（`xapp-`）；名字由 `bot_token_env`、`app_token_env` 指定，必须以 `DATA_AGENT_SLACK_` 开头 |
 | `DATA_AGENT_TELEGRAM_BOT_TOKEN` | 配了 `[im.telegram]` 时 | 名字必须以 `DATA_AGENT_TELEGRAM_` 开头 |
@@ -105,11 +107,10 @@ Compose 只把端口发布在宿主机的本机回环上（`127.0.0.1:8765`）�
 规则：
 
 - 配置文件里只写变量名或 `${VAR}` 引用，不写值；配置引用的 `${VAR}` 缺一个，data-agent 拒绝启动并点名缺哪个。
-- 运行的子进程拿不到 `DATA_AGENT_ADMIN_TOKEN`，也拿不到 IM 令牌；沙箱容器拿不到 data-agent 容器的任何环境变量。
+- 运行的子进程拿不到 `DATA_AGENT_ADMIN_TOKEN`、`DATA_AGENT_SESSION_KEY`、两个 `DATA_AGENT_SLACK_OIDC_*`，也拿不到 IM 令牌；沙箱容器拿不到 data-agent 容器的任何环境变量。
 
 **见后续**（对应工单合入后补进本文。现在的版本不认这些配置键，写进配置文件会被当作未知键拒绝启动；这些环境变量设了也不起作用）：
 
-- Sign in with Slack（settings 159）：`DATA_AGENT_SLACK_OIDC_CLIENT_ID`、`DATA_AGENT_SLACK_OIDC_CLIENT_SECRET`、`DATA_AGENT_SESSION_KEY`、`[server].public_url`、`[server].org_admins`。
 - 设置库 `[server].db_path`（settings 158）。
 - 多个 Slack 工作区 `[im.slack.workspaces.<名字>]`（settings 161）。
 
@@ -156,7 +157,40 @@ data-agent web: error: [server].host 0.0.0.0: listening on an address other than
   401 在处理请求体之前返回，带错令牌的 `POST /api/runs` 不会起运行。
 - 换令牌：改密钥文件，再 `docker compose -f deploy/docker-compose.yml up -d`（重建容器）。
 - 不要令牌的：`GET /healthz`（只返回 `{"ready":true}`）、页面本身（`/`），以及 FastAPI 自带的 `/openapi.json`、`/docs`、`/redoc`（只有路由的形状，没有数据；要不要关由 settings 159 定）。
-- 浏览器：页面的接口和事件流也在 `/api` 下，而浏览器发不了 bearer 请求头，所以在 settings 159（Sign in with Slack，没接 Slack 时用管理令牌登录、会话 Cookie）合入之前，受令牌保护的服务器只能用 curl 等带请求头的客户端调用。登录的配置**见后续**。
+- 浏览器：页面的接口和事件流也在 `/api` 下，而浏览器发不了 bearer 请求头。cloud 下浏览器先登录（见"网页登录"），之后由会话 Cookie 代替请求头；local 模式但监听非本机地址时没有登录页，只能用 curl 等带请求头的客户端调用（页面会这样提示）。
+
+## 网页登录
+
+只在 cloud 模式开（local 模式不登录、不发 Cookie）。打开页面时接口回 401，页面换成登录页：
+
+- 配了 `[im.slack]`：登录页只有 **Sign in with Slack** 按钮，用 Slack 账号登录，按 Slack 的角色决定能改哪些设置（S1）。
+- 没配 Slack：登录页是管理令牌输入框，输入 `DATA_AGENT_ADMIN_TOKEN` 登录，身份是组织管理员。令牌不对时页面显示 `wrong token`。
+- 登录成功回到原来打开的页面（包括 `!configure` 给的频道设置链接）。会话 Cookie 是 `data_agent_session`，有效 7 天。换了管理令牌，只有用管理令牌登录的会话失效，Slack 登录的会话不受影响；要让所有会话都失效（包括 Slack 登录的），换 `DATA_AGENT_SESSION_KEY`。
+
+**162 合入前 cloud 部署不要接 Slack 登录**：现在登录的 Slack 工作区成员能看到、取消、插话到所有运行（会话按频道成员过滤归 settings 162）。cloud 模式下配了 `[im.slack]` 就一定开 Slack 登录（要 `team_id`、两个 OIDC 变量和 `public_url`），所以在那之前 cloud 部署不配 `[im.slack]`（也就没有 Slack bot），只用管理令牌登录。（162 合入后删掉这一段。）
+
+Cookie 总是带 `Secure`，所以 **cloud 必须经 https 访问**（见"步骤"的反向代理）。没接 Slack 时不强制填 `[server].public_url`，但如果用 http 访问，浏览器会悄悄丢掉 Cookie，令牌登录看起来成功、下一次请求仍是 401。
+
+| 名字 | 用途 | 缺了或不对时（退出码 2 的原文） |
+|---|---|---|
+| `DATA_AGENT_SESSION_KEY` | 签网页会话的密钥；cloud 必填 | `cloud mode needs DATA_AGENT_SESSION_KEY set: the key web sessions are signed with (a long random string)` |
+| `DATA_AGENT_SLACK_OIDC_CLIENT_ID` | Slack 应用的 OpenID client id；cloud 且有 `[im.slack]` 时必填 | `Sign in with Slack needs DATA_AGENT_SLACK_OIDC_CLIENT_ID set: the Slack app's OpenID Connect client (Basic Information > App Credentials)` |
+| `DATA_AGENT_SLACK_OIDC_CLIENT_SECRET` | 同上，client secret | 同上，点名这个变量 |
+| `[server].public_url` | 浏览器访问服务器的 https 地址；回调地址是 `<public_url>/auth/slack/callback`；只在接了 Slack 登录时必填 | `[server].public_url: Sign in with Slack needs the https address browsers reach this server at (its callback is <public_url>/auth/slack/callback)` |
+| `[im.slack].team_id` | 允许登录的 Slack 工作区（`T...`）；cloud 且有 `[im.slack]` 时必填 | `[im.slack].team_id: cloud mode signs people in with Slack and needs the team id of the workspace (T...) whose people may sign in` |
+| `[server].org_admins` | 组织管理员的平台用户 id 列表（`["slack:U0ROOT001"]`）：能改组织层、所有工作区层和频道层 | — |
+| `[policy].behavior_admins_only` | 设为 `true` 时，频道的行为类键（频道说明、effort、是否要 @）只有工作区管理员（和组织管理员）能改，频道成员不能 | — |
+| 没装 `im` extra 却配了 Slack 登录 | — | `Sign in with Slack needs slack_sdk: install data-agent with its im extra (data-agent[im])` |
+
+Slack 应用（api.slack.com/apps）要配：
+
+- **OAuth & Permissions > Redirect URLs**：`<public_url>/auth/slack/callback`，如 `https://data-agent.example/auth/slack/callback`。
+- **OpenID Connect 的 user scope**：`openid`、`profile`。
+- **Bot token scope**（查角色和频道成员）：`users:read`、`channels:read`，私有频道还要 `groups:read`。改了 scope 要重新安装应用。
+
+## 设置页
+
+页头的 **Settings** 打开设置页（`/settings?scope=<作用域 id>`）：按层（组织、工作区、频道、个人）看和改设置类的键，每个值标来源（代码默认 / 配置文件 / 数据库的哪一层 / 被 `[policy]` 锁定）。被锁定的键灰显不可改，当前身份不能改的键只读；部署层的键（数据源连接、模型列表、`[server]`、`[policy]` 等）只显示不可改，数据源只显示名字、类型、是否只读，新增数据源要改服务器的配置文件。配置文件和库里组织层的值不一致时页面提示，组织管理员可以点"用文件的值"覆盖。每层下面是改动历史（密钥类只记"改过"）。local 模式不登录，打开就是组织管理员。
 
 ## Docker 套接字
 
@@ -217,7 +251,7 @@ data-agent 容器把宿主机目录 `DATA_AGENT_DIR` 以**同一路径**挂进�
 照 cloud-deploy 153 合入的行为（括号里是真实的报错或响应）：
 
 - **联网默认关**：网页、对话、IM 的运行都没有 WebSearch、WebFetch，沙箱没有网络。配置文件写 `[sandbox].network = true` 可以打开；`data-agent web --network` 和 `run --network` 在 cloud 下都拒绝，只能在文件里开（`server.mode = "cloud" holds sandbox.network at false: a single run cannot change it on the command line; set it in a config file`）。
-- **单次运行不能超过配置**：联网关着时，网页或 API 请求 `network: true` 得到 409（`this server's runs have no network (no WebSearch or WebFetch, no network in the sandbox): it was started with --no-network or its config turns the network off ([sandbox].network; off in cloud mode unless a config file sets it true); send the request without it`）。不会悄悄改成不联网。网页的联网勾选框现在默认勾上，要先取消再提交（表单默认值跟随服务器配置归 settings 160）。
+- **单次运行不能超过配置**：联网关着时，网页或 API 请求 `network: true` 得到 409（`this server's runs have no network (no WebSearch or WebFetch, no network in the sandbox): it was started with --no-network or its config turns the network off ([sandbox].network; off in cloud mode unless a config file sets it true); send the request without it`）。不会悄悄改成不联网。网页表单和对话页的联网勾选框默认值跟随登录的人所在作用域的生效设置（`/api/options` 的 `network_default`）：联网关着时默认不勾。
 - **dbt 只写临时 schema**：`policy.dbt_target` 锁成 `scratch`，每次运行写自己的 `da_run_<run id>`；命令行 `--dbt-target task` 拒绝。配置文件写 `[policy].dbt_target = "task"` 会解开这把锁（只给评测用，部署不要写）。
 - **沙箱只能是 Docker**：`[sandbox].backend = "local"`、`run --sandbox local`、`mcp-server --sandbox local` 都拒绝（`sandbox.backend = "local" is refused in cloud mode ...: cloud runs the sandbox backend in docker only`）。
 - **启动检查**：监听非本机地址没设 `DATA_AGENT_ADMIN_TOKEN`、配置引用的 `${VAR}` 缺一个、IM 的 `allowed_users` 为空，都拒绝启动并说明原因。`DATA_AGENT_MODE` 取值不对：`environment: DATA_AGENT_MODE: must be one of local, cloud`。

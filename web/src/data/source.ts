@@ -10,7 +10,11 @@
 // - local (`data-agent web`): the backend's API (src/data_agent/web/app.py). It also offers the
 //   live operations: the run list with each run's status, the form's options, submit, cancel,
 //   following a running run over SSE, and the conversations (the chat routes whose contract is
-//   tests/acceptance/test_chat_api.py's docstring).
+//   tests/acceptance/test_chat_api.py's docstring). And the account (`account`, settings ticket
+//   160): who is signed in, the ways in, and the settings page's layers (contract 6 of settings
+//   ticket 157, tests/acceptance/test_settings_api.py's docstring). A 401 from any `/api` call
+//   (a cloud server without a session) is told to the `onUnauthorized` listeners, so the app
+//   shows its sign-in page; local mode never answers 401.
 
 import type { IndexTurn, TurnRun } from '../chat-view/model'
 import { buildRunView, type RunEvent, type RunNotes, type RunStatus, type TaskType } from '../run-view/model'
@@ -47,8 +51,81 @@ export type ConfigSummary = {
   network: boolean
 }
 
-/** What the run form offers (`GET /api/options`): data sources by name only, and the config. */
-export type RunOptions = { data_sources: string[]; task_types: TaskType[]; config: ConfigSummary }
+/** What the run form offers (`GET /api/options`): the data sources the person's settings open,
+ *  by name only, the config, and `network_default`, the network a run gets when it does not ask
+ *  (the effective `sandbox.network` where the person is; settings ticket 160). */
+export type RunOptions = { data_sources: string[]; task_types: TaskType[]; config: ConfigSummary; network_default: boolean }
+
+/** Who is signed in (`GET /api/me`): `user` null for the admin token and local mode. */
+export type Me = { user: string | null; workspace: string | null; org_admin: boolean }
+
+/** How this server lets people in (`GET /auth/methods`). */
+export type SignInMethods = { slack: boolean; token: boolean }
+
+/** A key's kind (spec S1, S7): who may change it, or nobody here (`deployment`). */
+export type KeyKind = 'access' | 'behavior' | 'deployment'
+
+/** A key of a layer (`GET /api/settings`). `value` as written (a `${VAR}` reference kept);
+ *  `source` `default`, `file`, `org`, `workspace`, `channel`, `user`, `policy`, `env:<VAR>` or
+ *  `cli`, null when no layer sets it; `type` and `choices` for the editor. */
+export type SettingRow = {
+  key: string
+  value: unknown
+  source: string | null
+  locked: boolean
+  editable: boolean
+  /** The layer stores a value of its own the person may take away (a locked key's too). */
+  resettable: boolean
+  kind: KeyKind
+  type: string | null
+  choices: string[]
+}
+
+/** A deployment's data source as the settings page shows it: never its connection. */
+export type SettingsSource = { name: string; kind: string; read_only: boolean; open: boolean }
+
+/** A key the config files and the stored org layer give different values. */
+export type Mismatch = { key: string; file: unknown; db: unknown }
+
+/** A layer as the settings page shows it. `errors`: stored values the policy refuses, left out
+ *  until they are changed. */
+export type Layer = {
+  scope: string
+  keys: SettingRow[]
+  sources: SettingsSource[]
+  mismatches: Mismatch[]
+  errors: { key: string; detail: string }[]
+}
+
+/** A change of a layer (`GET /api/settings/history`); a secret's has `secret` and no value. */
+export type Change = { user: string; at: string; scope: string; key: string; before: unknown; after: unknown; secret: boolean }
+
+/** The signed-in person and the settings (local and cloud servers). */
+export interface AccountSource {
+  me(): Promise<Me>
+  methods(): Promise<SignInMethods>
+  /** Where Sign in with Slack starts (the server redirects to Slack and back to `/`). */
+  slackSignInUrl: string
+  /** Signs in with the admin token; fails with the server's reason. */
+  signInWithToken(token: string): Promise<void>
+  /** Called on each 401 of an `/api` call; returns a function that stops it. */
+  onUnauthorized(listener: () => void): () => void
+  /** A layer; fails with the server's reason (403 for a layer the person may not see). */
+  settings(scope: string): Promise<Layer>
+  /** Changes a key of a layer (`null` takes the layer's value away); answers the layer. */
+  writeSetting(scope: string, key: string, value: unknown): Promise<Layer>
+  history(scope: string): Promise<Change[]>
+  /** Takes the config files' values of `keys` into the layer; answers the layer. */
+  useFile(scope: string, keys: string[]): Promise<Layer>
+}
+
+/** A 401 of an `/api` call: no session, or one that ended. */
+export class Unauthorized extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'Unauthorized'
+  }
+}
 
 export type Submission = { task: string; task_type: TaskType; data_source: string; network?: boolean }
 
@@ -101,6 +178,7 @@ export interface DataSource {
   history(): Promise<RunRow[]>
   /** Only the local backend has these. */
   live?: LiveSource
+  account?: AccountSource
 }
 
 /** A recorded conversation with each turn's run, as the online site replays it. */
@@ -239,17 +317,34 @@ const CLOSED = 2
 /** How long to wait before opening a stream the browser gave up on. */
 const REOPEN_MS = 2000
 
-/** Reads the backend's API under `root` (a URL path ending in `/`, e.g. `/api/`). */
+/** Reads the backend's API under `root` (a URL path ending in `/`, e.g. `/api/`); the sign-in
+ *  routes are under `authRoot` (`/auth/` beside `/api/`). */
 export function localSource(
   root: string,
   fetchFn: typeof fetch = fetch,
   openStream: (url: string) => EventStream = browserStream,
+  authRoot: string = root.replace(/api\/$/, 'auth/'),
 ): DataSource {
+  const unauthorized = new Set<() => void>()
   const send = async <T,>(path: string, init?: RequestInit): Promise<T> => {
     const response = await fetchFn(`${root}${path}`, init)
+    if (response.status === 401) {
+      const error = new Unauthorized(await reason(response))
+      unauthorized.forEach((listener) => listener())
+      throw error
+    }
     if (!response.ok) throw new Error(await reason(response))
     return (await response.json()) as T
   }
+  const put = <T,>(path: string, body: unknown) =>
+    send<T>(path, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+  /** A sign-in route: its 401 (a wrong token) is the form's to show, not a signed-out session. */
+  const auth = async (path: string, init?: RequestInit): Promise<Response> => {
+    const response = await fetchFn(`${authRoot}${path}`, init)
+    if (!response.ok) throw new Error(await reason(response))
+    return response
+  }
+  const scoped = (path: string, scope: string) => `${path}?scope=${encodeURIComponent(scope)}`
   const post = <T,>(path: string, body?: unknown) =>
     send<T>(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) })
   const rows = () => send<RunRow[]>('runs')
@@ -353,6 +448,24 @@ export function localSource(
       startConversation: async () => (await post<{ id: string }>('conversations', {})).id,
       send: (id, text, network) => post<Sent>(`${conversationPath(id)}/messages`, network === undefined ? { text } : { text, network }),
       cancelTurn: (id) => post<ConversationRow>(`${conversationPath(id)}/cancel`),
+    },
+    account: {
+      me: () => send<Me>('me'),
+      methods: async () => (await (await auth('methods')).json()) as SignInMethods,
+      slackSignInUrl: `${authRoot}slack/login`,
+      signInWithToken: async (token) => {
+        await auth('token', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token }) })
+      },
+      onUnauthorized: (listener) => {
+        unauthorized.add(listener)
+        return () => {
+          unauthorized.delete(listener)
+        }
+      },
+      settings: (scope) => send<Layer>(scoped('settings', scope)),
+      writeSetting: (scope, key, value) => put<Layer>(scoped('settings', scope), { key, value }),
+      history: (scope) => send<Change[]>(scoped('settings/history', scope)),
+      useFile: (scope, keys) => post<Layer>(scoped('settings/use-file', scope), { keys }),
     },
   }
 }
