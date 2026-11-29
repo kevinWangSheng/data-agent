@@ -556,6 +556,32 @@ docs = "docs/shop"                 # 字段说明、口径文档
 - 单条消息最长 2000 字符（[Message → Create Message](https://docs.discord.com/developers/resources/message)）。按钮交互要在 3 秒内响应，机器人收到后先 defer（[Receiving and Responding](https://docs.discord.com/developers/interactions/receiving-and-responding)）。
 - 断线由 discord.py 自己重连。token 错了，启动时登录就失败（`LoginFailure`），日志里写一行，机器人不起来，网页照常可用。discord.py 的 DEBUG 日志会写请求的方法、URL 和请求体，不写请求头，所以 token（在 `Authorization` 头里）不会进日志；这一点有测试。
 
+## IM 里的设置（settings 工单 161）
+
+机器人按消息所在的作用域取设置（`.scratch/settings/spec.md`）：频道里用"组织 → 工作区 → 频道"，私聊用"组织 → 工作区 → 本人"。工作区是 Slack 工作区、Discord 服务器或一个 Telegram bot；频道是 Slack 频道、Discord 频道或 Telegram 群。设置在网页设置页里改（工单 160），IM 里只有下面几样。下面的链接都要配置 `[server].public_url`，没配时 `!configure` 会说明，回答也不带链接。
+
+- **打开设置页**：Slack 里 `@机器人 !configure`，Telegram、Discord 里用 `/configure`（机器人启动时注册这个命令，和 `/new` 一样）。机器人回一个链接 `<public_url>/settings?scope=<作用域>`，只有发命令的人看得到：Slack 是 ephemeral 消息，Discord 是斜杠命令的 ephemeral 回复，Telegram 是私聊。频道里不留任何消息。Telegram 要用户先私聊过 bot 才能给他发私聊，发不出去时机器人在群里回一句"先私聊我一次"，这句不带链接。
+- **临时覆盖**：消息开头写 `model=<名字>`、`effort=<档位>`、`source=<数据源>`、`mcp=<名字>[,<名字>...]`，用空格隔开，后面才是问题，例如 `@机器人 model=deepseek-v4-pro effort=high 上个月多少订单？`。覆盖对整个线程有效，直到再改；`<键>=default` 撤销。只写覆盖、不写问题的消息，机器人只确认，不起运行。模型和 effort 必须在 `[policy]` 允许的范围内，effort 还要是该模型 `efforts` 里有的；数据源和 MCP 只能从本频道已开放的里挑，挑的范围只能收窄。越界时机器人回复"不允许"并说明原因，不会起运行，线程原来的覆盖保持不变。服务器环境里设了 `DATA_AGENT_MODEL` 时，模型由它固定（每次运行都会重新应用这个变量），所以 `model=` 会被拒绝。线程第一次运行时固定 Skill 和说明，之后频道改了说明，这个线程也不变；`/new` 开新会话后重新固定，覆盖也清空。覆盖记在运行的 `config` 事件里。
+- **在网页打开**：每次回答结尾带 `<public_url>/runs/<运行 id>`。链接本身不带权限，打开时要登录（工单 162）。
+- **频道改动公告**：频道层的设置被改时，不管是谁、从哪里改的，机器人在那个频道发一条"谁把哪个键从什么改成什么"。密钥类的键只写"改过"。
+- **是否要 @**：频道设置 `chat.require_mention = false` 后，频道里不 @ 机器人的消息也会起运行。不设时照旧，要 @ 或在机器人的线程里。
+
+**多个 Slack 工作区**：每个工作区一个 bot，各用一套 token，各走一条 Socket Mode 连接（spec S5）。`[im.slack]` 里只留 `allowed_users`，这张名单对所有工作区通用：
+
+```toml
+[im.slack]
+allowed_users = ["U012ABCDEF"]
+
+[im.slack.workspaces.acme]
+team_id = "T0123ACME"
+bot_token_env = "DATA_AGENT_SLACK_ACME_BOT_TOKEN"
+app_token_env = "DATA_AGENT_SLACK_ACME_APP_TOKEN"
+```
+
+每个工作区都要照上面"Slack 机器人"一节装一次 app，拿到自己的两个 token。token 的变量名都要以 `DATA_AGENT_SLACK_` 开头。任何一个变量没设，服务器启动时就会报错，错误里写出这个变量名。用了 `workspaces` 之后，`[im.slack]` 里就不能再写 token 键。已知限制：cloud 模式下 Sign in with Slack 仍然只认 `[im.slack].team_id` 这一个工作区，权限检查用的是第一个工作区的 bot token（这部分在 `cli.web_login`，归登录工单）。
+
+**Slack scope**：`chat.postEphemeral` 要的是 `chat:write`，上面的 manifest 已经有了（[chat.postEphemeral](https://docs.slack.dev/reference/methods/chat.postEphemeral)，2026-11-28 读："Bot token: chat:write"），本工单不需要再加 scope。消息里工作区的 id 取事件自带的 `team` 字段，不用调 API。频道成员和管理员的查询（`users:read`、`channels:read`）是工单 159 网页权限检查用的，不是 IM 这里用的。ephemeral 消息发在频道里，不发进线程：文档写了 "Ephemeral messages in threads are only shown if there is already an active thread"，而顶层的 `@机器人 !configure` 还没有线程。
+
 ## 以后才要
 
 | # | 资源 | 用于 |

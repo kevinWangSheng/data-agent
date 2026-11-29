@@ -27,7 +27,7 @@ import json
 import os
 import sqlite3
 from collections.abc import Generator, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -41,6 +41,7 @@ from data_agent.config import (
     Origin,
     check_secret,
     file_value,
+    holds_git_value,
     is_secret_key,
     is_settings_key,
     key_name,
@@ -49,7 +50,7 @@ from data_agent.config import (
     parts_of,
 )
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 ORG = "org"
 # The writer of the org layer's seed: the config files, not a person.
 SEED_USER = "config:files"
@@ -79,6 +80,11 @@ MIGRATIONS: dict[int, tuple[str, ...]] = {
         "CREATE TABLE session_runs (run_id TEXT PRIMARY KEY, thread TEXT NOT NULL "
         "REFERENCES sessions (thread), added_at TEXT NOT NULL)",
         "CREATE INDEX changes_by_scope ON changes (scope, id)",
+    ),
+    3: (
+        # A thread's overrides from its messages (S4: they hold for the thread until changed;
+        # ticket 161), as a JSON object of dotted keys.
+        "ALTER TABLE sessions ADD COLUMN overrides TEXT",
     ),
 }
 assert sorted(MIGRATIONS) == list(range(1, SCHEMA_VERSION + 1))
@@ -121,6 +127,20 @@ class Session:
     pinned: Any
     created_at: datetime
     runs: tuple[str, ...]
+    # The thread's overrides from its messages (S4), by dotted key; empty when none.
+    overrides: Mapping[str, Any] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class RunEntry:
+    """A run of the session index (contract 9 of ticket 157): its thread
+    (`<platform>:<chat id>:<thread id>`, empty after the last colon without threads), the channel
+    scope it ran in (None in a direct chat or on the web) and the person's user scope that owns
+    it (None in a channel)."""
+
+    thread: str
+    channel: str | None
+    owner: str | None
 
 
 # --- Scope ids ----------------------------------------------------------------------------------
@@ -191,6 +211,19 @@ def check_settings_key(key: str) -> None:
         raise SettingsError(f"{key}: {reason}; only settings keys are stored", key)
 
 
+def check_no_git(key: str, value: Any) -> None:
+    """SettingsError naming `key` when `value` holds a git value (decisions.md "主会话定" 15):
+    the server pulls only the deployment's config files' git values (ticket 154), so a store
+    layer of any scope sets none. The files' own, which the org layer is seeded with and
+    `use_file` takes back, are not set through here."""
+    if holds_git_value(key, value):
+        raise SettingsError(
+            f"{key}: a git source is set only in the deployment's config files, which the "
+            "server pulls; the settings store takes a local path",
+            key,
+        )
+
+
 def dotted(key: str) -> Key:
     return key if isinstance(key, Key) else Key(parts_of(key))
 
@@ -254,10 +287,10 @@ class Store:
         the schema, recorded as a change by `by`."""
         where = parse_scope(scope)
         key = dotted(key)
+        check_settings_key(key)
         if value is not None:
+            check_no_git(key, value)
             value = checked_value(key, value, self.environ, f"settings store {scope}")
-        else:
-            check_settings_key(key)
         with self.writing() as con:
             self.write(con, where, scope, key, value, by)
 
@@ -413,8 +446,8 @@ class Store:
     def session(self, thread: str) -> Session | None:
         with self.reading() as con:
             row = con.execute(
-                "SELECT thread, workspace, scope, owner, pinned, created_at FROM sessions "
-                "WHERE thread = ?",
+                "SELECT thread, workspace, scope, owner, pinned, created_at, overrides "
+                "FROM sessions WHERE thread = ?",
                 (thread,),
             ).fetchone()
             if row is None:
@@ -422,7 +455,7 @@ class Store:
             runs = con.execute(
                 "SELECT run_id FROM session_runs WHERE thread = ? ORDER BY rowid", (thread,)
             ).fetchall()
-        name, workspace, scope, owner, pinned, created_at = row
+        name, workspace, scope, owner, pinned, created_at, overrides = row
         return Session(
             name,
             workspace,
@@ -431,6 +464,7 @@ class Store:
             None if pinned is None else json.loads(pinned),
             datetime.fromisoformat(created_at),
             tuple(run for (run,) in runs),
+            {} if overrides is None else json.loads(overrides),
         )
 
     def session_of_run(self, run_id: str) -> Session | None:
@@ -439,6 +473,96 @@ class Store:
                 "SELECT thread FROM session_runs WHERE run_id = ?", (run_id,)
             ).fetchone()
         return None if row is None else self.session(row[0])
+
+    def save_thread(
+        self,
+        thread: str,
+        *,
+        scope: str | None,
+        workspace: str | None = None,
+        owner: str | None = None,
+        pinned: Any = None,
+        overrides: Mapping[str, Any] | None = None,
+    ) -> None:
+        """The thread's state as it is now (ticket 161): what was pinned when its conversation
+        started and its overrides, both replaced (`/new` starts the thread over, None pinned);
+        recorded as `record_session` would when the thread is not there yet. Its runs and when it
+        was made are kept."""
+        for named in (scope, workspace):
+            if named is not None:
+                parse_scope(named)
+        with self.writing() as con:
+            con.execute(
+                "INSERT INTO sessions (thread, workspace, scope, owner, pinned, created_at, "
+                "overrides) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (thread) DO UPDATE SET "
+                "workspace = excluded.workspace, scope = excluded.scope, owner = excluded.owner, "
+                "pinned = excluded.pinned, overrides = excluded.overrides",
+                (
+                    thread,
+                    workspace,
+                    scope,
+                    owner,
+                    None if pinned is None else json.dumps(pinned),
+                    now().isoformat(),
+                    json.dumps(dict(overrides or {})),
+                ),
+            )
+
+    def record_run(
+        self,
+        run_id: str,
+        *,
+        thread: str,
+        channel: str | None,
+        owner: str | None,
+        workspace: str | None = None,
+    ) -> None:
+        """A run of `thread` (contract 9): in the channel scope `channel`, or owned by the user
+        scope `owner` (a direct chat, a web run). The thread is recorded first when it is not
+        there yet (`record_session`); a thread already there is kept as it is."""
+        self.record_session(thread, scope=channel or owner, workspace=workspace, owner=owner)
+        self.add_session_run(thread, run_id)
+
+    def run_entry(self, run_id: str) -> RunEntry | None:
+        """The session index's entry of `run_id`; None for a run it does not know."""
+        session = self.session_of_run(run_id)
+        if session is None:
+            return None
+        in_channel = session.scope is not None and parse_scope(session.scope).kind == "channel"
+        return RunEntry(session.thread, session.scope if in_channel else None, session.owner)
+
+    # --- The change records, in order (ticket 161 announces a channel's) ---
+
+    def last_change(self) -> int:
+        """The id of the latest change record; 0 when there is none."""
+        with self.reading() as con:
+            row = con.execute("SELECT MAX(id) FROM changes").fetchone()
+        return int(row[0] or 0)
+
+    def changes_after(self, change_id: int, prefix: str = "") -> list[tuple[int, Change]]:
+        """The change records after `change_id`, oldest first, with their ids; only those of a
+        scope starting with `prefix` (`channel:slack:`)."""
+        with self.reading() as con:
+            rows = con.execute(
+                "SELECT id, user, at, scope, key, before, after, secret FROM changes "
+                "WHERE id > ? AND substr(scope, 1, ?) = ? ORDER BY id",
+                (change_id, len(prefix), prefix),
+            ).fetchall()
+        return [
+            (
+                number,
+                Change(
+                    user=user,
+                    at=datetime.fromisoformat(at),
+                    scope=scope,
+                    key=key,
+                    before=None if before is None else json.loads(before),
+                    after=None if after is None else json.loads(after),
+                    secret=bool(secret),
+                ),
+            )
+            for number, user, at, scope, key, before, after, secret in rows
+        ]
 
 
 # --- Opening ------------------------------------------------------------------------------------

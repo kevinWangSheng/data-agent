@@ -1,10 +1,10 @@
 # 161 — IM 里的设置：`!configure`、频道改动公告、临时覆盖、"在网页打开"链接、作用域映射
 
-Status: ready-for-agent
+Status: done
 Blocked by: 158, product-config 146, 159
 Spec: ../spec.md（Implementation Decisions"IM（S4、S8、S1）""临时覆盖（S4）""作用域与权限"的作用域部分）
-Claimed by: —
-Branch: —
+Claimed by: claude-opus-5-5 (eng:implement, 2026-11-28)
+Branch: worktree-161-im-settings
 
 ## Goal
 
@@ -99,11 +99,10 @@ Branch: —
 
 ## Ledger
 
-- Attempts: 0
-- Review rounds: 0
-- Model spend: $0 (data-agent model calls only, read from run event files; Claude Code / Codex subscription usage is not recorded)
-- Outcome: — (accepted | returned)
-- Human review minutes: — (filled by the human at merge, optional)
+- Attempts: 1
+- Review rounds: 2 (da-review 1, eng:code-review 1)
+- Model spend: $0
+- Outcome: —
 
 ## Comments
 
@@ -113,3 +112,56 @@ Branch: —
 - 2026-11-28（主会话）：加 Blocked by product-config 146（覆盖记进 `config` 事件，`decisions.md`"主会话定"第 3 条）。
 - 2026-11-28（主会话）：按 157 合并前契约复核补（`chat.require_mention`、Blocked by 159、`Adapter.threads` 键形状、`/configure` 注册）。
 - 2026-11-28（主会话）：157 第 2 轮复核补：IM 回合的运行文件（`--config`、工作区）在测试的 teardown 之后仍要在磁盘上，157 的重跑会读。
+- 2026-11-28（工单 agent；分支 `worktree-161-im-settings`，`2fd9694`…`2d0ff4c`）：
+  **Checks run**
+  - `make check` (last run, after every fix): exit 0. Python: 4245 passed, 3 skipped, 15 xfailed, 92 deselected, in 863.92s. Web: 465 passed. basedpyright: 0 errors.
+  - `uv run pytest tests/acceptance/test_settings_im.py tests/acceptance/test_im_*.py -v`: **78 passed**. That covers the 18 tests in `test_settings_im.py` (13 were marked `TICKET_161`) and the existing `test_im_*.py` files, which I did not change.
+  - `git diff main...HEAD -- tests/acceptance tests/fixtures`: 17 deleted lines in `test_settings_im.py` (the `TICKET_161` definition and its 13 decorators). Nothing was added.
+
+  **What was built**
+  - **Workspace id and private messages per platform:**
+    - Slack: `Incoming.workspace_id` is the event's `team`, falling back to the bot's own team from `auth.test`. Private messages use `chat.postEphemeral`, posted in the channel rather than the thread, because Slack's docs say ephemeral messages show in a thread only once it is active.
+    - Telegram: the workspace is the bot's id. `/configure` and `/configure@bot` reach the bot in groups, the command is registered next to `/new`, and private messages go to the person's own chat.
+    - Discord: the workspace is the server id, also on `/new`. `/configure` is a slash command whose ephemeral reply carries the link; outside a `/configure` it falls back to a DM.
+  - **Adapter** (`im/adapter.py`):
+    - Each message is scoped to its channel, or to the workspace plus the person in a direct chat.
+    - `chat.require_mention = false` lets a channel drop the mention.
+    - `!configure` / `/configure` sends the settings link privately. If Telegram can't reach the person, the group gets one hint with no link.
+    - Overrides follow contract 4 and are checked before anything is kept or run: `[policy]`, the channel's open sources and MCP servers, and the main model's efforts.
+    - A thread's Skills and instructions are pinned at its first message. Pins and overrides live in the session index and survive a restart; `/new` resets both.
+    - Every turn is recorded with `Store.record_run`. Each answer ends with `<public_url>/runs/<id>`.
+    - Channel-layer changes are announced at the next `poll` by reading the change records; secret keys are announced only as changed.
+  - **Turn settings:** `Launcher.settings` and `Conversations.send` take `overrides` and `pinned` as keywords with defaults. `send(conversation, text)` still works, and the overrides end up in the run's `config` event. `agent.py` is unchanged.
+  - **Store:** migration 3 adds `sessions.overrides`. New methods: `save_thread`, `record_run`, `run_entry`, `last_change`, `changes_after`.
+  - **Multiple Slack workspaces:** `[im.slack.workspaces.<name>]` (`team_id`, `bot_token_env`, `app_token_env`) gets one bot each. Every workspace's token variable is stripped from the runs' environment. A missing variable stops the server with exit 2, naming the variable. With several workspace bots, `threads.json` entries carry `workspace_id` so the bots don't overwrite each other.
+  - **Docs:** `docs/setup.md` has a new section "IM 里的设置". The only Slack scope needed is `chat:write`, which the manifest already has (checked against the `chat.postEphemeral` docs on 2026-11-28).
+  - **Unit tests:** new `tests/test_im_settings.py` (36 tests), plus additions to the Slack, Telegram, Discord and store test files.
+
+  **Reviews**
+  - `da-review` round 1 found two real bugs, both fixed in `c82154d` with regression tests:
+    - An override like `source=${DATA_AGENT_SESSION_KEY}` was expanded against the server's environment, and the refusal text showed the secret. Any `$` in an override is now refused before resolving.
+    - Discord's `/new` had no server id, which reset the thread to an unscoped `Where()`. `/new` now carries the id, and a reset with no scope keeps the thread's known one.
+  - `eng:code-review` (Standards and Spec), fixed in `2d0ff4c`:
+    - An overrides-only first message now pins the thread too.
+    - The "message me privately first" hint now goes only to Telegram; other platforms get a neutral failure message.
+    - Removed the unused `PlatformConfig.workspace_name`.
+    - Made the `public_url` expression explicit.
+    - Narrowed `except Exception` to `ConfigError`.
+  - **Not fixed, with reasons:**
+    - Splitting the settings code out of `adapter.py` (now about 1000 lines), and the smaller duplication smells (`changes_after` vs `history`, `handle_configure` vs `handle_new`): a structural refactor after review would add risk without changing behaviour. Better done as a follow-up.
+    - Announcements show a bare user id, not a Slack mention: Slack's markdown conversion escapes `<@…>`, and the contract only requires the user id.
+    - Slack Connect shared channels: a message's `team` may be the sender's team. This follows contract 7; not checked against Slack docs.
+  **部署后的真实检查（交主会话）**：
+  1. **Slack `!configure`:** in a channel, send `@bot !configure`. Only you should see the link, and it should open `…/settings?scope=channel%3Aslack%3A<team>%3A<channel>`. Nothing should appear for others in the channel.
+  2. **Announcement:** change the channel's `instructions.text` on the settings page. A line naming you and the key should appear in that channel.
+  3. **Overrides:**
+     - In a thread, send `@bot model=deepseek-v4-pro effort=high How many orders?`. Check the run's `config` event shows `roles.main`/`limits.effort`, and that a follow-up question in the thread without the mention uses the same values.
+     - Add the model to `[policy].disabled_models` and send it again. The bot should say "Not allowed" and no run should start.
+     - If the server's env sets `DATA_AGENT_MODEL`, `model=` is refused by design; test `effort=` instead or unset the variable.
+  4. **Run link:** click the `Open in the web UI` link and check the run's page opens.
+  5. **Telegram or Discord:** run `/configure` once.
+     - Telegram: try it first as a user who has never messaged the bot privately; the group should get the hint with no link.
+     - Discord: the command may take a while to appear after its global sync.
+- 2026-11-28（主会话）：自定的 5 条接受（`decisions.md`"主会话定"第 18 条）；多工作区下 Sign in with Slack 只认 `[im.slack].team_id`、权限检查用第一个工作区的 token，进后续清单（`cli.web_login`）。
+- 2026-11-28（主会话）：CI 绿、Codex 无意见（`2d0ff4c`）。154 合入后 `web/launcher.py` 一行冲突，主会话合并 origin/main 解掉（`resolve(..., overrides, pinned)` 外面套 154 的 `with_pulls`）；ruff、format、basedpyright 通过，IM 设置、git 来源、设置运行、IM 触发相关 7 个测试文件 215 passed；全量交 CI。
+- 2026-11-28（主会话）：CI 绿（`8092f83`）。PR #168 squash 合并（`90ff0d1b99c580b8992288d39ceb80f3b548e1c8`）。Status done。真实 Slack/Telegram/Discord 检查等部署时做（见上）。

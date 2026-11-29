@@ -79,6 +79,8 @@ def test_a_top_level_mention_in_a_channel() -> None:
         direct=False,
         mentioned=True,
         text="How many orders & refunds?",
+        # The event's team (settings ticket 161).
+        workspace_id="T0TEAM001",
     )
 
 
@@ -488,3 +490,62 @@ def test_sections_end_and_hold_the_limit_on_mixed_text(seed: int) -> None:
     assert all(len(text) <= SECTION_CHARS for text in texts)
     for text in texts:
         assert sum(line == "```" for line in text.split("\n")) % 2 == 0 or text is texts[-1]
+
+
+# --- Settings (ticket 161) ----------------------------------------------------------------------
+
+
+def test_an_event_without_its_team_has_the_bot_s_own() -> None:
+    event = {key: value for key, value in PAYLOADS["channel_mention"].items() if key != "team"}
+    assert "team" not in event
+    got = to_incoming(event, BOT, "T0OWN0001")
+    assert got is not None and got.workspace_id == "T0OWN0001"
+    alone = to_incoming(event, BOT)
+    assert alone is not None and alone.workspace_id is None
+
+
+async def test_start_takes_the_bot_s_team_unless_bound_to_a_workspace(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from slack_bolt.adapter.socket_mode.async_handler import AsyncSocketModeHandler
+
+    # slack_bolt's app takes a real client; nothing is sent past the stand-ins.
+    client = AsyncWebClient(token=BOT_TOKEN)
+
+    async def auth_test() -> dict[str, Any]:
+        return {"ok": True, "user_id": BOT, "team_id": "T0OWN0001"}
+
+    async def connect_async(_: Any) -> None:
+        pass
+
+    client.auth_test = auth_test  # type: ignore[method-assign]
+    monkeypatch.setattr(AsyncSocketModeHandler, "connect_async", connect_async)
+    slack = platform(client)
+    await slack.start(no_message, no_press)
+    assert (slack.team_id, slack.workspace_id) == ("T0OWN0001", None)
+    bound = SlackPlatform(
+        PlatformConfig(
+            "slack", CONFIG.allowed_users, CONFIG.token_envs, CONFIG.tokens, "T0ACME001"
+        ),
+        cast(AsyncWebClient, FakeClient()),
+    )
+    assert (bound.team_id, bound.workspace_id) == ("T0ACME001", "T0ACME001")
+
+
+async def test_a_private_message_is_ephemeral_in_the_chat_without_a_thread() -> None:
+    client = FakeClient()
+    posted: list[dict[str, Any]] = []
+
+    async def chat_postEphemeral(**kwargs: Any) -> dict[str, Any]:
+        posted.append(kwargs)
+        return {"ok": True, "message_ts": "1764000010.000001"}
+
+    client.chat_postEphemeral = chat_postEphemeral  # type: ignore[attr-defined]
+    got = await platform(client).send_private(
+        "C0DATA001", "1764000000.000100", "U0ALICE01", Outgoing("See <here>")
+    )
+    assert got == "1764000010.000001"
+    [kwargs] = posted
+    assert (kwargs["channel"], kwargs["user"]) == ("C0DATA001", "U0ALICE01")
+    assert "thread_ts" not in kwargs
+    assert kwargs["text"] == "See &lt;here&gt;"

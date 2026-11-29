@@ -24,6 +24,14 @@ What the platform implementation does, not the adapter:
 - `send` and `edit` take the common Markdown of the answer and convert it to the platform's own
   format (Slack mrkdwn, Telegram's, Discord Markdown).
 - User ids are strings, whatever type the platform uses (Telegram's are numbers).
+- `send_private` (settings ticket 161) writes to one person only: Slack an ephemeral message in
+  the chat (`chat.postEphemeral`), Telegram a private message, Discord the ephemeral answer of
+  the slash command being handled, else a private message. It raises when the platform cannot
+  reach the person privately (a Telegram user who never wrote to the bot). A platform without
+  it (an older stand-in) is one the adapter never asks for a private message.
+- `workspace_id`, optional: the workspace this platform instance is bound to (a Slack
+  workspace of `[im.slack.workspaces.<name>]`), None when it serves whatever workspaces its
+  messages name. The adapter keeps its thread map and announces channel changes per instance.
 """
 
 from collections.abc import Awaitable, Callable
@@ -50,6 +58,11 @@ class Incoming:
     # Telegram's `/new`: the chat's current conversation ends; `text`, when not blank, is the
     # first message of the next one.
     new_conversation: bool = False
+    # The workspace the message is in (settings ticket 161, spec S5/S6): the Slack team id (the
+    # event's `team`), the Discord server id (None in a direct message), the Telegram bot's id.
+    # None where the platform does not say; the adapter then uses the platform's own
+    # (`Platform.workspace_id`, when it has one).
+    workspace_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -125,4 +138,15 @@ class Platform(Protocol):
 
     async def typing(self, chat_id: str, thread_id: str | None) -> None:
         """Only when `capabilities.typing`."""
+        ...
+
+
+class PrivatePlatform(Platform, Protocol):
+    """A platform that can write to one person only (settings ticket 161, contract 7)."""
+
+    async def send_private(
+        self, chat_id: str, thread_id: str | None, user_id: str, message: Outgoing
+    ) -> str:
+        """A message only `user_id` sees, from the chat `chat_id` (and its thread); returns
+        its id. Raises when the person cannot be reached privately."""
         ...

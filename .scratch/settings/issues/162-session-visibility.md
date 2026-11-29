@@ -57,6 +57,7 @@ Branch: —
 - [ ] local 模式不变：已有的 `tests/acceptance/test_web_api.py`、`test_chat_api.py`、`test_im_*.py` 不改就通过
 - [ ] 单元测试：索引里查不到的运行（命令行、旧运行）的处理；SSE 在开流前检查；被拒的响应里没有运行内容；网页运行的所有者被记下
 - [ ] `make check` 通过
+- [ ] 删掉 `docs/deploy.md` 里"162 合入前 cloud 部署不要接 Slack"那段（160 写的；`decisions.md`"主会话定"第 16 条），本工单 Authority 照此放宽到这一段。
 
 ## Evidence required
 
@@ -94,3 +95,4 @@ Branch: —
 
 - 2026-11-27（主会话建票）：会话查看权限。工单表写 Blocked by 159；会话索引在 158，所属频道由 161 写进索引，二者都不在 Blocked by 里，建票时列为待人确认的问题。改动在后端，照常跑 `da-review` 和 `eng:code-review`。
 - 2026-11-27（主会话）：按"建 settings 工单时主会话定的细节"第 3、4、5 条改票：Blocked by 改为 158、159、161；运行列表用同一条可见性规则；网页发起的运行所有者 = 登录的人（本工单在起跑时记进索引）；IM 回合的索引由 161 写。
+- 2026-11-28（主会话）：按 160 交回补验收标准：删 `docs/deploy.md` 的"162 之前"一段。

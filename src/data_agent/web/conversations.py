@@ -19,13 +19,13 @@ import json
 import logging
 import os
 import uuid
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast
 
 from data_agent.config import EffectiveConfig
-from data_agent.settings.resolve import Where
+from data_agent.settings.resolve import Pinned, Where
 from data_agent.web.launcher import (
     SANDBOX,
     WORKSPACE,
@@ -107,6 +107,9 @@ class Conversations:
         text: str,
         network: bool | None = None,
         where: Where | None = None,
+        *,
+        overrides: Mapping[str, Any] | None = None,
+        pinned: Pinned | None = None,
     ) -> dict[str, Any]:
         """A message: a new turn when the conversation has none running, else a steer into the
         running one. Refused (409) while a run of another conversation or of the run form is
@@ -117,7 +120,9 @@ class Conversations:
         turn without it is refused too (409), against the network the turn started with: the
         settings are not read again for it. A new turn's settings are those at `where` (None: the
         organisation's, ticket 158), resolved once for its network and its config, and only for
-        a new turn: a stored value the policy refuses (400) never refuses a steer."""
+        a new turn: a stored value the policy refuses (400) never refuses a steer. An IM
+        thread's `overrides` and what it `pinned` when it started (ticket 161) go over them
+        (`Launcher.settings`), so the turn's config file, and its `config` event, hold them."""
         if not text.strip():
             raise Refused(400, "the message is empty")
         with self.launcher.lock:
@@ -127,7 +132,7 @@ class Conversations:
                 if network and not live.network:
                     raise Refused(409, STEER_NETWORK_OFF)
                 return self.steer(index, live, text)
-            settings = self.launcher.settings(where)
+            settings = self.launcher.settings(where, overrides, pinned)
             online = self.launcher.network_for(network, settings)
             return self.start_turn(index, text, online, settings)
 

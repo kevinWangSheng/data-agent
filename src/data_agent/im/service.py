@@ -9,11 +9,12 @@ the acceptance tests can put a stand-in here; it never starts a platform any oth
 the extra `data-agent[im]` are installed is checked inside `start` (with the hint to run
 `uv sync --extra im`), never in `serve_web` before it: the acceptance tests run without them.
 
-`start` attaches one `adapter.Adapter` per platform to the app: built with the app's own
-`Conversations` and `RunsDir` (the same launcher, so one run at a time holds across the web UI
-and every platform), started when the app starts serving, and stopped, with its platform, when
-the app shuts down, before the launcher stops the run that is left. An adapter's error is
-logged and does not stop the web UI.
+`start` attaches one `adapter.Adapter` per platform (per workspace of `[im.slack.workspaces]`)
+to the app: built with the app's own `Conversations` and `RunsDir` (the same launcher, so one
+run at a time holds across the web UI and every platform) and its launcher's settings store and
+effective config (settings ticket 161), started when the app starts serving, and stopped, with
+its platform, when the app shuts down, before the launcher stops the run that is left. An
+adapter's error is logged and does not stop the web UI.
 """
 
 import asyncio
@@ -56,10 +57,24 @@ def start(app: object, configs: Mapping[str, PlatformConfig]) -> None:
                     f"--im: the {name} bot needs the IM libraries ({library} is not installed); "
                     + INSTALL
                 ) from None
+    # The settings store and the server's effective config the launcher runs with (ticket 161):
+    # the adapters scope each turn, take overrides and link to the web UI with them.
+    launcher = getattr(app.state.conversations, "launcher", None)
+    store = getattr(launcher, "store", None)
+    effective = getattr(launcher, "config", None)
     for config in configs.values():
-        platform = make_platform(config)
-        adapter = Adapter(platform, app.state.conversations, app.state.runs, config.allowed_users)
-        app.state.services.append(Bot(adapter, platform))
+        # One bot per Slack workspace of `[im.slack.workspaces]`, else the platform's one.
+        for bot in config.bots():
+            platform = make_platform(bot)
+            adapter = Adapter(
+                platform,
+                app.state.conversations,
+                app.state.runs,
+                bot.allowed_users,
+                store=store,
+                config=effective,
+            )
+            app.state.services.append(Bot(adapter, platform))
 
 
 def make_platform(config: PlatformConfig) -> Platform:

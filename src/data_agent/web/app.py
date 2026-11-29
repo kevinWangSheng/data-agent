@@ -43,7 +43,9 @@ from data_agent.config import (
     is_settings_key,
     node_at,
     parts_of,
+    resolve_git,
 )
+from data_agent.git_sources import GitSources
 from data_agent.settings.access import ADMIN, Access, Identity, slack_person, slack_workspace
 from data_agent.settings.login import (
     CALLBACK_PATH,
@@ -77,6 +79,9 @@ from data_agent.web.runs import RunsDir
 
 # Re-exported: the acceptance tests (ticket 73) import DataSource from this module.
 from data_agent.web.sources import DataSource as DataSource
+from data_agent.web.sources import config_sources
+
+log = logging.getLogger(__name__)
 
 # The built web UI: a wheel carries it (hatch_build.py); a checkout gets it from
 # `pnpm --dir web build:local`.
@@ -90,8 +95,6 @@ NOT_BUILT = (
 # How often a stream looks for new events, and how long it stays silent before a keepalive.
 POLL_SECONDS = 0.25
 KEEPALIVE_SECONDS = 15.0
-
-log = logging.getLogger(__name__)
 
 
 class Submit(BaseModel):
@@ -147,6 +150,26 @@ def config_summary(config: EffectiveConfig, network: bool) -> dict[str, Any]:
         "agent_timeout_sec": value("limits.agent_timeout_sec"),
         "network": network,
     }
+
+
+def refresh_git(git: GitSources, launcher: Launcher, conversations: Conversations) -> None:
+    """Pulls the server's git values again (`GitSources.refresh`: a failed pull keeps the
+    previous one and logs an error) and switches the runs started from now on to the new paths:
+    the config every run gets a file of and the sources' `docs`. A run going on keeps the paths
+    its file names. The pulls no value points to any more are removed only while no run goes."""
+    git.refresh()
+    try:
+        config = resolve_git(launcher.config, git.resolve)
+        sources = config_sources(config)
+    except ValueError as exc:
+        log.error("git values pulled again but not taken: %s", exc)
+        return
+    with launcher.lock:
+        launcher.config = config
+        launcher.sources = {source.name: source for source in sources}
+        conversations.sources = list(sources)
+        if launcher.active() is None:
+            git.prune()
 
 
 # What a refused `/api` request gets (cloud-deploy ticket 153). Never the token, nor what was sent.
@@ -580,6 +603,8 @@ def create_app(
     admin_token: str | None = None,
     login: Login | None = None,
     access: Access | None = None,
+    git: GitSources | None = None,
+    refresh_seconds: float | None = None,
 ) -> FastAPI:
     """The app serving the runs under `runs_dir` (one subdirectory per run, named by run id, holding
     its event file), starting new runs through `start_run`, and serving the built web UI from
@@ -600,7 +625,10 @@ def create_app(
     159), people sign in (`add_login`) and a session cookie stands for the bearer; a run from the
     web gets the settings of the person who asks (`where_of`). `access`: the permission check
     `GET /api/me` and the settings page (ticket 160) ask (None: no Slack client, `[server]
-    .org_admins` only). `GET /healthz` answers `{"ready": true}` either way."""
+    .org_admins` only). `GET /healthz` answers `{"ready": true}` either way. With `git` (the
+    puller of `config`'s git values, already pulled, ticket 154) and `refresh_seconds`
+    (`[server].refresh`), the app pulls them again at that interval while it serves
+    (`refresh_git`); a run gets the store's layers over the config of the latest pull."""
     config = default_config() if config is None else config
     if network is None:
         network = config.value("sandbox.network") is not False
@@ -613,11 +641,28 @@ def create_app(
     # serves, stopped before the launcher stops the run that is left.
     services: list[Service] = []
 
+    async def refresh_loop(every: float) -> None:
+        assert git is not None
+        while True:
+            await anyio.sleep(every)
+            # Abandoned on shutdown: a pull may take up to its timeout, the server need not.
+            try:
+                await to_thread.run_sync(
+                    refresh_git, git, launcher, conversations, abandon_on_cancel=True
+                )
+            except Exception:
+                # The server goes on serving its previous pulls.
+                log.exception("pulling the git values again failed")
+
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         for service in services:
             await service.start()
-        yield
+        async with anyio.create_task_group() as tasks:
+            if git is not None and refresh_seconds is not None:
+                tasks.start_soon(refresh_loop, refresh_seconds)
+            yield
+            tasks.cancel_scope.cancel()
         for service in reversed(services):
             await service.stop()
         # The server leaves no run it started behind.

@@ -299,3 +299,85 @@ def test_a_session_keeps_its_scope_runs_and_pinned_settings(tmp_path: Path) -> N
     assert again.value("instructions.text") == "OLD"
     with pytest.raises(StoreError):
         store.add_session_run("slack:C9:9.0", "run-9")
+
+
+# --- The session index and the change records, as ticket 161 writes and reads them ----------------
+
+USER = "user:slack:U2"
+
+
+def test_version_3_adds_a_thread_s_overrides_and_keeps_its_sessions(tmp_path: Path) -> None:
+    db = tmp_path / "settings.sqlite"
+    config = config_of(tmp_path)
+    old = open_store(db, config, version=2)
+    old.record_session("slack:C1:1.0", scope=CHANNEL, workspace=WORKSPACE)
+    old.add_session_run("slack:C1:1.0", "run-1")
+    upgraded = open_store(db, config)
+    assert user_version(db) == SCHEMA_VERSION == 3
+    session = upgraded.session("slack:C1:1.0")
+    assert session is not None
+    assert (session.runs, dict(session.overrides)) == (("run-1",), {})
+
+
+def test_saving_a_thread_replaces_its_pin_and_overrides_and_keeps_its_runs(tmp_path: Path) -> None:
+    store = open_store(tmp_path / "s.sqlite", config_of(tmp_path))
+    thread = "slack:C1:1.0"
+    store.save_thread(
+        thread, scope=CHANNEL, workspace=WORKSPACE, overrides={"limits.effort": "high"}
+    )
+    store.record_run("run-1", thread=thread, channel=CHANNEL, owner=None, workspace=WORKSPACE)
+    store.save_thread(
+        thread,
+        scope=CHANNEL,
+        workspace=WORKSPACE,
+        pinned=[[["instructions", "text"], "OLD", "channel"]],
+        overrides={"chat.mcp": ["acme"]},
+    )
+    session = store.session(thread)
+    assert session is not None
+    assert dict(session.overrides) == {"chat.mcp": ["acme"]}
+    assert session.pinned == [[["instructions", "text"], "OLD", "channel"]]
+    assert session.runs == ("run-1",)
+    # `/new`: nothing pinned, no overrides.
+    store.save_thread(thread, scope=CHANNEL, workspace=WORKSPACE)
+    again = store.session(thread)
+    assert again is not None and again.pinned is None and dict(again.overrides) == {}
+    with pytest.raises(SettingsError):
+        store.save_thread(thread, scope="channel:slack:T1")
+
+
+def test_a_run_s_entry_names_its_channel_or_its_owner(tmp_path: Path) -> None:
+    store = open_store(tmp_path / "s.sqlite", config_of(tmp_path))
+    store.record_run("run-1", thread="slack:C1:1.0", channel=CHANNEL, owner=None)
+    store.record_run("run-2", thread="slack:C1:1.0", channel=CHANNEL, owner=None)
+    store.record_run("run-3", thread="slack:D1:", channel=None, owner=USER, workspace=WORKSPACE)
+    first, second, direct = (store.run_entry(f"run-{n}") for n in (1, 2, 3))
+    assert first is not None and second is not None and direct is not None
+    assert (first.thread, first.channel, first.owner) == ("slack:C1:1.0", CHANNEL, None)
+    assert second == first
+    assert (direct.thread, direct.channel, direct.owner) == ("slack:D1:", None, USER)
+    assert store.run_entry("run-9") is None
+    session = store.session("slack:D1:")
+    assert session is not None and session.scope == USER and session.workspace == WORKSPACE
+
+
+def test_the_changes_after_one_are_read_in_order_by_scope_prefix(tmp_path: Path) -> None:
+    store = open_store(tmp_path / "s.sqlite", config_of(tmp_path, '[limits]\neffort = "low"\n'))
+    # The seed's change is there already.
+    start = store.last_change()
+    assert start == 1
+    store.set(CHANNEL, "instructions.text", "A", by=BY)
+    store.set(WORKSPACE, "limits.effort", "high", by=BY)
+    store.set("channel:slack:T2:C2", "limits.effort", "high", by=BY)
+    store.set(CHANNEL, "instructions.text", None, by=BY)
+    every = store.changes_after(start)
+    assert [change.scope for _, change in every] == [
+        CHANNEL,
+        WORKSPACE,
+        "channel:slack:T2:C2",
+        CHANNEL,
+    ]
+    mine = store.changes_after(start, "channel:slack:T1:")
+    assert [(change.before, change.after) for _, change in mine] == [(None, "A"), ("A", None)]
+    assert store.changes_after(mine[-1][0], "channel:slack:T1:") == []
+    assert store.last_change() == every[-1][0]

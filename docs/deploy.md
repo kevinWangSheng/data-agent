@@ -99,6 +99,7 @@ Compose 只把端口发布在宿主机的本机回环上（`127.0.0.1:8765`）�
 | 数据源的连接串，如 `DATA_AGENT_WAREHOUSE_URL` | 用 Postgres 数据源时 | 变量名由 `[sources.<名字>].env` 指定，任意名字；连接串只在环境里 |
 | `DATA_AGENT_SLACK_BOT_TOKEN`、`DATA_AGENT_SLACK_APP_TOKEN` | 配了 `[im.slack]` 时 | Slack 的 bot token（`xoxb-`）和 Socket Mode 的 app token（`xapp-`）；名字由 `bot_token_env`、`app_token_env` 指定，必须以 `DATA_AGENT_SLACK_` 开头 |
 | `DATA_AGENT_TELEGRAM_BOT_TOKEN` | 配了 `[im.telegram]` 时 | 名字必须以 `DATA_AGENT_TELEGRAM_` 开头 |
+| git 令牌，如 `DATA_AGENT_GIT_TOKEN` | 从私有仓库拉上下文时 | 变量名由 `[server].git_token = "${VAR}"` 指定；见"上下文从 git" |
 | `DATA_AGENT_DISCORD_BOT_TOKEN` | 配了 `[im.discord]` 时 | 名字必须以 `DATA_AGENT_DISCORD_` 开头 |
 | `DATA_AGENT_MCP_*` | 外部 MCP 的 `env`、`headers` 引用时 | 只有这个前缀的变量能在 MCP 的配置里展开 |
 | `DATA_AGENT_LANGFUSE_PUBLIC_KEY`、`DATA_AGENT_LANGFUSE_SECRET_KEY`、`DATA_AGENT_LANGFUSE_BASE_URL` | 否 | 三个都设才导出追踪到 Langfuse；地址也可写 `[trace].base_url` |
@@ -111,8 +112,32 @@ Compose 只把端口发布在宿主机的本机回环上（`127.0.0.1:8765`）�
 **见后续**（对应工单合入后补进本文。现在的版本不认这些配置键，写进配置文件会被当作未知键拒绝启动；这些环境变量设了也不起作用）：
 
 - 设置库 `[server].db_path`（settings 158）。
-- 上下文从 git 拉（cloud-deploy 154）：git 地址的写法、令牌变量、`[server].refresh`。
 - 多个 Slack 工作区 `[im.slack.workspaces.<名字>]`（settings 161）。
+
+## 上下文从 git
+
+`[skills].dirs`、`[instructions].files`、`[sources.<名字>].docs` 的值可以写成 git 地址，不用把 Skill、说明文件、数据源文档放进持久目录：
+
+```toml
+[skills]
+dirs = ["git+https://github.com/acme/analytics-context@main#skills"]
+
+[instructions]
+files = ["git+https://github.com/acme/analytics-context@v1.2#AGENTS.md"]
+
+[sources.warehouse]
+docs = "git+https://github.com/acme/analytics-context@main#docs/warehouse"
+
+[server]
+refresh = "1h"                          # 多久再拉一次；不写就只在启动时拉
+git_token = "${DATA_AGENT_GIT_TOKEN}"   # 私有仓库才要；公开仓库不写
+```
+
+- 写法 `git+<地址>[@<分支、标签或提交>][#<仓库里的路径>]`。地址只认 `https://` 和 `file://`；不写 `@` 用默认分支，不写 `#` 用仓库根目录。`[skills].dirs` 和 `docs` 要指向目录，`[instructions].files` 要指向文件，不对就拒绝启动并点名键。
+- `data-agent web` 启动时浅克隆（只拉一个提交）到 `<runs_dir>/.cache/git`；拉不下来时沿用上次启动留下的那份；一份都没有就退出码 2，点名键和仓库。
+- 按 `[server].refresh` 再拉（整数加 `s`、`m`、`h`、`d`，如 `"30m"`）：先拉到新目录再切过去，正在跑的运行继续读旧的；拉失败时继续用上一次的内容，日志里有一条 `ERROR`。
+- 令牌只能写成 `${VAR}` 引用，值放密钥文件。令牌经 `GIT_ASKPASS` 交给 git，不进地址、`.git/config`、日志和报错；地址里带密码会被拒绝。GitHub 用 fine-grained token，只给这个仓库的 Contents 只读权限。
+- `data-agent config show` 显示服务器当前那份拉取的本地路径，后面注明原来的 git 地址。
 
 ## 管理令牌
 
@@ -248,7 +273,6 @@ docker image prune                                    # 可选：删掉旧镜像
 ## 已知限制
 
 - 镜像里的 `BUILD_COMMIT` 是 `unknown`：构建上下文不带 `.git`，运行的 `version` 事件里没有提交号。
-- 镜像里没有 `git`：上下文从 git 拉（cloud-deploy 154）合入时要加上。
 - data-agent 不做 TLS，公网访问要自己放反向代理。
 - 实例的 hostname 改了（比如不用 Compose、直接在一台 Mac 上跑，而 Mac 改了名字），旧名字下留下的孤儿沙箱只靠 24 小时的存活上限删掉。Compose 固定了 `hostname`，不受影响。
 - 没有多机部署、Kubernetes / Helm、托管 secret 管理器（spec Out of Scope）；密钥只从环境变量来。
