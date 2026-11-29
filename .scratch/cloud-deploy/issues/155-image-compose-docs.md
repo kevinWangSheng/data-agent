@@ -1,6 +1,6 @@
 # 155 — 产品镜像、Compose 示例、`docs/deploy.md`
 
-Status: in-review
+Status: ready-for-agent
 Blocked by: 152, 153, 163
 Spec: ../spec.md（Implementation Decisions"沙箱""运行记录""健康检查""交付"）；决定：`.scratch/product-config/decisions.md` Q8
 Claimed by: claude (ticket agent, /implement, 2026-11-28)
@@ -188,3 +188,9 @@ Branch: worktree-155-image-compose-docs
   - 示例的端口发布在所有网卡上（`8765:8765`），而文档说只把反向代理开出去。要更严可以改成 `127.0.0.1:${DATA_AGENT_PORT}:8765`。
   - 我读了一次 `.env.example`（`cat`，输出时去掉了等号后的值），这违反 AGENTS.md"不读 `.env*`"。文件里没有真实的值。
 - 2026-11-28（主会话）：工单 agent 读了 `.env.example`（违反 AGENTS.md"不读 `.env*`"；文件里没有真实值，输出时去掉了值），记下。`tests/test_deploy.py` 不标 integration 进 `make check` 接受；`DOCKER_GID` 默认 0 接受。服务器冒烟后一并退回：端口改成只发布到 127.0.0.1、`docs/setup.md` 的 `server.host` 那一行改正。
+- 2026-11-28（主会话）：服务器核查（`d741aec`，$0；Compose 2.40.3）：两个镜像都构建成功（产品约 321 MB、沙箱约 230 MB），`docker compose config` rc=0。`make image-smoke` 照写 3 过 7 败：服务器以 root 跑，`TESTS_ROOT` 在 `Path.home()/.cache`（`/root` 是 700），uid 10001 进不去，容器读不到 `config.toml` 反复重启。把测试的 HOME 改到 `/tmp/da-155-home` 重跑 10/10 通过（健康、`/healthz` 200、`/` 200、`/api/runs` 401/401/200、CLI、非 root、dbt + docker + IM 库、`sandbox-image` 服务退出、容器里起的真沙箱以 10001 跑、双向传文件）。**退回（第 1 轮）：在原分支 `worktree-155-image-compose-docs` 上接着修**：
+  1. `tests/test_deploy_image.py` 的 `TESTS_ROOT` 放在 uid 10001 走得通的地方（如系统临时目录下、目录本身 0777），不依赖 `Path.home()`；colima 需要 `$HOME` 下时按平台区分。
+  2. `docs/deploy.md`：写明 `DATA_AGENT_DIR` 的每一级父目录都要让 uid 10001 能进（不能在 700 的 `/root` 下）；第 169 行"Linux 宿主机上未实测"改成已实测（服务器上沙箱以 10001 跑、写的文件读得回）。
+  3. `deploy/docker-compose.yml` 的端口只发布到本机：`127.0.0.1:${DATA_AGENT_PORT:-8765}:8765`，和文档"只把反向代理开出去"一致；文档相应处改。
+  4. `docs/setup.md` 里 `server.host` 那一行（还写"只接受本机回环"，153 已推翻）改成：非回环地址要设 `DATA_AGENT_ADMIN_TOKEN`（本工单 Authority 照此放宽到这一行）。
+  - 等 PR 上 Codex 的意见一起修；先 merge origin/main。
