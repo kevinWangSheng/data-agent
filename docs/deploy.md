@@ -165,7 +165,7 @@ data-agent web: error: [server].host 0.0.0.0: listening on an address other than
 
 - 配了 `[im.slack]`：登录页只有 **Sign in with Slack** 按钮，用 Slack 账号登录，按 Slack 的角色决定能改哪些设置（S1）。
 - 没配 Slack：登录页是管理令牌输入框，输入 `DATA_AGENT_ADMIN_TOKEN` 登录，身份是组织管理员。令牌不对时页面显示 `wrong token`。
-- 登录成功回到原来打开的页面（包括 `!configure` 给的频道设置链接）。会话 Cookie 是 `data_agent_session`，有效 7 天；换了管理令牌或会话密钥，旧会话全部失效。
+- 登录成功回到原来打开的页面（包括 `!configure` 给的频道设置链接）。会话 Cookie 是 `data_agent_session`，有效 7 天。换了管理令牌，只有用管理令牌登录的会话失效，Slack 登录的会话不受影响；要让所有会话都失效（包括 Slack 登录的），换 `DATA_AGENT_SESSION_KEY`。
 
 **162 合入前 cloud 部署不要接 Slack 登录**：现在登录的 Slack 工作区成员能看到、取消、插话到所有运行（会话按频道成员过滤归 settings 162）。cloud 模式下配了 `[im.slack]` 就一定开 Slack 登录（要 `team_id`、两个 OIDC 变量和 `public_url`），所以在那之前 cloud 部署不配 `[im.slack]`（也就没有 Slack bot），只用管理令牌登录。（162 合入后删掉这一段。）
 
