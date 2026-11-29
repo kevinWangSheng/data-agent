@@ -173,10 +173,13 @@ REFERENCE_MARK = "$"
 # How much of a value a channel change's announcement shows.
 SHOWN_VALUE_CHARS = 200
 
+# When the settings link cannot go to the person only: Telegram's case (detail 14), and any
+# other platform's.
 PRIVATE_FIRST = (
     "I could not message you privately. Open a private chat with me and send me any message "
     "first, then try again."
 )
+PRIVATE_FAILED = "I could not send you the settings link privately; try again later."
 NO_PUBLIC_URL = (
     "The settings page's address is not configured ([server].public_url); ask whoever runs the bot."
 )
@@ -439,6 +442,9 @@ class Adapter:
             settings = await self.thread_settings(key, message)
             asked, question = parse_overrides(text)
             if asked:
+                # The thread starts with its first message, overrides only or not (S4).
+                if settings.pinned is None and not await self.pin(settings, key, chat, thread):
+                    return
                 if not await self.take_overrides(settings, key, asked, chat, thread):
                     return
                 if not question:
@@ -664,11 +670,11 @@ class Adapter:
         if effort is None or not {"roles.main", "limits.effort"} & set(asked):
             return None
         # Imported here: the agent module is the run's, not the bot's.
-        from data_agent.agent import ModelSettings
+        from data_agent.agent import ConfigError, ModelSettings
 
         try:
             models = ModelSettings.from_config(resolved.config, os.environ, require_key=False)
-        except Exception:
+        except ConfigError:
             # The run says what is wrong with the models' config.
             return None
         error = models.effort_error(str(effort))
@@ -707,7 +713,9 @@ class Adapter:
 
     def public_url(self) -> str | None:
         value = self.config.value("server.public_url") if self.config is not None else None
-        return str(value).strip() or None if value is not None else None
+        if value is None:
+            return None
+        return str(value).strip() or None
 
     def run_link(self, run_id: str) -> str | None:
         base = self.public_url()
@@ -727,8 +735,9 @@ class Adapter:
             text = f"This {'channel' if where.channel else 'chat'}'s settings: " + settings_link(
                 base, scope
             )
+        failed = PRIVATE_FIRST if message.platform == "telegram" else PRIVATE_FAILED
         if not hasattr(self.platform, "send_private"):
-            await self.reply(chat, thread, PRIVATE_FIRST)
+            await self.reply(chat, thread, failed)
             return
         private = cast(PrivatePlatform, self.platform)
         try:
@@ -739,7 +748,7 @@ class Adapter:
                 self.platform.name,
                 type(exc).__name__,
             )
-            await self.reply(chat, thread, PRIVATE_FIRST)
+            await self.reply(chat, thread, failed)
 
     async def announce(self) -> None:
         """Each channel change since the last one announced, in its channel (S1)."""

@@ -333,6 +333,20 @@ async def test_new_starts_the_thread_s_settings_over(tmp_path: Path) -> None:
     assert conversations.created == ["conv1", "conv2"]
 
 
+async def test_a_thread_begun_with_overrides_only_pins_its_instructions_then(
+    tmp_path: Path,
+) -> None:
+    config = config_of(tmp_path)
+    store = open_store(tmp_path / "settings.sqlite", config)
+    store.set(CHANNEL, "instructions.text", "OLD", by="slack:U1")
+    _, platform, conversations = await bot(tmp_path, config=config, store=store)
+    await deliver(platform, message("effort=high"))
+    store.set(CHANNEL, "instructions.text", "NEW", by="slack:U1")
+    await deliver(platform, message("q", mentioned=False))
+    pinned = conversations.sent[-1][2]["pinned"]
+    assert {tuple(p): v for p, v, _ in pinned.entries}[("instructions", "text")] == "OLD"
+
+
 async def test_a_restarted_bot_keeps_the_thread_s_overrides(tmp_path: Path) -> None:
     config = config_of(tmp_path)
     store = open_store(tmp_path / "settings.sqlite", config)
@@ -427,10 +441,7 @@ def workspaces(**extra: Any) -> dict[str, Any]:
 def test_each_slack_workspace_is_a_bot_of_its_own() -> None:
     [slack] = load_section(workspaces(), ENV).values()
     bots = slack.bots()
-    assert [(bot.workspace_name, bot.workspace_id) for bot in bots] == [
-        ("acme", TEAM),
-        ("globex", "T0GLOBEX2"),
-    ]
+    assert [bot.workspace_id for bot in bots] == [TEAM, "T0GLOBEX2"]
     assert bots[1].tokens["app_token_env"] == "globex-app-made-up"
     assert all(bot.allowed_users == {ALICE} for bot in bots)
     # No run gets any workspace's token.

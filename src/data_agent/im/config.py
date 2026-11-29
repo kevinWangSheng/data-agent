@@ -79,9 +79,8 @@ class PlatformConfig:
     token_envs: Mapping[str, str]
     # The same keys and the variables' values, for the platform implementation only.
     tokens: Mapping[str, str] = field(repr=False)
-    # A Slack workspace's bot (`[im.slack.workspaces.<name>]`): its team id and name.
+    # A Slack workspace's bot (`[im.slack.workspaces.<name>]`): its team id.
     workspace_id: str | None = None
-    workspace_name: str | None = None
     # Slack's bots, one per workspace, when the config lists workspaces.
     workspaces: tuple["PlatformConfig", ...] = ()
 
@@ -174,7 +173,7 @@ def read_workspaces(
         if any(bot.workspace_id == team for bot in bots):
             raise ImConfigError(f"{here}: another workspace has the team id {team}")
         token_envs, tokens = read_tokens(here, platform, entry, environ)
-        bots.append(PlatformConfig(platform, allowed, token_envs, tokens, team, str(name)))
+        bots.append(PlatformConfig(platform, allowed, token_envs, tokens, team))
     return tuple(bots)
 
 
