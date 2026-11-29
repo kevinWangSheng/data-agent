@@ -173,13 +173,13 @@ class ExternalServers:
     # (`ClaudeCodeConfig.names`).
     claude_code_known: frozenset[str] = frozenset()
 
-    def claude_code_complete(self) -> bool:
+    def mounts_every_claude_code_server(self) -> bool:
         """Whether this run mounts some of the user's Claude Code servers and every one of them:
         only then may the CLI read that config itself (`strict_mcp_config` off). Not strict, the
         CLI starts every server of the file, a closed or narrowed-away one too, with its tools
         (CLI 2.1.330, ticket 158 return round 2); strict, only those passed explicitly."""
         mounted = {cc.name for cc in self.claude_code}
-        return bool(mounted) and mounted == set(self.claude_code_known)
+        return bool(mounted) and mounted == self.claude_code_known
 
     def sdk_servers(self) -> dict[str, McpServerConfig]:
         """The SDK's configs: http as written, headers expanded; stdio through the wrapper; the

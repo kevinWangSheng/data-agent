@@ -2477,9 +2477,9 @@ def build_options(
     Skills name their directories by host path, and the docker sandbox mounts them there
     (`sandboxes.SKILL_MOUNTS_ENV`); with it off, as on every evaluation, none of it.
     `strict_mcp_config` is off only when the run mounts every one of the user's Claude Code MCP
-    servers (`ExternalServers.claude_code_complete`): the CLI then reads that config itself too,
-    which adds none. When `chat.mcp` or a narrowing table leaves one out it is on, or the CLI
-    would start that one too."""
+    servers (`ExternalServers.mounts_every_claude_code_server`): the CLI then reads that config
+    itself too, which adds none. When `chat.mcp` or a narrowing table leaves one out it is on,
+    or the CLI would start that one too."""
     if plugins is None:
         plugins = run_plugins(config, None)
     if task.type == "dbt":
@@ -2619,7 +2619,9 @@ def build_options(
         # Measured on CLI 2.1.330 (tickets 147, 158): off, the CLI also loads the user's
         # `~/.claude.json` servers, all of them (never the workspace's `.mcp.json` with the
         # settings below); on, only `mcp_servers`.
-        strict_mcp_config=external_mcp is None or not external_mcp.claude_code_complete(),
+        strict_mcp_config=(
+            external_mcp is None or not external_mcp.mounts_every_claude_code_server()
+        ),
         # ADR-0001: user settings only, never this repo's .claude/; the Skills come from the
         # prompt and the run's plugins.
         setting_sources=["user"],

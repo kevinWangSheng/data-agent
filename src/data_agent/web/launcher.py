@@ -196,6 +196,12 @@ class Launcher:
         except SettingsError as exc:
             raise Refused(400, f"the settings of this run: {exc}") from exc
 
+    def open_sources(self, settings: EffectiveConfig) -> list[str]:
+        """The server's sources (`create_app`'s, which may be given without a config) that
+        `settings`' `chat.sources` opens, in their order; unset, all."""
+        chosen = settings.value("chat.sources")
+        return [name for name in self.sources if chosen is None or name in chosen]
+
     def config_args(
         self,
         run_dir: Path,
@@ -223,10 +229,7 @@ class Launcher:
         of the data source `source` that they close is refused (400). It has no
         `[server].db_path`: the run reads no store over what was resolved here."""
         config = self.settings() if settings is None else settings
-        # The server's sources (`create_app`'s, which may be given without a config) that
-        # `chat.sources` opens; unset, all.
-        chosen = config.value("chat.sources")
-        open_sources = [name for name in self.sources if chosen is None or name in chosen]
+        open_sources = self.open_sources(config)
         if source is not None and source not in open_sources:
             raise Refused(400, f"data source {source!r} is not open to this run (chat.sources)")
         raw = config.written()

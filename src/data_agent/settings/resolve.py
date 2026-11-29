@@ -237,12 +237,13 @@ def resolve(
                     key,
                 )
         take(key, value, OVERRIDE, OVERRIDE)
+    check_policy(config, raw, sources, changed, expanded)
     if environ.get(BASE_URL_ENV) and "roles.main" in changed:
-        # The environment's endpoint is the main model's (the loader's rule), the one picked here.
+        # The environment's endpoint is the main model's (the loader's rule), the one picked here;
+        # after the policy, which it would otherwise show a model the config lacks.
         key = Key(("models", expanded("roles.main"), "base_url"))
         raw[key], sources[key] = f"${{{BASE_URL_ENV}}}", f"env:{BASE_URL_ENV}"
         changed.add(key)
-    check_policy(config, raw, sources, changed, expanded)
     values = {key: expanded(key) for key in raw}
     overridden = {key: was for key, was in overridden.items() if sources[key].startswith("env:")}
     return Settings(rebuilt(config, raw, values, sources, overridden), tuple(mismatches))

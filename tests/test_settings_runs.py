@@ -15,6 +15,7 @@ from typing import Any
 
 import duckdb
 import pytest
+from claude_agent_sdk import ClaudeAgentOptions
 from fastapi.testclient import TestClient
 
 from data_agent import agent, cli
@@ -473,6 +474,9 @@ def test_the_environments_endpoint_follows_the_main_model_the_settings_pick(
             settings.config, environ | {"DATA_AGENT_API_KEY": "k"}
         )
         assert main.base_url == "https://proxy.example/anthropic"
+    # The endpoint registers no model: one the config lacks is still refused.
+    with pytest.raises(SettingsError, match="no model 'no-such-model'"):
+        resolve(config, None, overrides={"roles.main": "no-such-model"}, environ=environ)
 
 
 def test_a_turn_checks_only_the_sources_its_settings_open(tmp_path: Path, started: Started) -> None:
@@ -611,20 +615,7 @@ def test_run_mounts_only_the_claude_code_servers_chat_mcp_opens(
     """With `[mcp].claude_code_config` (ticket 147) `chat.mcp` closes the user's Claude Code
     servers too: a closed one is not mounted, even when the table that narrows it is left out of
     the config (`opened`); an open one keeps its narrowing; naming one is no unknown server."""
-    home = tmp_path / "home"
-    home.mkdir()
-    (home / ".claude.json").write_text(
-        json.dumps(
-            {
-                "mcpServers": {
-                    "notes": {"type": "http", "url": "https://n.example"},
-                    "gh": {"command": "gh-mcp"},
-                }
-            }
-        )
-    )
-    monkeypatch.setenv("HOME", str(home))
-    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    claude_code_home(tmp_path, monkeypatch)
     path = write_config(
         tmp_path,
         '[mcp]\nclaude_code_config = true\n\n[mcp.servers.gh]\nallowedTools = ["issues"]\n\n'
@@ -642,7 +633,7 @@ def test_run_mounts_only_the_claude_code_servers_chat_mcp_opens(
     assert code == 2
 
 
-def session_options(run: dict[str, Any]) -> Any:
+def session_options(run: dict[str, Any]) -> ClaudeAgentOptions:
     """The session options `run` (one of `cli_run`'s) builds with its external servers."""
     settings = agent.ModelSettings.from_env({"DATA_AGENT_API_KEY": "k"})
     return agent.build_options(
