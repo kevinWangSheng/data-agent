@@ -339,6 +339,10 @@ def test_the_wheel_has_the_lsb_skills_under_the_same_skill_version(tmp_path: Pat
         text = (REPO_ROOT / "skills" / name / "SKILL.md").read_text()
         assert (packaged / name / "SKILL.md").read_text() == text
     assert skill_version(packaged) == skill_version(LSB_SKILLS)
+    # The container reads the layer files from the wheel (`profiles` links its copy).
+    profiles = tmp_path / "unpacked" / "data_agent" / "evals" / "profiles"
+    for layer in (SOURCES_LAYER, SKILL_LAYER):
+        assert (profiles / layer).read_text() == (PROFILES_DIR / layer).read_text()
 
 
 # --- The stopped run: system prompt --------------------------------------------------------
@@ -392,6 +396,9 @@ def test_the_sources_layer_puts_the_database_and_its_docs_in_the_system_prompt(
     print(section.split("Follow these skills.")[0])
     assert f"- `{SOURCE}`: " in section
     assert f"Docs: {docs.resolve()}" in section
+    # A layered run is named after its last file (docs/setup.md "标签规则").
+    events = support.read_events(tmp_path / "events")
+    assert support.event_at(events, 0, "version")["config"] == "sources"
 
 
 def test_a_missing_docs_directory_is_refused_naming_the_file_and_key(
@@ -481,10 +488,70 @@ def test_write_reports_runs_report_and_diverge_on_old_lite_holdout_tasks(tmp_pat
             args, out / "jobs", config, tasks, 3, layers=[SOURCES_LAYER]
         )
         assert harbor(run_args, out / "logs" / f"{config}.log", lambda: None) == (0, None)
+    # As a layered trial writes it: the version event is named after the last layer file.
+    for events in (out / "jobs").glob("*/*/agent/events/run.jsonl"):
+        lines = events.read_text().splitlines()
+        header = json.loads(lines[0])
+        assert header["type"] == "version"
+        lines[0] = json.dumps({**header, "config": "sources"})
+        events.write_text("\n".join(lines) + "\n")
     reports = ablate.write_reports(args, configs, tasks)
     table = json.loads((reports / "ablation.json").read_text())
     assert [row["config"] for row in table["configs"]] == configs
     assert (reports / "diverge" / "no-verifiers").is_dir()
+
+
+def test_an_lsb_dev_run_with_a_layer_runs_and_resumes_with_it(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+):
+    """E0's shape (ticket Context 8) through `evals ablate`, Harbor faked as in
+    tests/test_eval_ablate.py (its autouse fixtures' stand-ins set here): the smoke and the job
+    both carry the layer, the request and the run record name it and the manifest, a rerun reuses
+    the job, and a rerun with another layer is refused."""
+    from evals import balance, readiness
+
+    monkeypatch.chdir(REPO_ROOT)  # --layer and --manifest as the server's commands give them
+    monkeypatch.setattr(ablate, "git_commit", lambda: "c0ffee")
+    monkeypatch.setenv("DATA_AGENT_MACHINE", "mac-colima")
+    reply = {"is_available": True, "balance_infos": [{"currency": "USD", "total_balance": "500"}]}
+    monkeypatch.setattr(balance, "fetch", lambda: reply)
+    root = tmp_path / "docker-root"
+    root.mkdir()
+    monkeypatch.setattr(readiness, "docker_info", lambda: (16 * readiness.GIB, str(root)))
+    monkeypatch.setattr(readiness, "free_disk", lambda _path: 100 * readiness.GIB)
+    monkeypatch.setattr(ablate, "prefetch_wheels", lambda *_: None)
+    harbor = FakeHarbor()
+    monkeypatch.setattr(ablate, "run_harbor", harbor)
+    out = tmp_path / "out"
+    task = OLD_LSB_HOLDOUT[0]
+    argv = [
+        *("ablate", "--benchmark", "livesqlbench", "--tasks-dir", str(tmp_path / "tasks")),
+        *("--manifest", "evals/lsb-leaderboard.json", "--split", "dev", "--task", task),
+        *("--config", "no-verifiers", "--reference", "no-verifiers"),
+        *("--config", "baseline", "--trials", "1", "--out", str(out), "--budget", "5"),
+        *("--layer", f"evals/profiles/{SOURCES_LAYER}"),
+    ]
+    assert evals_main(argv) == 0, capsys.readouterr().err
+    kwarg = f"layers={json.dumps([SOURCES_LAYER])}"
+    assert harbor.smoke and all(kwarg in call for call in harbor.smoke)
+    assert len(harbor.calls) == 2 and all(kwarg in call for call in harbor.calls)
+    request = json.loads((out / "request.json").read_text())
+    assert (request["layers"], request["manifest"]) == (
+        [SOURCES_LAYER],
+        "evals/lsb-leaderboard.json",
+    )
+    (record,) = [json.loads(p.read_text()) for p in (out / "records").glob("*.json")]
+    assert (record["layers"], record["manifest"]) == (
+        [SOURCES_LAYER],
+        "evals/lsb-leaderboard.json",
+    )
+    calls = len(harbor.calls) + len(harbor.smoke)
+    assert evals_main(argv) == 0, capsys.readouterr().err
+    assert len(harbor.calls) + len(harbor.smoke) == calls
+    capsys.readouterr()
+    assert evals_main([*argv, "--layer", f"evals/profiles/{SKILL_LAYER}"]) == 2
+    assert "use another --out" in capsys.readouterr().err
+    assert len(harbor.calls) + len(harbor.smoke) == calls
 
 
 # --- da-remote pull: the run's own manifest ------------------------------------------------
