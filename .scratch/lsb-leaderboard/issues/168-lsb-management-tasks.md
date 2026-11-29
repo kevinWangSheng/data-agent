@@ -1,6 +1,6 @@
 # 168 — LSB 冲榜：管理题的生成与判分、对拍、分类报分、Full 的数据准备（spec B）
 
-Status: ready-for-agent
+Status: in-review
 Blocked by: —
 Spec: ../spec.md
 Claimed by: claude (worktree 168-lsb-management)
@@ -100,7 +100,7 @@ Branch: worktree-168-lsb-management
 
 ## Ledger
 
-- Attempts: 1
+- Attempts: 2（退回 1 轮：补 167 合入后的四项，`b960329`、`8875b23`）
 - Review rounds: 1 (`eng:code-review`; `da-review` not run, per Context 8)
 - Model spend: $0
 - Outcome: in-review, with 4 items to add after 167 merges
@@ -181,3 +181,28 @@ Branch: worktree-168-lsb-management
     - Add the Full 32-character prefix test against `dev`. Full ids do collide among themselves; Lite ids cannot collide with them because no database name is shared.
     - Make `dev_set` read the leaderboard manifest.
 - 2026-11-29（主会话）：退回：167 已合入（#171，`4b76bea`），主会话已在本分支 merge main。补上一条 Comment 末尾"To do after 167 merges"的四项（清单 `dev` 补 90 道管理题、`holdout` 补 Full 600 道；清单测试改 270/600 不重叠；Full 32 字符前缀不和 `dev` 相同的测试；`dev_set` 改读冲榜清单），其余不动；`make check` 过后提交，只跑 `eng:code-review main` 看这几项的 diff。
+- 2026-11-29（工单 agent，退回第 1 轮）：
+  - **What was done (only the four items):**
+    1. `evals/lsb-leaderboard.json`: `dev` grows from 180 to 270. The 90 Lite management ids are appended after the original 180, in public-file order, and the original 180 are unchanged. `holdout` now holds Full's 600 ids in file order.
+       - The ids come from the public data files. The Full file was re-downloaded from HF `birdsql/livesqlbench-base-full-v1@e33469b1…` (the pinned `FULL_REVISION`); its sha256 `4e7ae0ee…fc60a` matches the earlier local copy.
+    2. 167's manifest test (`tests/test_ablate_layers.py:444`): `dev` is 270, of which 90 contain `_M_`; `holdout` is 600; the two don't overlap; the 32-character prefixes within `dev` are all distinct. That function is the only change in the file.
+    3. New `test_no_full_task_shares_its_first_32_characters_with_a_dev_task` in `tests/test_lsb_management.py`.
+    4. `dev_set` (`evals/livesqlbench_parity.py:406`) now reads the leaderboard manifest through `report.LEADERBOARD_MANIFEST`. New test `test_parity_takes_its_dev_set_from_the_leaderboard_manifest` failed before the change and passes after.
+  - **Checks:**
+    - `make check` exit 0: ruff passed; basedpyright 0 errors; pytest 4478 passed, 3 skipped; web 511 passed.
+    - A script checked the manifest: `dev` 270 / `holdout` 600, no overlap; `dev` matches the Lite public ids and the `_M_` ids are exactly the 90 Management records; no Full prefix matches a `dev` prefix.
+  - **Review (`eng:code-review main`, only this round's diff, one round of fixes):**
+    - Fixed:
+      - The prefix test had gone into 167's test file. Authority says that file may only change the manifest test, so it moved to `tests/test_lsb_management.py`.
+      - `dev_set` and the new tests now share `report.LEADERBOARD_MANIFEST` instead of repeating the path. Importing it causes no cycle.
+      - The `dev_set` docstring no longer hardcodes a count or credits 167.
+      - `docs/setup.md` (the leaderboard manifest paragraph) said "由工单 168 补"; it now says `dev` 270 / `holdout` 600 and that parity reads it.
+    - Not fixed:
+      - `dev_set` doesn't use `report`'s validated reader, `task_ids`. That is a nested helper inside `check_dev_list`, and reusing it means a refactor outside this round's scope.
+      - The new test's extra disjointness assertion was dropped, because the manifest test already covers it.
+  - **Known limitation now resolved:** the earlier "until 167 merges, `dev_set` treats all 90 management ids as holdout" no longer applies.
+  - **Spec review, callers checked:**
+    - `check_dev_list` still refuses Full ids in a `dev` list.
+    - Parity only counts Full tasks.
+    - `ablate`'s smoke task `dev[:1]` is still `lsb-alien_1`, so Full still needs `--skip-smoke`.
+  - **Server order:** unchanged from the previous Comment. On the server, parity's oracle and comparison now cover all 90 management tasks, and `--task` accepts management ids.
