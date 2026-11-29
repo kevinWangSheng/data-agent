@@ -214,6 +214,8 @@ def test_the_skills_are_a_read_only_copy_at_the_paths_the_skills_name(
     have; the copy is root's and nothing in it can be changed, while its scripts run."""
     plugin = root / "plugins" / "acme"
     shutil.copytree(skills_path("skills") / "dbt-workflow", plugin / "skills" / "dbt-workflow")
+    # Kept private on the host: still readable by the sandbox's user (da-review round 1).
+    subprocess.run(["chmod", "-R", "go-rwx", str(plugin)], check=True)
     target = str(plugin)
     sandbox = DockerSandbox(
         root / "workspace",
@@ -226,6 +228,7 @@ def test_the_skills_are_a_read_only_copy_at_the_paths_the_skills_name(
     read = run(sandbox, f"head -1 {skill}/SKILL.md && head -1 /skills/dbt-workflow/SKILL.md")
     assert read.exit_code == 0 and read.stdout.count("---") == 2, read
     owners = run(sandbox, f"stat -c '%u %g %A' {skill} {skill}/SKILL.md /skills")
+    assert owners.exit_code == 0 and len(owners.stdout.splitlines()) == 3, owners
     for line in owners.stdout.splitlines():
         uid, gid, mode = line.split()
         assert (uid, gid) == ("0", "0") and "w" not in mode, owners.stdout

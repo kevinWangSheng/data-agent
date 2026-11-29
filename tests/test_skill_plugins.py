@@ -394,7 +394,7 @@ def test_a_directory_with_a_comma_is_refused(tmp_path: Path) -> None:
         load_effective_config([path], {}, {})
 
 
-# --- The docker sandbox mounts the Skill directories where the Skills name them -------------
+# --- The docker sandbox copies the Skill directories where the Skills name them -------------
 
 
 def test_the_docker_sandbox_copies_each_skill_directory_to_its_path(

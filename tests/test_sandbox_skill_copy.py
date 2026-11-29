@@ -101,6 +101,23 @@ def test_the_copy_is_roots_and_has_no_write_permission(tmp_path: Path, docker: F
     assert script.mode & stat.S_IXUSR, "scripts stay executable"
 
 
+def test_a_skill_kept_private_on_the_host_is_readable_by_the_sandbox_user(
+    tmp_path: Path, docker: FakeDocker
+) -> None:
+    """da-review round 1: as root's, a 0700 directory and a 0600 file would be closed to the
+    sandbox's (non-root) user, who only has the bits for others."""
+    builtin = skill_dir(tmp_path / "builtin", "private")
+    (builtin / "private").chmod(0o700)
+    (builtin / "private" / "SKILL.md").chmod(0o600)
+    (builtin / "private" / "run.py").chmod(0o700)
+    DockerSandbox(tmp_path, builtin, "r-1").execute("true", 30)
+    [(_, archive)] = docker.copies
+    found = members(archive)
+    assert found["skills/private"].mode == 0o555
+    assert found["skills/private/SKILL.md"].mode == 0o444
+    assert found["skills/private/run.py"].mode == 0o555
+
+
 def test_links_in_a_skill_directory_stay_links(tmp_path: Path, docker: FakeDocker) -> None:
     """As the bind mount had them: a plugin's Skill that links out (147's `linked_skill_dirs`)
     is copied at the path the link names, and nothing the link reaches is copied with it."""

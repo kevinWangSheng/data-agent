@@ -86,6 +86,8 @@ NAME_PREFIX = "data-agent-sandbox-"
 # it: the backstop for a sandbox no instance cleans up (one whose instance never runs again).
 # Longer than any run takes; a run's sandbox lives for that run only.
 LIFETIME_S = 24 * 3600
+# `boot_id` where the boot cannot be told (no /proc).
+NO_BOOT_ID = "-"
 
 # The variables a local command keeps from the server's environment. The rest (the model key, the
 # Postgres URL, every DATA_AGENT_* setting) stay out of reach of the sandbox.
@@ -303,21 +305,26 @@ def boot_id() -> str:
     """This boot of the pid namespace the run and its MCP server share: the same for every process
     in it, and new when the machine or the container starts again (pids are then reused). On
     Linux the kernel's boot id and when pid 1 started (its start time in `/proc/1/stat`, which a
-    container's own init has); `-` where there is no /proc (macOS), so only the pid tells."""
+    container's own init has); NO_BOOT_ID where there is no /proc (macOS), the same for every
+    process, so only the pid tells."""
     try:
         kernel = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
         init = Path("/proc/1/stat").read_text().rpartition(")")[2].split()[19]
     except (OSError, IndexError):
-        return "-"
+        return NO_BOOT_ID
     return f"{kernel}-{init}"
 
 
 def read_only(member: tarfile.TarInfo) -> tarfile.TarInfo:
-    """A copied file as root's, with no write permission: the sandbox runs as data-agent's uid,
-    which the tar would otherwise give it, and an owner could make the file writable again."""
+    """A copied file as root's, readable by everyone and writable by no one: the sandbox runs as
+    data-agent's uid, which the tar would otherwise give it (an owner could make the file
+    writable again), and as root's only the bits for others reach it, so a Skill kept private
+    on the host (0700, 0600) is still readable there. Executables stay executable."""
     member.uid = member.gid = 0
     member.uname = member.gname = "root"
-    member.mode &= ~0o222
+    if not member.issym():
+        executable = member.isdir() or member.mode & 0o111
+        member.mode = 0o555 if executable else 0o444
     return member
 
 
@@ -488,26 +495,15 @@ class SandboxRun(NamedTuple):
         return ("--sandbox", self.backend, "--run-id", self.run_id, *network)
 
 
-def labelled(label: str) -> list[tuple[str, str]]:
-    """The containers carrying `label` (`key` or `key=value`): each one's name and owner pid."""
-    done = run_docker(
-        [
-            "ps",
-            "-a",
-            "--filter",
-            f"label={label}",
-            "--format",
-            '{{.Names}}\t{{.Label "' + OWNER_LABEL + '"}}',
-        ]
-    )
+def labelled(label: str, keys: Sequence[str] = ()) -> list[list[str]]:
+    """The containers carrying `label` (`key` or `key=value`): each one's name, then its value of
+    each of `keys` (empty for a label it lacks)."""
+    fields = ["{{.Names}}", *('{{.Label "' + key + '"}}' for key in keys)]
+    done = run_docker(["ps", "-a", "--filter", f"label={label}", "--format", "\t".join(fields)])
     if done.exit_code != 0:
         raise SandboxError(f"could not list the sandbox containers: {done.stderr.strip()}")
-    return [
-        (name, owner)
-        for line in done.stdout.splitlines()
-        if line.strip()
-        for name, _, owner in [line.partition("\t")]
-    ]
+    # One field per key on every line: docker prints a label a container lacks as empty.
+    return [line.split("\t", len(keys)) for line in done.stdout.splitlines() if line.strip()]
 
 
 def remove(names: Sequence[str]) -> None:
@@ -535,7 +531,7 @@ def alive(pid: str) -> bool:
 
 
 def remove_run_containers(run_id: str) -> None:
-    remove([name for name, _ in labelled(f"{RUN_LABEL}={run_id}")])
+    remove([name for name, *_ in labelled(f"{RUN_LABEL}={run_id}")])
 
 
 def remove_orphaned_containers() -> None:
@@ -546,29 +542,8 @@ def remove_orphaned_containers() -> None:
     Another instance's container, or one with no instance label, is never touched: its pid is
     another namespace's."""
     boot = boot_id()
-    done = run_docker(
-        [
-            "ps",
-            "-a",
-            "--filter",
-            f"label={INSTANCE_LABEL}={instance_id()}",
-            "--format",
-            "\t".join(
-                ["{{.Names}}", *('{{.Label "' + key + '"}}' for key in (BOOT_LABEL, OWNER_LABEL))]
-            ),
-        ]
-    )
-    if done.exit_code != 0:
-        raise SandboxError(f"could not list the sandbox containers: {done.stderr.strip()}")
-    orphans = [
-        name
-        for line in done.stdout.splitlines()
-        if line.strip()
-        # Three fields on every line: docker prints a label a container lacks as empty.
-        for name, started, owner in [line.split("\t", 2)]
-        if started != boot or not alive(owner)
-    ]
-    remove(orphans)
+    mine = labelled(f"{INSTANCE_LABEL}={instance_id()}", (BOOT_LABEL, OWNER_LABEL))
+    remove([name for name, started, owner in mine if started != boot or not alive(owner)])
 
 
 def clean_up(step: str, clean: Callable[[], None]) -> None:
