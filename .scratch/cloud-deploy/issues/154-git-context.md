@@ -1,6 +1,6 @@
 # 154 — 上下文从 git：git 地址 → 本地路径（浅克隆、`[server].refresh`、原子切换、失败回退）
 
-Status: in-review
+Status: in-progress
 Blocked by: product-config 143, product-config 147, product-config 148, 151, 152
 Spec: ../spec.md（Implementation Decisions"上下文从 git"）；决定：`.scratch/product-config/decisions.md` Q8"git 来源"
 Claimed by: claude-code (opus 5.5), 2026-11-28
@@ -153,3 +153,6 @@ Branch: worktree-154-git-context
     2. 沙箱挂载：在 152 的同名 bind 部署下（runs_dir 在同名挂载里），用 git 来源的 `[skills].dirs` 跑一次 docker 沙箱运行，确认 `sandbox_exec` 里能看到 `/skills` 下的 git Skill。
 - 2026-11-28（主会话）：不修的几条接受；`config show` 只看 `[server].runs_dir` 记为已知限制。主会话把 origin/main（含 163 的 Skill tar 复制）合进本分支（无冲突）后再做服务器核查。
 - 2026-11-28（主会话）：服务器核查（`2901107`，含 163，$0）：(1) 公开仓库 `git+https://github.com/octocat/Hello-World@master#README` 作 `instructions.files`，`web` 启动拉到 `<runs_dir>/.cache/git/…`，浅克隆、`.git/config` 没有 remote，`config show` 显示本地路径和"pulled by the server"；设了假的 `git_token`，克隆目录、日志、`~/.git-credentials` 里都没有它（公开仓库没触发 askpass，令牌路径只由单元测试覆盖）。(2) `git+file://` 仓库的 Skill 经 `run_plugins` 和 `DATA_AGENT_SKILL_MOUNTS` 进 Docker 沙箱：只读副本可读、脚本能跑（服务器以 root 跑，副本可写，即"主会话定"第 14 条的已知限制）。发现：单独 `run` 退出删掉拉取目录后，`~/.data-agent/cache/git/<克隆>/` 和指向已删拉取的 `current` 文件留着（`git_sources.py:282-289`），小。
+- 2026-11-28（主会话）：PR #165 CI 绿；Codex GitHub app 1 条 P1（Codex 自己复现了）。**退回（第 1 轮）：在原分支 `worktree-154-git-context` 上接着修**：
+  1. **P1：拉下来的目录里嵌套的符号链接能指到宿主机**（`src/data_agent/git_sources.py:405` 附近）：检查只 resolve 配置的那个目录本身，`#skills` 下 `skills/demo/host-data.txt` 指向检出目录外也放行；之后 `agent.packaged_skills()` 用 `shutil.copytree(..., symlinks=False)` 把链接解引用、把宿主文件复制进 agent 看得见的插件。恶意的仓库更新可以借此带出宿主的凭据或库文件。接受一个目录前（首次拉取和每次刷新）检查它下面所有符号链接的目标都在检出目录内，越界就拒绝这次拉取（首次拉取报错点名文件；刷新时照旧用上一次的内容、记 ERROR）。配修复前会失败的单元测试（嵌套链接、链接到目录、链接链）。
+  2. **单独 `run` 退出后留下的克隆目录和 `current` 文件**（服务器核查发现，`git_sources.py:282-289`）：删掉自己的拉取时，如果这个克隆目录下已没有别的拉取，连同目录和 `current` 一起删；`current` 不能指向已删的拉取。配单元测试。
