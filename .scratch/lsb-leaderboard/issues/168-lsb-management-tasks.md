@@ -1,10 +1,10 @@
 # 168 — LSB 冲榜：管理题的生成与判分、对拍、分类报分、Full 的数据准备（spec B）
 
-Status: ready-for-agent
+Status: in-progress
 Blocked by: —
 Spec: ../spec.md
-Claimed by: —
-Branch: —
+Claimed by: claude (worktree 168-lsb-management)
+Branch: worktree-168-lsb-management
 
 ## Goal
 
