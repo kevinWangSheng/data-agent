@@ -123,7 +123,9 @@ class ClaudeCodeServer:
 
     def secrets(self, env: Mapping[str, str]) -> list[str]:
         """What the event log masks: the values of the variables its config references, and its
-        literal `env` and `headers` values (a token pasted into `~/.claude.json`)."""
+        literal `env` and `headers` values (a token pasted into `~/.claude.json`); of a value
+        that is a URL also its password and dotted host, as `ExternalServers.secrets` (ticket
+        166). Its single-label hosts are `ExternalServers.names`."""
         found: list[str] = []
         for key in ("env", "headers"):
             values = self.config.get(key)
@@ -136,6 +138,9 @@ class ClaudeCodeServer:
                 # empty.
                 name, _, default = match.group(1).partition(":-")
                 found.append(env.get(name) or default)
+        for value in list(found):
+            password, host = url_parts(value)
+            found += [password, host if dotted(host) else ""]
         return [value for value in found if value]
 
 
@@ -225,9 +230,8 @@ class ExternalServers:
     def names(self) -> list[str]:
         """Single-label URL hosts (`mongo`, `db-1`), masked only as whole words
         (`events.mask`), as the Postgres URL's are."""
-        found = {
-            url_parts(value)[1] for server in self.servers for value in server.variables.values()
-        }
+        values = [v for server in self.servers for v in server.variables.values()]
+        found = {url_parts(value)[1] for value in (*values, *self.claude_code_secrets)}
         return sorted(host for host in found if host and not dotted(host))
 
 
