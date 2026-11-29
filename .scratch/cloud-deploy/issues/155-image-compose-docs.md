@@ -1,6 +1,6 @@
 # 155 — 产品镜像、Compose 示例、`docs/deploy.md`
 
-Status: ready-for-agent
+Status: in-review
 Blocked by: 152, 153, 163
 Spec: ../spec.md（Implementation Decisions"沙箱""运行记录""健康检查""交付"）；决定：`.scratch/product-config/decisions.md` Q8
 Claimed by: claude (ticket agent, /implement, 2026-11-28)
@@ -103,8 +103,8 @@ Branch: worktree-155-image-compose-docs
 
 ## Ledger
 
-- Attempts: 1
-- Review rounds: 1（da-review 1 轮 + eng:code-review 1 轮，各修一次）
+- Attempts: 2
+- Review rounds: 2 (round 1 as before; round 2: da-review found nothing, eng:code-review had one point, fixed once)
 - Model spend: $0
 - Outcome: —
 
@@ -194,3 +194,49 @@ Branch: worktree-155-image-compose-docs
   3. `deploy/docker-compose.yml` 的端口只发布到本机：`127.0.0.1:${DATA_AGENT_PORT:-8765}:8765`，和文档"只把反向代理开出去"一致；文档相应处改。
   4. `docs/setup.md` 里 `server.host` 那一行（还写"只接受本机回环"，153 已推翻）改成：非回环地址要设 `DATA_AGENT_ADMIN_TOKEN`（本工单 Authority 照此放宽到这一行）。
   - 等 PR 上 Codex 的意见一起修；先 merge origin/main。
+- 2026-11-28（工单 agent，退回第 1 轮）(2026-11-28, ticket agent; `0e82647`…`bc34e9e`):
+
+**Round 1 returns, item by item**
+- **Merge:** merged origin/main first (`0e82647`); only ticket files had changed.
+- **1. Smoke test directory:**
+  - `TESTS_ROOT` in `tests/test_deploy_image.py` is now `~/.cache/data-agent-tests` on a Mac, because colima only mounts `$HOME`. Everywhere else it is `tempfile.gettempdir()/data-agent-tests`.
+  - That root directory is 0755: uid 10001 can pass through it but nobody else can write to it. It is only chmod-ed if the test's user owns it.
+  - Each run's own directory stays 0777, and `data-agent.env` is 0600 (`bc34e9e`).
+  - Not run locally; the server run is the verification.
+- **2. `docs/deploy.md` line 169:**
+  - It now says every parent directory of `DATA_AGENT_DIR` must be passable by uid 10001. It cannot sit under a 0700 directory such as `/root`, or the container cannot read `config.toml` and keeps restarting.
+  - "Linux 宿主机上未实测" became "Linux 服务器上已实测": the sandbox runs as 10001 and data-agent reads back the files it writes.
+- **3. Port on loopback only:**
+  - `deploy/docker-compose.yml` now publishes `"127.0.0.1:${DATA_AGENT_PORT:-8765}:8765"`, with a comment pointing to the reverse proxy. The variable notes at the top say the same.
+  - `docs/deploy.md`: the reverse proxy section now says the port is on `127.0.0.1:8765` only and the proxy forwards there; the `DATA_AGENT_PORT` table row matches.
+  - New test `test_the_port_is_published_on_the_hosts_loopback_only` in `tests/test_deploy.py`. Running it against the old Compose file was denied by the permission settings. It fails by inspection: the old value was `8765:8765`.
+- **4. `docs/setup.md` `server.host` row:** now reads: a non-loopback address needs `DATA_AGENT_ADMIN_TOKEN`, otherwise exit 2 (see `docs/deploy.md`). The standards reviewer confirmed this against `src/data_agent/cli.py:1228`.
+
+**Local evidence**
+- `make check` at `3472c67`: rc=0. Output is in `runs/155/make-check-r2.txt`:
+  - ruff `All checks passed!`, `568 files already formatted`
+  - basedpyright `0 errors, 0 warnings, 0 notes`
+  - pytest `4016 passed, 3 skipped, 92 deselected, 93 xfailed`
+  - web `Tests 465 passed (465)`
+- `bc34e9e` changes only `tests/test_deploy_image.py`. On that file: ruff, format and basedpyright are clean. `pytest tests/test_deploy_image.py tests/test_deploy.py` gives `16 passed, 10 deselected` (the 10 are the integration smoke tests).
+- `env -i PATH=$PATH HOME=$HOME docker compose -f deploy/docker-compose.yml config`: rc=0. The port shows as `host_ip: 127.0.0.1`, `published: "8765"`.
+- Image build and smoke: not run here (no Docker daemon); command above.
+
+**Reviews** (both looked at `3472c67`)
+- `da-review main`: "No actionable defects found". Output is in `runs/155/da-review-r2.txt`.
+- `eng:code-review main`:
+  - **Spec:** all four items done, no scope creep.
+  - **Standards:** no hard violations.
+  - **Fixed in `bc34e9e`:** the shared temp root was 0777 with no sticky bit, the token file could be read by other users, and `chmod` failed if another user owned the root.
+- **Not fixed, with reasons:**
+  - The platform rule is explained in both the docstring and a comment: one explains the location, the other the permissions.
+  - The port test checks only the default: the `127.0.0.1:` prefix is literal in the file, so an override cannot remove it.
+  - `${DATA_AGENT_DIR}` appears four times: Compose interpolation can't use a YAML anchor here.
+  - A test checks comment text: already accepted last round, because acceptance asks for the comment.
+  - `uv` stays in the final image: small and not requested; can go to the backlog.
+  - The interpolation regex doesn't handle `:?`: the file doesn't use that form.
+  - `TMPDIR` pointing under a 0700 directory would bring the problem back: the run command above says to leave `TMPDIR` unset.
+  - With the root at 0755, a second OS user on the same machine can't create run directories: fine for a single-user server.
+
+**Reported, not fixed** (outside Authority, which allowed one row): `docs/setup.md:310` ("…只听本机回环") and `README.md:87` ("serves a page on this machine's loopback address only") still say loopback-only.
+- 2026-11-28（主会话）：工单 agent 报的两处过时文字（`docs/setup.md:310`、`README.md:87` 还写"只听本机回环"）主会话在本分支直接改成"默认只听本机回环、云端见 `docs/deploy.md`"（`39156ef`）。
