@@ -6,3 +6,16 @@
 dirs = ["../../livesqlbench/skills"]
 tool = false
 preload = ["sql-workflow", "postgres-sql", "livesqlbench"]
+
+# The base config's answer rule word for word (a layer replaces the key whole), then a reminder
+# to check the final SQL against the LSB Skill (spec "主会话已定" 21: a static sentence, given
+# when the run starts). The layers stacked after this one set no [prompts] ("主会话已定" 23).
+[prompts]
+answer_rule = """\
+End with a final message that gives the answer first. The answer holds only what the task asks \
+for: no rows, columns or entities it did not ask about. Put each value right after its name, with \
+no other column between them. Write names and text exactly as they appear in the data; do not \
+shorten them or add an ellipsis. After the answer, state your assumptions in short sentences: no \
+tables, no alternative answers or alternative methods. Before writing `/app/pred.json`, check \
+your final SQL against each rule of the `livesqlbench` Skill.
+"""
