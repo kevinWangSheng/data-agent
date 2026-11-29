@@ -36,7 +36,7 @@ SKILL_LAYER = "layers/lsb/skill.toml"
 # The data source name `layers/lsb/sources.toml` fixes (169 and 170's layers use it).
 SOURCE = "database"
 LSB_SKILLS = PROFILES_DIR / "livesqlbench" / "skills"
-# The LSB Skill's name (a placeholder; ticket 171 writes its body).
+# The LSB Skill's name (ticket 171 writes its body; tests/test_lsb_skill.py).
 LSB_SKILL = "livesqlbench"
 SHARED_SKILLS = ("sql-workflow", *DIALECT_SKILLS.values())
 CONTAINER_PROFILES = "/installed-agent/profiles"

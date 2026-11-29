@@ -15,8 +15,9 @@ Branch: —
 
 - May edit：
   - 新建 `evals/lsb_submission.py`（名字可另取）并在 `evals/__main__.py` 注册子命令；
-  - `scripts/da-remote`：只限新加一个子命令（如 `pull-submission <name>`）：它的用法说明、函数和 `case` 里的一行，放在 LSB 的位置；别的子命令不动（Context 7）；
-  - `tests/`（除 `tests/acceptance/`）；`docs/setup.md`（导出命令、取回命令和提交步骤，不写邮箱以外的对外信息）。
+  - `scripts/da-remote`：只限新加一个子命令（如 `pull-submission <name>`）：文件头的用法说明几行、一个函数和 `case` 里的一行，放在 LSB 的位置；别的子命令不动（Context 7）；
+  - `tests/`（除 `tests/acceptance/`）：新测试放新文件 `tests/test_lsb_submission.py`、`tests/test_da_remote_submission.py`（要用的辅助函数从 `tests/test_da_remote.py` import，不改那个文件），和 169、170 并行少冲突；
+  - `docs/setup.md`：自己一个小节 `### LSB 提交导出（工单 172）`，放在 167 的小节之后，不动 168 的小节（导出命令、取回命令和提交步骤，不写邮箱以外的对外信息）。
 - Must not edit：`src/`、`evals/scrub.py`、`evals/spend.py`、`evals/harbor.py`（只调用；要改就停下）、其他 `evals/` 文件、`scripts/da-remote` 里别的部分、`tests/acceptance/`、其他工单的文件、`.claude/`、`CODING_STANDARDS.md`、`AGENTS.md`。
 - Server access：none。Full 的导出和取回由主会话做。
 - Spend cap：$0。
@@ -25,20 +26,20 @@ Branch: —
 
 1. **官方格式**（decisions.md 第 5 项，人 2026-11-29 读的 Submission Guidelines 原文）：JSONL，每题 `instance_id`、`pred_sqls`、`agent_trajectory`、`cost`（美元），每题一份答案。字段的类型、轨迹的格式 `未确认`（只有字段名），本工单按下面的推荐定。交 `.jsonl.gz`：lsb-dev-3 的 180 条轨迹共约 19.7 MB，Full 600 条估计约 66 MB 一份 JSONL，压缩后小得多（未实测）；导出时打印压缩前后的字节数。
 2. **字段从哪来**：
-   - `instance_id`：Harbor 的 `task_name` 去掉前缀 `lsb-`（`evals/livesqlbench.py:115-119` `task_id`；`evals/harbor.py:34-62` `load_trials` 读 `result.json` 的 `task_name`；harbor 的 `task_id` 只去路径、保留 `lsb-`，`:25`，前缀要导出自己去）。
-   - `pred_sqls`：agent 写的 `/app/pred.json` 的 `predicted_sql` 列表（格式见 `evals/livesqlbench.py:190-214`）。agent 跑完后它被拷进 agent 日志目录（`evals/harbor_agent.py:459-462`），在 trial 目录的 `agent/pred.json`（主会话 2026-11-29 在 `runs/lsb-dev-3/jobs/no-verifiers/` 的真实 trial 里核实；`artifacts/app/pred.json` 是 Harbor 收的同一份）。没有或解析不了的，按验证脚本的规则处理（`evals/livesqlbench_verifier.py:364-387` `read_prediction`：原样、修复后、不可解析；`json_repair` 在宿主依赖里，`pyproject.toml:54`），不可解析时 `pred_sqls` 为空列表并计数。
-   - `agent_trajectory`：推荐用 trial 的 `agent/trajectory.json`（我们写的 ATIF，`evals/harbor_agent.py:506-520`）；没有时记计数。
+   - `instance_id`：Harbor 的 `task_name` 去掉前缀 `lsb-`（`evals/livesqlbench.py` `task_id`，168 合入后 `:120-124`；`evals/harbor.py:34-62` `load_trials` 读 `result.json` 的 `task_name`；harbor 的 `task_id` 只去路径、保留 `lsb-`，`:25`，前缀要导出自己去）。
+   - `pred_sqls`：agent 写的 `/app/pred.json` 的 `predicted_sql` 列表（格式见 `evals/livesqlbench.py` `instruction`，168 合入后 `:209` 起）。agent 跑完后它被拷进 agent 日志目录（`evals/harbor_agent.py` `_query_command`，`:513`），在 trial 目录的 `agent/pred.json`（主会话 2026-11-29 在 `runs/lsb-dev-3/jobs/no-verifiers/` 的真实 trial 里核实；`artifacts/app/pred.json` 是 Harbor 收的同一份）。没有或解析不了的，按验证脚本的规则处理（`evals/livesqlbench_verifier.py` `read_prediction`，168 合入后 `:868`：原样、修复后、不可解析；`json_repair` 在宿主依赖里，`pyproject.toml:54`），不可解析时 `pred_sqls` 为空列表并计数。
+   - `agent_trajectory`：推荐用 trial 的 `agent/trajectory.json`（我们写的 ATIF，`evals/harbor_agent.py` `_write_trajectory`/`populate_context_post_run`，`:558-581`）；没有时记计数。
    - `cost`：从 trial 的事件文件算（`evals/harbor.py:65-74` `event_files`/`events_in`；`evals/spend.py:91-118` `file_spend` 给出 `listed`，标价，和 `billed`，实扣）。一个 trial 有多个事件文件时把每个文件的值加起来。推荐用 `billed`（实扣，官方要美元成本，实扣是真实花费；按 DeepSeek 时段费率算，比标价低，`spend.py:80-88`），邮件里写明口径；输出里不混用。
-3. **"第 i 次"**：Harbor 一个 job、`-k 3`，每题 3 个 trial，trial 名不带次序。每题按 trial 的开始时间（`result.json` 的 `started_at`，已核实有这个字段）排序，第 i 个算第 i 次。ablate 用 `harbor job resume` 重跑基础设施错误，它先删掉出错的 trial 再补跑（`evals/ablate.py:36-40`、`:774-783`），所以跑完的 job 里只有重跑后的 trial；重跑过的开始时间更晚，会排到后面的次序里，这是预期行为。job 里还留着基础设施错误的 trial（`evals/report.py:108-116` `is_infra_error`）时，这些不算有效 trial；某题不足 3 个有效 trial 时退出非 0，只报计数，不悄悄补。
+3. **"第 i 次"**：Harbor 一个 job、`-k 3`，每题 3 个 trial，trial 名不带次序。每题按 trial 的开始时间（`result.json` 的 `started_at`，已核实有这个字段）排序，第 i 个算第 i 次。ablate 用 `harbor job resume` 重跑基础设施错误，它先删掉出错的 trial 再补跑（`evals/ablate.py:36-40`、`:596` 起），所以跑完的 job 里只有重跑后的 trial；重跑过的开始时间更晚，会排到后面的次序里，这是预期行为。job 里还留着基础设施错误的 trial（`evals/report.py` `is_infra_error`，168 合入后 `:112`）时，这些不算有效 trial；某题不足 3 个有效 trial 时退出非 0，只报计数，不悄悄补。
    - 每一次都是固定的一组 trial：各题的第 i 个。**不能按题从 3 个里挑最好的拼成一组**（那是在测试集上挑结果），命令也不提供这种选项。分组规则写进 `docs/setup.md`，在 Full 开跑之前合入。
-4. **汇总分**：每一次的查询、管理、合计三项准确率，以及 3 次的平均和波动，供邮件和 README 用。不打印逐题。类别照 168 合入的读法：trial 的 `verifier/diagnostics.json` 里的 `category`，读不到时按题号里的 `_M_` 兜底，打印兜底数（168 Context 5；168 之前的 job，如 `lsb-dev-3`，全靠兜底）。
-   - 没有标准答案的 trial（Full 答案还没到时，168 生成 `gold_answer = false` 的任务；验证脚本在 `diagnostics.json` 写 `gold_answer: "missing"`，`evals/report.py:408-415` `no_gold_answer`）不算 0：汇总分写"未判分"并给出计数，不比较各次。这时交第 1 次（spec "主会话已定" 22，Full 开跑前就定，不看分）；命令照常导出各次，不替人选。
+4. **汇总分**：每一次的查询、管理、合计三项准确率，以及 3 次的平均和波动，供邮件和 README 用。不打印逐题。类别直接 import 168 的 `evals.report.trial_category`（168 合入后 `:412-425`；返回 `(类别, 是否来自 diagnostics)`，值是 `"Query"`/`"Management"`，后者为 False 即按 `_M_` 兜底，计兜底数并打印）；不用 `by_category`（`:428-445`，只有一类题时返回 None，`lsb-dev-3` 只有查询题）。168 之前的 job，如 `lsb-dev-3`，全靠兜底。
+   - 没有标准答案的 trial（Full 答案还没到时，168 生成 `gold_answer = false` 的任务；验证脚本在 `diagnostics.json` 写 `gold_answer: "missing"`，`evals/report.py` `no_gold_answer`，168 合入后 `:448`，同样 import）不算 0：汇总分写"未判分"并给出计数，不比较各次。这时交第 1 次（spec "主会话已定" 22，Full 开跑前就定，不看分）；命令照常导出各次，不替人选。
 5. **遮盖**：导出写到一个新目录，再对它跑 `python -m evals scrub <目录>`（`evals/scrub.py` 的 `run`，`:355` 起；在原处改写，查不干净时退出非 0）；scrub 失败时导出命令失败，不留半成品。
    - scrub 在原处改写所有解码后的字符串，IPv4、主机名、本机用户名都会换成 `[redacted-*]`（`evals/scrub.py:1-15`）。SQL 字面量里有 IP、或者有和用户名相同的词时，提交的 SQL 会被改坏。所以 scrub 之后（压缩之前）逐行核对 `pred_sqls` 和源 `agent/pred.json` 解析出的列表完全相同；不同就失败，只报行数，不留输出。不改 scrub，也不跳过 scrub。
-   - 口令检查：设了 `LSB_PG_WRITE_PASSWORD` 时数它在导出文件里出现几次（照 `evals/livesqlbench_server.py:652-656` `count_credential` 的做法，只出计数），大于 0 就失败。没设时（本机、工单 agent 都没有这个变量；`write_password()` 没设就退出，`:146-150`，所以不直接调它），只有显式给了 `--no-credential-check` 才继续，并打印"口令检查已跳过"；本机验收用这个开关，Full 的导出在服务器上不加。170 若选了带口令的方案 B，它的口令变量也照同样的规则查；选方案 A 没有口令，不用查。
+   - 口令检查：设了 `LSB_PG_WRITE_PASSWORD` 时数它在导出文件里出现几次（照 `evals/livesqlbench_server.py` `count_credential`（168 合入后 `:831`）的做法，只出计数），大于 0 就失败。没设时（本机、工单 agent 都没有这个变量；`write_password()` 没设就退出，168 合入后 `:247-251`，所以不直接调它），只有显式给了 `--no-credential-check` 才继续，并打印"口令检查已跳过"；本机验收用这个开关，Full 的导出在服务器上不加。服务器上的导出照 `docs/setup.md` LSB 一节"口令不进运行产出"的做法：`da-remote exec -- bash -c 'set -a && . ~/.config/data-agent/livesqlbench.env && set +a && uv run --no-sync python -m evals <子命令> --job runs/<Full 运行>/jobs/<config> --out runs/<Full 运行>/submission …'`（命令只打印计数，可以经 `exec`）。不用 `da-remote start`：`start` 只为 LSB 的 `ablate`、`livesqlbench-parity`、`lsb-single-shot` 读 `livesqlbench.env`（168 合入后 `scripts/da-remote` `start` `:602-611`），而且会写 `runs/<名字>/subcommand`、`run.sh`，`pull` 按它判断能取回什么，用 Full 运行的名字会覆盖它。`docs/setup.md` 写这条命令。170 若选了带口令的方案 B，它的口令变量也照同样的规则查；选方案 A 没有口令，不用查。
    - 最后把核对过的 JSONL 压成 `.jsonl.gz`，打印压缩前后的字节数。
 6. 一道审查（只改 `evals/` 和 `scripts/da-remote` 的一个新子命令）。
-7. **从服务器取回提交文件**：`da-remote pull` 对 holdout 的 ablate 运行只取汇总（`scripts/da-remote:35-38`、`:871-891`），Full 在冲榜清单里全是 `holdout`；`da-remote exec` 只把输出打印出来（`:39-42`），会把逐题内容带进 agent 的上下文，IPv4 还会被换成 `<server>`；AGENTS.md 不准 agent 直接 `scp`/`rsync`。所以 `da-remote` 加一个子命令（spec "主会话已定" 22），照 `pull` 的 `copy` 做法：只取服务器 `runs/<name>/submission/` 下的 `*.jsonl.gz`（导出命令约定写到这里），不取 job 目录、答案、逐题分；只落盘、不打印文件内容，只打印取回的文件名和字节数；本机已有同名文件时拒绝覆盖。主会话和工单 agent 都不打开这个文件，交给人发邮件。
+7. **从服务器取回提交文件**：`da-remote pull` 对 holdout 的 ablate 运行只取汇总（`scripts/da-remote:35-38`；168 合入后 `pull` 的 holdout 一段 `:930-950`），Full 在冲榜清单里全是 `holdout`；`da-remote exec` 只把输出打印出来（`:39-42`），会把逐题内容带进 agent 的上下文，IPv4 还会被换成 `<server>`；AGENTS.md 不准 agent 直接 `scp`/`rsync`。所以 `da-remote` 加一个子命令（spec "主会话已定" 22），照 `pull` 的 `copy` 做法：只取服务器 `runs/<name>/submission/` 下的 `*.jsonl.gz`（导出命令约定写到这里），不取 job 目录、答案、逐题分；只落盘、不打印文件内容，只打印取回的文件名和字节数；本机已有同名文件时拒绝覆盖。主会话和工单 agent 都不打开这个文件，交给人发邮件。
 
 ## Acceptance
 
@@ -83,3 +84,4 @@ Branch: —
 
 - 2026-11-29（对齐会话建票）：依据 `../../livesqlbench/decisions.md` 第 2–5 项；spec 见 `../spec.md`。
 - 2026-11-29（主会话，审查之后）：照审查改（spec "主会话已定" 22）：scrub 之后核对 `pred_sqls` 和源 `pred.json` 一字不差，不同就失败；遮盖测试改成把密钥放进 `agent/trajectory.json`；去掉做不出来的"重跑过的基础设施错误"夹具；本机不要求 `LSB_PG_WRITE_PASSWORD`（`--no-credential-check`）；只能整次选，不按题挑；类别用 168 的 `diagnostics.json` 读法；没有标准答案时不算 0，Full 答案没到就交第 1 次（开跑前定）；输出 gzip；`da-remote` 加只取提交文件的子命令（Authority 加 `scripts/da-remote` 的这一个子命令）；`pred.json` 位置已核实为 `agent/pred.json`，开始时间用 `started_at`。
+- 2026-11-29（主会话，派工前第二次审查）：上下文干净的只读子 agent 审 169/170/172 后照改：服务器上的 Full 导出用 `da-remote exec` 加载 `livesqlbench.env`，不用 `start`（不覆盖 Full 运行的 `subcommand`）；类别直接 import `evals.report.trial_category`、`no_gold_answer`，不用 `by_category`；新测试放新文件、`docs/setup.md` 自己一个小节；行号按 168 分支更新。

@@ -1,6 +1,6 @@
 # 168 — LSB 冲榜：管理题的生成与判分、对拍、分类报分、Full 的数据准备（spec B）
 
-Status: in-progress
+Status: in-review
 Blocked by: —
 Spec: ../spec.md
 Claimed by: claude (worktree 168-lsb-management)
@@ -100,11 +100,10 @@ Branch: worktree-168-lsb-management
 
 ## Ledger
 
-- Attempts: 0
-- Review rounds: 0
+- Attempts: 2（退回 1 轮：补 167 合入后的四项，`b960329`、`8875b23`）
+- Review rounds: 1 (`eng:code-review`; `da-review` not run, per Context 8)
 - Model spend: $0
-- Outcome: —
-- Human review minutes: —
+- Outcome: in-review, with 4 items to add after 167 merges
 
 ## Comments
 
@@ -112,3 +111,98 @@ Branch: worktree-168-lsb-management
 - 2026-11-29（主会话）：驱动、分类报分由本工单定；可改 `scripts/da-remote` 的 LiveSQLBench 几段；Full 公开数据由第一步查证；答案文件位置照 Lite（spec "主会话已定" 8、9、11、12）。
 - 2026-11-29（主会话，审查之后）：照审查改（spec "主会话已定" 14、18）：统计做成 `livesqlbench-parity stats`（拿得到写库凭据），每条语句一个 savepoint；驱动定为测试用例用 psycopg2（`psycopg2-binary==2.9.9` 现在就加进 `Dockerfile.main`），不再等统计；类别写进 `diagnostics.json`、`_M_` 兜底，不加 `--tasks-dir`；`lite`/`full` 两个变体各自 ROOT；`task_type` 键不变，只在管理题设 `"management"`；判分接缝 `evaluate_management`；写进上游事实（`clean_up_sqls` 不跑、没有测试用例记 1、`efficiency` 不参与）；oracle 通过线改成上游 `passed()` 口径；`prepare` 生成全部 270；Full 题号前缀冲突的处理；Full 公开数据写进 Context 6，去掉 `未确认`；管理题说明不要求执行写；一道审查。管理题 90 个题号由本工单补进冲榜清单 `dev`。原第 5 行的"主会话已定"头部行挪进 Comments（模板里没有这一行）。
 - 2026-11-29（主会话，派工前审查）：照只读子 agent 审查改：没有 `sol_sql` 的管理题照 `evaluate` 记 0（否则 Full 答案到前的任务会判 1）；和 167 并行时不再停下，四项清单相关的验收列为"167 合入后补"，Status 写 `in-review`；现有查询判分测试只允许多 `category` 键，import 白名单加 `psycopg2`，2.9.9 不对 uv.lock；`check` 的 `tasks-inline` 照旧 180；`fetch` 取全部类别的库；上游 try 内异常判 1 的情形单独报；Full 用 `--skip-smoke`、答案没到时 ablate 拒绝 Full 写进服务器顺序；新测试放 `tests/test_lsb_management.py`。
+- 2026-11-29（工单 agent，第 1 次）：
+  - **Ticket title:** 168 — LSB 冲榜：管理题的生成与判分、对拍、分类报分、Full 的数据准备（spec B）. Branch `worktree-168-lsb-management`.
+  - **Full public data, checked with the HF API on 2026-11-29:** it matches Context 6, so the stop condition does not apply.
+    - `birdsql/livesqlbench-base-full-v1` sha is `e33469b1d1134dac377deda2643c0bda945cdfc9` (lastModified 2026-06-13).
+    - 70 files, laid out like Lite: 22 databases, which are the 22 `*_template` in `init-db.sh`.
+    - 600 records: 411 Query and 189 Management.
+    - No database name is shared with Lite.
+    - The record fields include `normal_query` and have no `difficulty_tier`.
+  - **Local real run ($0):**
+    - `livesqlbench fetch --data /tmp/lsb168/lite-data` → `data: 55 file(s) fetched`.
+    - `LSB_PG_WRITE_PASSWORD=<dummy> livesqlbench tasks --public …/livesqlbench_data.jsonl --answers <empty> --db-assets … --out /tmp/lsb168/lite-tasks --management` →
+      - `tasks: 270 … 0 with a gold answer`
+      - `tasks: query 180 (0 with a gold answer), management 90 (0 with a gold answer)`
+    - Loading all 270 with Harbor `Task()` gives `{'query': 180, 'management': 90}`.
+    - No management database is outside `DATABASES`.
+    - The 32-character prefixes of the Lite ids are all distinct (the longest id is 19 characters).
+  - **Tests:**
+    - `uv run pytest tests/acceptance -k livesqlbench -q` → 58 passed.
+    - New tests are in `tests/test_lsb_management.py` (49). They cover the stats savepoint loop, grouping and SQLSTATE classes on a stand-in executor, and that only counts are printed.
+    - Host tests run on psycopg2 2.9.13 from `uv.lock`. The image pins 2.9.9, as upstream does.
+  - **For 169:** the HF API file sizes of Full's `db_assets` per database. None is over 102400 bytes; the largest is exchange_traded_funds at 80533. These are HF figures, not measured on the server.
+  - **Review (`eng:code-review main`, one round of fixes):**
+    - Fixed:
+      - `infra_failed` covered too much. It now applies only when our side had a `SetupError` (new `setup_error` field in the diagnostics) and upstream logged `unexpected_exception`.
+      - `same_reason` returned true for categories it did not map. It now returns false for them, and a management `predicted_error` only matches when upstream started no test case.
+      - `stats` rejected the ticket's own `--answers` argument. It now accepts it and exits 1 if any management answer has no measured task.
+      - `da-remote benchmarks` made Lite depend on Full. Full is now prepared and checked only once its ROOT directory exists.
+      - `TRUNCATE <table>` printed the table name. It now prints just `TRUNCATE`.
+      - The process database leaked if the clone was made but the connection failed. It is now dropped.
+      - Dead fields `Ran.timed_out` and `Variant.root`/`answers` are removed.
+    - Not fixed, judgement-call smells:
+      - Category strings are repeated in several modules. The verifier must stay standalone, and `task_type` and the `_M_` fallback are separate contracts.
+      - The `v or variant()` default is repeated so the Lite constants can be monkeypatched.
+      - `Host` and `Harness` overlap. `Harness` needs the upstream fields; `stats` does not.
+      - `inspect.getsource` is used to build the probe. It is the only way to keep the savepoint loop both unit-testable on the host and runnable in the repo-less image, and a test now executes the shipped text.
+      - `PostgresManagement` uses `PostgresExecute`'s clone and drop methods, to reuse one cloning path.
+  - **Where this differs from the ticket:**
+    - Full is prepared and checked only once its ROOT exists. The main session checks disk, then runs `da-remote exec -- mkdir -p ../da-benchmarks/livesqlbench-full`.
+    - Each ROOT gets a `variant.txt` marker, and `prepare` refuses a ROOT that holds the other variant.
+    - `infra_failed` is narrowed as described above.
+    - The upstream test-case markers are matched by number (`tests_passed_k_of_n`, `test_passed` only when all pass). A new `active_sql_transaction` marker matches "cannot run inside a transaction block".
+  - **Known limitations:**
+    - During verification the agent's SQL runs as the SUPERUSER `lsb_writer`, the same as query tasks today and as upstream (root).
+    - In parity runs, both evaluators share one database container per group. If roles or other cluster-level state appear (`CREATE ROLE`/`USER` in the stats kinds), or a gold scores 1 on our side and 0 upstream with `execution_error`, suspect that first.
+    - Until 167 merges, `dev_set` treats all 90 management ids as holdout. They appear only as counts, `--task` refuses them, and per-task oracle classes arrive with the `dev_set` follow-up.
+  - **Server order:**
+    - **Lite:**
+      1. Push.
+      2. `da-remote setup <commit>`
+      3. `da-remote benchmarks`. `Dockerfile.main` changed, so the image tag changes, every image is rebuilt and all 270 tasks are regenerated.
+      4. `da-remote check`. Expect `tasks: 270 … query 180 …, management 90 …`, `tasks-inline` at 180, and `imports psycopg, psycopg2 and json_repair`.
+      5. `da-remote start lsb-stats -- livesqlbench-parity stats --root ../da-benchmarks/livesqlbench --answers ../da-benchmarks/livesqlbench-answers.jsonl`. Paste the counts here.
+      6. `livesqlbench-parity run` (oracle and parity). It passes on upstream's `passed()` measure: every case agrees, and every gold our side scores 0 also scores 0 upstream for the same reason (`oracle.other_reason == 0`). `infra_failed` cases are reported separately.
+      7. 170 also changes the image, so rebuild once after each of the two merges.
+    - **Full, before its answers arrive:**
+      1. Check disk (about 272 MB of data, plus the dump and 22 images).
+      2. `mkdir` the ROOT.
+      3. `da-remote benchmarks` → 600 tasks with `gold_answer = false`.
+      4. `da-remote check` shows the `LiveSQLBench Full` lines.
+      5. Smoke runs only. `ablate --split holdout` refuses Full.
+    - **Full, after a human puts the answers at `../da-benchmarks/livesqlbench-full-answers.jsonl`:**
+      1. Rerun `benchmarks`, then `check`.
+      2. Run Full's `ablate` with `--skip-smoke`: its smoke test takes `dev[:1]`, which is a Lite task.
+      3. Every command prints Full results as counts only.
+  - **To do after 167 merges:**
+    - Add the 90 management ids to the leaderboard manifest's `dev` and the 600 Full ids to its `holdout`.
+    - Change the manifest test to 270 / 600 with no overlap.
+    - Add the Full 32-character prefix test against `dev`. Full ids do collide among themselves; Lite ids cannot collide with them because no database name is shared.
+    - Make `dev_set` read the leaderboard manifest.
+- 2026-11-29（主会话）：退回：167 已合入（#171，`4b76bea`），主会话已在本分支 merge main。补上一条 Comment 末尾"To do after 167 merges"的四项（清单 `dev` 补 90 道管理题、`holdout` 补 Full 600 道；清单测试改 270/600 不重叠；Full 32 字符前缀不和 `dev` 相同的测试；`dev_set` 改读冲榜清单），其余不动；`make check` 过后提交，只跑 `eng:code-review main` 看这几项的 diff。
+- 2026-11-29（工单 agent，退回第 1 轮）：
+  - **What was done (only the four items):**
+    1. `evals/lsb-leaderboard.json`: `dev` grows from 180 to 270. The 90 Lite management ids are appended after the original 180, in public-file order, and the original 180 are unchanged. `holdout` now holds Full's 600 ids in file order.
+       - The ids come from the public data files. The Full file was re-downloaded from HF `birdsql/livesqlbench-base-full-v1@e33469b1…` (the pinned `FULL_REVISION`); its sha256 `4e7ae0ee…fc60a` matches the earlier local copy.
+    2. 167's manifest test (`tests/test_ablate_layers.py:444`): `dev` is 270, of which 90 contain `_M_`; `holdout` is 600; the two don't overlap; the 32-character prefixes within `dev` are all distinct. That function is the only change in the file.
+    3. New `test_no_full_task_shares_its_first_32_characters_with_a_dev_task` in `tests/test_lsb_management.py`.
+    4. `dev_set` (`evals/livesqlbench_parity.py:406`) now reads the leaderboard manifest through `report.LEADERBOARD_MANIFEST`. New test `test_parity_takes_its_dev_set_from_the_leaderboard_manifest` failed before the change and passes after.
+  - **Checks:**
+    - `make check` exit 0: ruff passed; basedpyright 0 errors; pytest 4478 passed, 3 skipped; web 511 passed.
+    - A script checked the manifest: `dev` 270 / `holdout` 600, no overlap; `dev` matches the Lite public ids and the `_M_` ids are exactly the 90 Management records; no Full prefix matches a `dev` prefix.
+  - **Review (`eng:code-review main`, only this round's diff, one round of fixes):**
+    - Fixed:
+      - The prefix test had gone into 167's test file. Authority says that file may only change the manifest test, so it moved to `tests/test_lsb_management.py`.
+      - `dev_set` and the new tests now share `report.LEADERBOARD_MANIFEST` instead of repeating the path. Importing it causes no cycle.
+      - The `dev_set` docstring no longer hardcodes a count or credits 167.
+      - `docs/setup.md` (the leaderboard manifest paragraph) said "由工单 168 补"; it now says `dev` 270 / `holdout` 600 and that parity reads it.
+    - Not fixed:
+      - `dev_set` doesn't use `report`'s validated reader, `task_ids`. That is a nested helper inside `check_dev_list`, and reusing it means a refactor outside this round's scope.
+      - The new test's extra disjointness assertion was dropped, because the manifest test already covers it.
+  - **Known limitation now resolved:** the earlier "until 167 merges, `dev_set` treats all 90 management ids as holdout" no longer applies.
+  - **Spec review, callers checked:**
+    - `check_dev_list` still refuses Full ids in a `dev` list.
+    - Parity only counts Full tasks.
+    - `ablate`'s smoke task `dev[:1]` is still `lsb-alien_1`, so Full still needs `--skip-smoke`.
+  - **Server order:** unchanged from the previous Comment. On the server, parity's oracle and comparison now cover all 90 management tasks, and `--task` accepts management ids.

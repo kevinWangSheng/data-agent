@@ -21,12 +21,13 @@ enforced by `make check` and pre-commit instead. Each rule must be checkable aga
 - **Skills copied from upstream get the same line-by-line review as our own.** Remove hints tuned to one
   task, knowledge of the scorer or answer format (tolerances, CSV conventions), and tool names our server
   does not expose. Note the changes at the top of the file and in `NOTICE`.
-- **No write credentials outside `dbt_execute`.** The sandbox and the agent never get a database
+- **Write credentials stay on the isolated side.** The sandbox and the agent never get a database
   credential or a database file (ADR-0010): no connection string, profile with connection details or
-  DuckDB file in the workspace or the sandbox's environment. The only write to a data source is
-  `dbt_execute` (in the product, to the run's own scratch schema; CONTEXT: dbt write). Data-source
-  reads from tools go through the read-only gateway; no direct driver calls from tools, skills, or
-  subagents.
+  DuckDB file in the workspace or the sandbox's environment. The only persistent write to a data
+  source is `dbt_execute` (in the product, to the run's own scratch schema; CONTEXT: dbt write). A
+  trial write is off by default, runs inside a transaction that is rolled back, and its write
+  credential stays on the isolated side. Other data-source reads from tools go through the
+  read-only gateway; no direct driver calls from tools, skills, or subagents outside these paths.
 - **Evaluations stay offline.** No benchmark or evaluation entry passes `--network` (ADR-0010).
 - **Holdout stays blind.** No code path prints or stores per-task failure details for the evaluation
   holdout where a coding agent can read them; only aggregate scores (ADR-0004).
