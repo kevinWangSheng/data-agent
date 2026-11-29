@@ -1,10 +1,10 @@
 # 163 — 沙箱：Skill 用 tar 流复制进沙箱；孤儿清理按实例 id + 开机 id
 
-Status: ready-for-agent
+Status: in-review
 Blocked by: product-config 147, 152
 Spec: ../spec.md（Implementation Decisions"沙箱"）；决定：`.scratch/product-config/decisions.md`"调研后定"第 1、2 条
-Claimed by: —
-Branch: —
+Claimed by: claude (worktree 163)
+Branch: worktree-163-sandbox-skill-copy-and-owner
 
 ## Goal
 
@@ -60,12 +60,29 @@ data-agent 跑在容器里、经挂进来的 Docker socket 起沙箱时（cloud 
 
 ## Ledger
 
-- Attempts: 0
-- Review rounds: 0
+- Attempts: 1
+- Review rounds: 1 fix round (da-review ×2, eng:code-review ×1)
 - Model spend: $0
-- Outcome: —
-- Human review minutes: —
+- Outcome: implemented; integration test and server run pending in the main session
 
 ## Comments
 
 - 2026-11-27（主会话建票）：依据 `decisions.md`"调研后定"第 1、2 条（人确认"按证据支持的方式"）。155 等本工单。
+- 2026-11-28 (ticket agent):
+  - make check (after fix round 1, e374f64): ruff "All checks passed!"; "565 files already formatted"; basedpyright "0 errors, 0 warnings, 0 notes"; pytest "3989 passed, 3 skipped, 82 deselected, 93 xfailed"; web "Tests 465 passed (465)".
+  - Real check (no Docker here): built the real archive of the built-in Skills with skill_archive and listed it with `tar tvf`. Every entry is "root root" with "dr-xr-xr-x" / "-r--r--r--"; a deep target (/opt/given/plugin/...) has no parent headers; 300K. On macOS boot_id() = "-".
+  - Integration test test_the_skills_are_a_read_only_copy_at_the_paths_the_skills_name was written but not run here (local Docker disk full); it goes to the server.
+  - Review: da-review round 1 had 2 P2s.
+    - Fixed: private Skills (0700/0600) became unreadable once root owned them; modes are now normalised.
+    - Not fixed: a uid-0 sandbox can still write the copy. 152 ran data-agent non-root; open decision for the human.
+    - da-review round 2: only the uid-0 item again.
+  - Review: eng:code-review.
+    - Standards: fixed the duplicated ps parsing (labelled(label, keys)), named the boot fallback NO_BOOT_ID, fixed a stale test section header.
+    - Standards, not fixed: renaming skill_mounts / DATA_AGENT_SKILL_MOUNTS reaches cli.py and 147's code, outside Authority.
+    - Spec, not fixed, recorded as known limits:
+      (1) Two instances with the same hostname (host networking, a shared hostname:) would delete each other's sandboxes; 155 must give each instance its own hostname.
+      (2) If a Mac's hostname changes, sandboxes under the old name are only removed by the 24h cap.
+      (3) Containers made before 163 (sleep infinity, no instance label) are no longer swept; remove them once by hand.
+    - Spec also judged the existing-test edits legitimate.
+  - Decision: lifetime cap 24h (LIFETIME_S); nothing else bounds a run.
+- 2026-11-28（主会话）：改动的已有单元测试（断言旧的 bind mount、用不存在的 Skill 目录）接受。uid 0 下沙箱能改 Skill 副本：作已知限制（`decisions.md`"主会话定"第 14 条），155 的镜像以非 root 运行；同 hostname 的两个实例、Mac 改 hostname、163 之前的旧容器三条已知限制写进 155。
