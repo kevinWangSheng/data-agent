@@ -21,12 +21,17 @@
   `title` and `series`, and a `data` list).
 - `format_answer`: tables as code (within `limit`), then, when `chart_count` is not 0, a closing
   line saying the answer has that many charts to see in the web UI, then split.
+- The links (settings ticket 161, contract 8 of ticket 157): `run_link`, a run's page
+  `<public_url>/runs/<run id>`; `settings_link`, a scope's settings page
+  `<public_url>/settings?scope=<scope id, percent-encoded>`. Plain addresses, which every platform
+  makes a link of; neither carries a credential.
 """
 
 import json
 import re
 from collections.abc import Iterable, Mapping
 from typing import Any
+from urllib.parse import quote
 
 TABLE_ROWS = 20
 DISPLAY_CHART = "mcp__data__display_chart"
@@ -286,3 +291,13 @@ def format_answer(text: str, events: Iterable[Mapping[str, Any]], limit: int) ->
         noun = "chart" if charts == 1 else "charts"
         body += f"\n\nThis answer has {charts} {noun}; open the run in the web UI to see them."
     return split_message(body, limit)
+
+
+def run_link(public_url: str, run_id: str) -> str:
+    """The run's page on the web UI (web/src/run-page/route.ts `routeUrl`)."""
+    return f"{public_url.rstrip('/')}/runs/{quote(run_id, safe='')}"
+
+
+def settings_link(public_url: str, scope: str) -> str:
+    """The settings page of the scope `scope` (`channel:slack:T0ACME001:C0SALES01`)."""
+    return f"{public_url.rstrip('/')}/settings?scope={quote(scope, safe='')}"

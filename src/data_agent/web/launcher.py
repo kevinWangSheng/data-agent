@@ -27,7 +27,7 @@ import signal
 import subprocess
 import threading
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -43,7 +43,7 @@ from data_agent.config import (
     toml_text,
 )
 from data_agent.sandbox import Backend
-from data_agent.settings.resolve import Where, opened, resolve
+from data_agent.settings.resolve import Pinned, Where, opened, resolve
 from data_agent.settings.store import SettingsError, Store
 from data_agent.web.runs import RunsDir
 from data_agent.web.sources import DataSource, check_layout, overlap, source_leaves
@@ -186,13 +186,19 @@ class Launcher:
         # conversation.
         self.lock = threading.Lock()
 
-    def settings(self, where: Where | None = None) -> EffectiveConfig:
+    def settings(
+        self,
+        where: Where | None = None,
+        overrides: Mapping[str, Any] | None = None,
+        pinned: Pinned | None = None,
+    ) -> EffectiveConfig:
         """The effective settings of a run starting now at `where` (None: the organisation's):
-        the server's config under the store's layers (data_agent.settings.resolve), only what
-        its `chat.sources` and `chat.mcp` open. Refused (400) naming the key when a stored
-        value is outside the policy."""
+        the server's config under the store's layers (data_agent.settings.resolve), a thread's
+        `overrides` and what it `pinned` when it started (an IM thread's, ticket 161) over them,
+        only what its `chat.sources` and `chat.mcp` open. Refused (400) naming the key when a
+        stored value or an override is outside the policy."""
         try:
-            return opened(resolve(self.config, self.store, where).config)
+            return opened(resolve(self.config, self.store, where, overrides, pinned).config)
         except SettingsError as exc:
             raise Refused(400, f"the settings of this run: {exc}") from exc
 

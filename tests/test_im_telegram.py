@@ -75,6 +75,8 @@ def test_a_private_message_is_direct() -> None:
         direct=True,
         mentioned=False,
         text="How many orders?",
+        # Each bot is a workspace (settings ticket 161, S6).
+        workspace_id=str(BOT_ID),
     )
 
 
@@ -88,6 +90,7 @@ def test_a_mention_in_a_group_is_mentioned_and_taken_out() -> None:
         direct=False,
         mentioned=True,
         text="how many orders?",
+        workspace_id=str(BOT_ID),
     )
 
 
@@ -666,7 +669,8 @@ async def test_start_registers_new_and_polls_one_update_at_a_time() -> None:
     assert kwargs["handle_as_tasks"] is False
     [(_, commands)] = [call for call in bot.calls if call[0] == "setMyCommands"]
     assert [(c.command, c.description) for c in commands["commands"]] == [
-        ("new", "Start a new conversation")
+        ("new", "Start a new conversation"),
+        ("configure", "Open this chat's settings (the link comes privately)"),
     ]
     await telegram.stop()
     assert bot.session.closed == 1
@@ -806,3 +810,50 @@ def test_without_aiogram_im_says_how_to_install_it(
     assert "aiogram" in err
     assert TOKEN not in err
     assert "Traceback" not in err
+
+
+# --- Settings (ticket 161) ----------------------------------------------------------------------
+
+
+def group_command(text: str) -> Message:
+    command = text.split()[0]
+    return Message.model_validate(
+        {
+            "message_id": 70,
+            "date": 1764000000,
+            "chat": {"id": -1009001, "type": "supergroup", "title": "Sales"},
+            "from": {"id": 10001, "is_bot": False, "first_name": "Alice"},
+            "text": text,
+            "entities": [{"type": "bot_command", "offset": 0, "length": len(command)}],
+        }
+    )
+
+
+@pytest.mark.parametrize("text", ["/configure", f"/configure@{BOT_NAME}", "/CONFIGURE"])
+def test_configure_in_a_group_is_to_the_bot(text: str) -> None:
+    got = to_incoming(group_command(text), BOT_ID, BOT_NAME)
+    assert got is not None
+    assert (got.mentioned, got.text, got.direct) == (True, "/configure", False)
+    assert got.workspace_id == str(BOT_ID)
+
+
+def test_configure_to_another_bot_is_an_ordinary_message() -> None:
+    got = to_incoming(group_command("/configure@another_bot"), BOT_ID, BOT_NAME)
+    assert got is not None
+    assert not got.mentioned
+    assert got.text == "/configure@another_bot"
+
+
+async def test_a_private_message_goes_to_the_person_s_own_chat() -> None:
+    bot = FakeBot()
+    got = await platform(bot).send_private("-1009001", None, "10001", Outgoing("Settings: x"))
+    [(method, kwargs)] = bot.calls
+    assert method == "sendMessage" and kwargs["chat_id"] == 10001
+    assert got == str(40 + len(bot.calls))
+
+
+async def test_a_private_message_telegram_refuses_raises() -> None:
+    refusal = TelegramBadRequest(SendMessage(chat_id=1, text="x"), "Forbidden: bot can't initiate")
+    bot = FakeBot(fail={"sendMessage": refusal})
+    with pytest.raises(TelegramBadRequest):
+        await platform(bot).send_private("-1009001", None, "10001", Outgoing("Settings: x"))

@@ -37,6 +37,11 @@ type checkers look for `import discord` next to the importing file first.
   adapter replies is the one visible reply. A `/new` typed as text is an ordinary message.
   `/new` in a bot's thread starts a new conversation there; the adapter still counts the thread
   as the bot's, so the next message there needs no mention.
+- `/configure` (settings ticket 161) is a global slash command too, deferred as `/new` is. Its
+  `Incoming` has the text `/configure`; the adapter's `send_private` for its user while it is
+  handled becomes the deferred ephemeral answer, which is kept; without one it is deleted, as
+  `/new`'s. `send_private` otherwise is a direct message to the user.
+  `Incoming.workspace_id` is the server's id (None in a direct message).
 - discord.py runs each event in a task of its own; one lock hands messages, presses and `/new`
   to the adapter one at a time, in the order they came. An interaction takes its place in that
   order when it comes, and its acknowledgement goes out at once beside it (in time however long
@@ -99,6 +104,8 @@ BUTTON_CHARS = 80
 CUSTOM_ID = "data_agent:"
 NEW_COMMAND = "new"
 NEW_DESCRIPTION = "Start a new conversation with the data agent"
+CONFIGURE_COMMAND = "configure"
+CONFIGURE_DESCRIPTION = "Open this channel's settings (only you see the link)"
 # How many ids each of the platform's maps remembers (handed-on messages, messages to make a
 # thread from, threads known to be there, where sent messages are, ...).
 REMEMBERED = 1000
@@ -205,6 +212,9 @@ class DiscordPlatform:
         # A message sent in the channel for an unthreaded conversation -> the conversation's
         # thread id, so a press of its buttons has the conversation's key.
         self.replies: OrderedDict[str, str] = OrderedDict()
+        # The `/configure` being handled, by its user's id, and whether it was answered.
+        self.configuring: dict[str, discord.Interaction] = {}
+        self.answered: set[str] = set()
         # The tests wait for no time.
         self.sleep: Callable[[float], Awaitable[None]] = asyncio.sleep
 
@@ -240,6 +250,11 @@ class DiscordPlatform:
         @app_commands.allowed_contexts(guilds=True, dms=True, private_channels=False)
         async def new(interaction: discord.Interaction) -> None:  # pyright: ignore[reportUnusedFunction]
             await self.handle_new(interaction)
+
+        @tree.command(name=CONFIGURE_COMMAND, description=CONFIGURE_DESCRIPTION)
+        @app_commands.allowed_contexts(guilds=True, dms=True, private_channels=False)
+        async def configure(interaction: discord.Interaction) -> None:  # pyright: ignore[reportUnusedFunction]
+            await self.handle_configure(interaction)
 
         @client.event
         async def on_message(message: discord.Message) -> None:  # pyright: ignore[reportUnusedFunction]
@@ -282,6 +297,20 @@ class DiscordPlatform:
         if reference is not None and thread_id is not None:
             remember(self.replies, message_id, thread_id)
         return message_id
+
+    async def send_private(
+        self, chat_id: str, thread_id: str | None, user_id: str, message: Outgoing
+    ) -> str:
+        """The ephemeral answer of the user's `/configure` being handled, else a direct
+        message to them (which raises when they take none from the server's members)."""
+        interaction = self.configuring.get(user_id)
+        if interaction is not None:
+            sent = await interaction.edit_original_response(**message_kwargs(message))
+            self.answered.add(user_id)
+            return str(sent.id)
+        person = await self.client.fetch_user(int(user_id))
+        sent = await person.send(**message_kwargs(message))
+        return str(sent.id)
 
     async def edit(self, chat_id: str, message_id: str, message: Outgoing) -> None:
         """A rate-limited edit raises (`RateLimited`), and the adapter skips it."""
@@ -465,6 +494,49 @@ class DiscordPlatform:
                         "discord: the /new acknowledgement could not be deleted", exc_info=True
                     )
 
+    async def handle_configure(self, interaction: discord.Interaction) -> None:
+        """`/configure`, as `handle_new` hands `/new` on; the deferred ephemeral answer is the
+        adapter's private message when it sends one (`send_private`)."""
+        acknowledgement = asyncio.create_task(
+            interaction.response.defer(ephemeral=True, thinking=True)
+        )
+        user = str(interaction.user.id)
+        incoming = None
+        if interaction.channel is not None:
+            chat, thread, direct = channel_key(interaction.channel)
+            guild = interaction.guild_id
+            incoming = Incoming(
+                platform=PLATFORM,
+                chat_id=chat,
+                thread_id=thread,
+                user_id=user,
+                direct=direct,
+                mentioned=True,
+                text="/" + CONFIGURE_COMMAND,
+                workspace_id=None if guild is None else str(guild),
+            )
+        acknowledged = False
+        try:
+            async with self.lock:
+                await acknowledgement
+                acknowledged = True
+                if incoming is not None and self.on_message is not None:
+                    self.configuring[user] = interaction
+                    try:
+                        await self.on_message(incoming)
+                    finally:
+                        self.configuring.pop(user, None)
+        finally:
+            if acknowledged and user not in self.answered:
+                try:
+                    await interaction.delete_original_response()
+                except discord.HTTPException:
+                    log.warning(
+                        "discord: the /configure acknowledgement could not be deleted",
+                        exc_info=True,
+                    )
+            self.answered.discard(user)
+
 
 async def sync_commands(tree: app_commands.CommandTree[Any]) -> None:
     """Syncs the global commands (`/new`) when Discord's differ from the tree's (name,
@@ -506,6 +578,7 @@ def to_incoming(message: discord.Message, bot_id: int, channel: Any = None) -> I
         direct=direct,
         mentioned=any(user.id == bot_id for user in message.mentions),
         text=strip_mention(message.content, bot_id),
+        workspace_id=None if message.guild is None else str(message.guild.id),
     )
 
 

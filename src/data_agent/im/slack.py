@@ -24,6 +24,11 @@ Socket Mode, so the bot needs no public address. Part of the extra `data-agent[i
   it connects or `stop` closes it (data_agent.im.service starts it in a task of its own).
 - Both tokens are given explicitly; slack_bolt never reads `SLACK_BOT_TOKEN` or
   `SLACK_APP_TOKEN`.
+- Settings (ticket 161): `Incoming.workspace_id` is the event's `team`, else the bot's own team
+  (`auth.test`). A bot of `[im.slack.workspaces.<name>]` is bound to that workspace
+  (`workspace_id`). `send_private` is `chat.postEphemeral` in the chat, without a thread: Slack
+  shows an ephemeral message in a thread only once the thread has replies, so a top-level
+  `@bot !configure` would show nothing.
 """
 
 import asyncio
@@ -91,6 +96,10 @@ class SlackPlatform:
             client if client is not None else AsyncWebClient(token=config.tokens["bot_token_env"])
         )
         self.app_token = config.tokens["app_token_env"]
+        # The workspace this bot is bound to (`[im.slack.workspaces.<name>]`), else None.
+        self.workspace_id = config.workspace_id
+        # The bot's own team, for an event that names none.
+        self.team_id = config.workspace_id
         self.handler: AsyncSocketModeHandler | None = None
         self.bot_user_id = ""
         self.on_message: OnMessage | None = None
@@ -106,6 +115,8 @@ class SlackPlatform:
     async def start(self, on_message: OnMessage, on_press: OnPress) -> None:
         auth = await self.client.auth_test()
         self.bot_user_id = str(auth["user_id"])
+        if self.team_id is None and auth.get("team_id"):
+            self.team_id = str(auth["team_id"])
         self.on_message = on_message
         self.on_press = on_press
         app = AsyncApp(client=self.client)
@@ -145,6 +156,16 @@ class SlackPlatform:
             response = await self.client.chat_postMessage(channel=chat_id, **thread, **payload)
         return str(response["ts"])
 
+    async def send_private(
+        self, chat_id: str, thread_id: str | None, user_id: str, message: Outgoing
+    ) -> str:
+        """An ephemeral message only `user_id` sees in the chat (see the module's docstring
+        for the thread). Raises as `chat.postEphemeral` does (the user not in the channel)."""
+        response = await self.client.chat_postEphemeral(
+            channel=chat_id, user=user_id, **message_payload(message)
+        )
+        return str(response.get("message_ts") or "")
+
     async def edit(self, chat_id: str, message_id: str, message: Outgoing) -> None:
         """A rate-limited edit raises (`SlackApiError`, status 429), and the adapter skips it."""
         await self.client.chat_update(channel=chat_id, ts=message_id, **message_payload(message))
@@ -153,7 +174,7 @@ class SlackPlatform:
         """Slack has no typing indicator for a bot (`capabilities.typing` is false)."""
 
     async def handle_event(self, event: Mapping[str, Any]) -> None:
-        incoming = to_incoming(event, self.bot_user_id)
+        incoming = to_incoming(event, self.bot_user_id, self.team_id)
         if incoming is None or self.on_message is None:
             return
         seen = (str(event.get("channel")), str(event.get("ts")))
@@ -173,8 +194,11 @@ class SlackPlatform:
             await self.on_press(press)
 
 
-def to_incoming(event: Mapping[str, Any], bot_user_id: str) -> Incoming | None:
-    """The message to the bot a `message` event is, or None for any other."""
+def to_incoming(
+    event: Mapping[str, Any], bot_user_id: str, team_id: str | None = None
+) -> Incoming | None:
+    """The message to the bot a `message` event is, or None for any other. Its workspace is
+    the event's `team`, else `team_id` (the bot's own)."""
     if event.get("type") != "message" or event.get("subtype") or event.get("bot_id"):
         return None
     user, channel, ts = event.get("user"), event.get("channel"), event.get("ts")
@@ -193,6 +217,7 @@ def to_incoming(event: Mapping[str, Any], bot_user_id: str) -> Incoming | None:
         direct=event.get("channel_type") == "im",
         mentioned=mentioned,
         text=unescape(text).strip(),
+        workspace_id=str(event.get("team") or team_id or "") or None,
     )
 
 

@@ -30,6 +30,7 @@ from data_agent.im.discord_bot import (
     DiscordPlatform,
     sync_commands,
     thread_name,
+    to_incoming,
 )
 from data_agent.im.format import format_answer
 from data_agent.im.platform import Button, Incoming, Outgoing, Press
@@ -151,6 +152,7 @@ def message(
         channel=where or channel(),
         mentions=[SimpleNamespace(id=user) for user in mentions],
         create_thread=create_thread,
+        guild=None,
     )
 
 
@@ -743,13 +745,15 @@ async def test_interactions_are_acknowledged_while_an_earlier_event_is_handed_on
 
 
 async def test_the_command_is_synced_only_when_it_changed() -> None:
-    """Against the tree `start` registers: `/new`, usable in servers and direct messages."""
+    """Against the tree `start` registers: `/new` and `/configure` (ticket 161), usable in
+    servers and direct messages."""
     client = Started(ready=True)
     tree = DiscordPlatform(CONFIG, client).register(client)
-    (command,) = tree.get_commands()
-    assert command.name == "new"
-    assert command.allowed_contexts is not None
-    assert command.allowed_contexts.guild and command.allowed_contexts.dm_channel
+    commands = tree.get_commands()
+    assert [command.name for command in commands] == ["new", "configure"]
+    for command in commands:
+        assert command.allowed_contexts is not None
+        assert command.allowed_contexts.guild and command.allowed_contexts.dm_channel
     where = discord.app_commands.AppCommandContext(
         guild=True, dm_channel=True, private_channel=False
     )
@@ -770,12 +774,15 @@ async def test_the_command_is_synced_only_when_it_changed() -> None:
         cast(Any, tree).sync = sync
         await sync_commands(tree)
 
-    await check([("new", "Start a new conversation with the data agent", where)])
+    new = ("new", "Start a new conversation with the data agent", where)
+    configure = ("configure", "Open this channel's settings (only you see the link)", where)
+    await check([new, configure])
     assert synced == []
     await check([])
-    await check([("new", "Older text", where)])
-    await check([("new", "Start a new conversation with the data agent", None)])
-    assert synced == ["sync"] * 3
+    await check([new])
+    await check([("new", "Older text", where), configure])
+    await check([("new", "Start a new conversation with the data agent", None), configure])
+    assert synced == ["sync"] * 4
     await client.close()
 
 
@@ -855,7 +862,7 @@ async def test_start_returns_once_ready_and_syncs_the_command(
     bot = DiscordPlatform(CONFIG, client)
     await asyncio.wait_for(bot.start(no_message, no_press), timeout=2)
     assert client.logged_in_with == TOKEN
-    assert [command.name for command in synced[0].get_commands()] == ["new"]
+    assert [command.name for command in synced[0].get_commands()] == ["new", "configure"]
     assert bot.connection is not None and not bot.connection.done()
     await bot.stop()
     assert bot.connection is None
@@ -1055,3 +1062,93 @@ def test_without_discord_py_service_says_how_to_install_it(
         service.start(FastAPI(), {"discord": CONFIG})
     assert "uv sync --extra im" in str(refused.value)
     assert "discord" in str(refused.value)
+
+
+# --- Settings (ticket 161) ----------------------------------------------------------------------
+
+
+def configure_interaction(
+    where: SimpleNamespace, calls: list[tuple[str, dict[str, Any]]], guild: int | None = GUILD
+) -> Any:
+    interaction = new_interaction(where, calls)
+
+    async def edit_original_response(**kwargs: Any) -> Any:
+        calls.append(("edit", kwargs))
+        return SimpleNamespace(id=900000000000000001)
+
+    interaction.guild_id = guild
+    interaction.edit_original_response = edit_original_response
+    return interaction
+
+
+async def test_configure_s_private_answer_is_its_ephemeral_answer_and_stays() -> None:
+    bot = platform()
+    calls: list[tuple[str, dict[str, Any]]] = []
+    seen: list[Incoming] = []
+
+    async def on_message(incoming: Incoming) -> None:
+        seen.append(incoming)
+        sent = await bot.send_private(
+            incoming.chat_id, incoming.thread_id, incoming.user_id, Outgoing("Settings: x")
+        )
+        calls.append(("sent", {"id": sent}))
+
+    bot.on_message = on_message
+    await bot.handle_configure(cast(discord.Interaction, configure_interaction(channel(), calls)))
+    assert [kind for kind, _ in calls] == ["defer", "edit", "sent"]
+    assert calls[0][1] == {"ephemeral": True, "thinking": True}
+    assert calls[1][1]["content"] == "Settings: x"
+    [incoming] = seen
+    assert (incoming.text, incoming.mentioned, incoming.workspace_id) == (
+        "/configure",
+        True,
+        str(GUILD),
+    )
+    assert bot.configuring == {} and bot.answered == set()
+
+
+async def test_configure_without_a_private_answer_deletes_the_acknowledgement() -> None:
+    bot = platform()
+    calls: list[tuple[str, dict[str, Any]]] = []
+
+    async def on_message(incoming: Incoming) -> None:
+        calls.append(("message", {"workspace": incoming.workspace_id}))
+
+    bot.on_message = on_message
+    interaction = configure_interaction(channel(PRIVATE, DM), calls, guild=None)
+    await bot.handle_configure(cast(discord.Interaction, interaction))
+    assert calls == [
+        ("defer", {"ephemeral": True, "thinking": True}),
+        ("message", {"workspace": None}),
+        ("delete", {}),
+    ]
+
+
+async def test_a_private_message_past_configure_is_a_direct_message() -> None:
+    client = Started(ready=True)
+    sent: list[dict[str, Any]] = []
+
+    async def send(**kwargs: Any) -> Any:
+        sent.append(kwargs)
+        return SimpleNamespace(id=910000000000000001)
+
+    async def fetch_user(user_id: int) -> Any:
+        assert user_id == ALICE
+        return SimpleNamespace(send=send)
+
+    cast(Any, client).fetch_user = fetch_user
+    got = await DiscordPlatform(CONFIG, client).send_private(
+        str(CHANNEL), None, str(ALICE), Outgoing("Settings: x")
+    )
+    assert got == "910000000000000001"
+    assert sent[0]["content"] == "Settings: x"
+    await client.close()
+
+
+def test_a_server_message_names_its_server() -> None:
+    got = to_incoming(message(f"<@{BOT}> q", mentions=(BOT,)), BOT, channel())
+    assert got is not None and got.workspace_id is None
+    held = message(f"<@{BOT}> q", mentions=(BOT,))
+    held.guild = SimpleNamespace(id=GUILD)
+    got = to_incoming(held, BOT, channel())
+    assert got is not None and got.workspace_id == str(GUILD)

@@ -18,6 +18,11 @@ long polling, so the bot needs no public address. Part of the extra `data-agent[
 - A message starting with `/new` or `/new@<its username>` is `new_conversation`, the rest of
   it the `text`; `/new@<another bot>` is an ordinary message. `start` registers `/new` in the
   bot's command menu (`setMyCommands`).
+- `/configure` (settings ticket 161), bare or `/configure@<its username>`, is to the bot
+  (`mentioned`) in a group too, its text `/configure`; `start` registers it beside `/new`.
+  `Incoming.workspace_id` is the bot's id (S6: each bot is a workspace). `send_private` writes
+  to the person's private chat with the bot, which Telegram refuses (and it raises) until they
+  have written to the bot once.
 - Every message goes out as MarkdownV2 (`to_markdown_v2`); when Telegram cannot parse it
   ("can't parse entities") it is sent once more as the Markdown itself, with no parse mode.
   Buttons are an inline keyboard, one button a row; an edit without buttons sends an empty
@@ -76,6 +81,8 @@ NEW = "/new"
 # ping, as Hermes takes it, not a question.
 START = "/start"
 NEW_DESCRIPTION = "Start a new conversation"
+CONFIGURE = "/configure"
+CONFIGURE_DESCRIPTION = "Open this chat's settings (the link comes privately)"
 MARKDOWN_V2 = "MarkdownV2"
 # sendMessage and editMessageText take "1-4096 characters after entities parsing"
 # (core.telegram.org/bots/api#sendmessage): MarkdownV2's escapes and markers are parsed away,
@@ -155,7 +162,10 @@ class TelegramPlatform:
         self.on_message = on_message
         self.on_press = on_press
         await bot.set_my_commands(
-            commands=[BotCommand(command=NEW.removeprefix("/"), description=NEW_DESCRIPTION)]
+            commands=[
+                BotCommand(command=NEW.removeprefix("/"), description=NEW_DESCRIPTION),
+                BotCommand(command=CONFIGURE.removeprefix("/"), description=CONFIGURE_DESCRIPTION),
+            ]
         )
         self.polling = asyncio.create_task(
             self.dispatcher.start_polling(
@@ -207,6 +217,14 @@ class TelegramPlatform:
             )
 
         return await with_plain_fallback(call, message.text)
+
+    async def send_private(
+        self, chat_id: str, thread_id: str | None, user_id: str, message: Outgoing
+    ) -> str:
+        """A message in the person's private chat with the bot (its id is the user's).
+        Raises (Telegram's "bot can't initiate conversation") when they never wrote to it."""
+        sent = await self.send_once(user_id, message)
+        return str(sent.message_id)
 
     async def edit(self, chat_id: str, message_id: str, message: Outgoing) -> None:
         """A rate-limited edit raises (`TelegramRetryAfter`), and the adapter skips it."""
@@ -311,6 +329,17 @@ def to_incoming(message: Message, bot_id: int, bot_username: str) -> Incoming | 
             mentioned = mentioned or bool(target)
             if entity.offset == 0 and command.lower() == START:
                 return None
+            if entity.offset == 0 and command.lower() == CONFIGURE:
+                return Incoming(
+                    platform=PLATFORM,
+                    chat_id=str(message.chat.id),
+                    thread_id=None,
+                    user_id=str(user.id),
+                    direct=message.chat.type == "private",
+                    mentioned=True,
+                    text=CONFIGURE,
+                    workspace_id=str(bot_id),
+                )
             if entity.offset == 0 and command.lower() == NEW:
                 new_conversation = True
                 cuts.append(span)
@@ -331,6 +360,7 @@ def to_incoming(message: Message, bot_id: int, bot_username: str) -> Incoming | 
         mentioned=mentioned,
         text=cut_out(text, cuts),
         new_conversation=new_conversation,
+        workspace_id=str(bot_id),
     )
 
 

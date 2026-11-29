@@ -18,6 +18,22 @@ the `im.`); the bot starts on each platform the config has a table for:
     bot_token_env = "DATA_AGENT_DISCORD_BOT_TOKEN"
     allowed_users = ["123456789012345678"]
 
+Several Slack workspaces (settings ticket 161, spec S5): one bot per workspace, each with its
+team id and its own tokens' variables; `[im.slack]` then keeps only `allowed_users`, the one
+list for every workspace:
+
+    [slack]
+    allowed_users = ["U012ABCDEF"]
+
+    [slack.workspaces.acme]
+    team_id = "T0ACME001"
+    bot_token_env = "DATA_AGENT_SLACK_ACME_BOT_TOKEN"
+    app_token_env = "DATA_AGENT_SLACK_ACME_APP_TOKEN"
+
+The result keeps one entry per platform: `slack`'s `PlatformConfig.workspaces` are the
+workspaces' bots (data_agent.im.service starts one each), and its own tokens are the first
+workspace's, for what needs one bot of the platform (the sign-in's permission check).
+
 `load_config` raises `ImConfigError`, its text naming the platform (the table), when:
 
 - a table is not one of `PLATFORMS`, or the file has no table at all;
@@ -25,7 +41,10 @@ the `im.`); the bot starts on each platform the config has a table for:
 - a variable's name does not start with the platform's own prefix, `DATA_AGENT_<PLATFORM>_`
   (`PREFIXES`): neither another secret (`DATA_AGENT_API_KEY`) nor another platform's token;
 - `allowed_users` is missing or empty;
-- any other key is in the table.
+- any other key is in the table;
+- a workspace of `[im.slack.workspaces]` lacks its `team_id`, or has a token key wrong as above
+  (missing, of another prefix, its variable not set), or another workspace's team id; or
+  `[im.slack]` has its own token keys beside `workspaces`.
 
 No error text, log line or `repr` carries a token's value. Without `[sources.*]` the platforms are
 still accepted; each turn is then refused (`Refused(400)`) and the bot says so in the thread.
@@ -60,6 +79,15 @@ class PlatformConfig:
     token_envs: Mapping[str, str]
     # The same keys and the variables' values, for the platform implementation only.
     tokens: Mapping[str, str] = field(repr=False)
+    # A Slack workspace's bot (`[im.slack.workspaces.<name>]`): its team id and name.
+    workspace_id: str | None = None
+    workspace_name: str | None = None
+    # Slack's bots, one per workspace, when the config lists workspaces.
+    workspaces: tuple["PlatformConfig", ...] = ()
+
+    def bots(self) -> tuple["PlatformConfig", ...]:
+        """The bots to start for this platform: each workspace's, else this one."""
+        return self.workspaces or (self,)
 
 
 def load_config(path: Path, environ: Mapping[str, str]) -> dict[str, PlatformConfig]:
@@ -103,13 +131,60 @@ def read_table(
     where: str, platform: str, table: dict[str, Any], environ: Mapping[str, str]
 ) -> PlatformConfig:
     keys = TOKEN_KEYS[platform]
-    unknown = sorted(set(table) - {*keys, "allowed_users"})
+    workspaces = table.get("workspaces") if platform == "slack" else None
+    known = {*keys, "allowed_users", *(("workspaces",) if platform == "slack" else ())}
+    unknown = sorted(set(table) - known)
     if unknown:
         raise ImConfigError(f"{where}: unknown keys {', '.join(unknown)}")
+    allowed = allowed_users(where, table)
+    if workspaces is not None:
+        if any(key in table for key in keys):
+            raise ImConfigError(
+                f"{where}: with workspaces, each workspace names its own tokens' variables; "
+                f"take {', '.join(key for key in keys if key in table)} out of the table"
+            )
+        bots = read_workspaces(where, platform, workspaces, allowed, environ)
+        first = bots[0]
+        return PlatformConfig(platform, allowed, first.token_envs, first.tokens, workspaces=bots)
+    token_envs, tokens = read_tokens(where, platform, table, environ)
+    return PlatformConfig(platform, allowed, token_envs, tokens)
+
+
+def read_workspaces(
+    where: str,
+    platform: str,
+    workspaces: Any,
+    allowed: frozenset[str],
+    environ: Mapping[str, str],
+) -> tuple[PlatformConfig, ...]:
+    if not isinstance(workspaces, dict) or not workspaces:
+        raise ImConfigError(f"{where}: workspaces must hold at least one workspace table")
+    bots: list[PlatformConfig] = []
+    for name, entry in workspaces.items():
+        here = f"{where.removesuffix(']')}.workspaces.{name}]"
+        if not isinstance(entry, dict):
+            raise ImConfigError(f"{here}: must be a table")
+        unknown = sorted(set(entry) - {*TOKEN_KEYS[platform], "team_id"})
+        if unknown:
+            raise ImConfigError(f"{here}: unknown keys {', '.join(unknown)}")
+        team = entry.get("team_id")
+        if not isinstance(team, str) or not team.strip():
+            raise ImConfigError(f"{here}: team_id must give the workspace's team id (T...)")
+        team = team.strip()
+        if any(bot.workspace_id == team for bot in bots):
+            raise ImConfigError(f"{here}: another workspace has the team id {team}")
+        token_envs, tokens = read_tokens(here, platform, entry, environ)
+        bots.append(PlatformConfig(platform, allowed, token_envs, tokens, team, str(name)))
+    return tuple(bots)
+
+
+def read_tokens(
+    where: str, platform: str, table: Mapping[str, Any], environ: Mapping[str, str]
+) -> tuple[dict[str, str], dict[str, str]]:
     prefix = PREFIXES[platform]
     token_envs: dict[str, str] = {}
     tokens: dict[str, str] = {}
-    for key in keys:
+    for key in TOKEN_KEYS[platform]:
         variable = table.get(key)
         if not isinstance(variable, str) or not variable:
             raise ImConfigError(f"{where}: {key} must name the variable holding the token")
@@ -124,6 +199,10 @@ def read_table(
             raise ImConfigError(f"{where}: the variable {variable} ({key}) is not set")
         token_envs[key] = variable
         tokens[key] = value
+    return token_envs, tokens
+
+
+def allowed_users(where: str, table: Mapping[str, Any]) -> frozenset[str]:
     users = table.get("allowed_users")
     if not isinstance(users, list) or not users:
         raise ImConfigError(f"{where}: allowed_users must list at least one user id")
@@ -133,12 +212,17 @@ def read_table(
         if isinstance(user, bool) or not isinstance(user, str | int) or not str(user).strip():
             raise ImConfigError(f"{where}: allowed_users has {user!r}, not a user id")
         allowed.add(str(user).strip())
-    return PlatformConfig(platform, frozenset(allowed), token_envs, tokens)
+    return frozenset(allowed)
 
 
 def run_env(environ: Mapping[str, str], configs: Iterable[PlatformConfig]) -> dict[str, str]:
     """The environment a run starts with: `environ` without the variables the configs name for
     their tokens, everything else as it is. `serve_web`'s `start_run` gives it to `Popen` as
     `env=` when `--im` is given, so no run, and no event file, ever holds an IM token."""
-    names = {variable for config in configs for variable in config.token_envs.values()}
+    names = {
+        variable
+        for config in configs
+        for bot in (config, *config.workspaces)
+        for variable in bot.token_envs.values()
+    }
     return {name: value for name, value in environ.items() if name not in names}
