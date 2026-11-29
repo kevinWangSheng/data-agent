@@ -47,3 +47,10 @@
 4. 变体层 `evals/profiles/layers/lsb/*.toml`；`ablate` 接受任意层文件、可叠加（`--layer a.toml --layer b.toml`）。
 - 资料进提示词做成产品功能（如 `docs_in_prompt`，默认关，docs 目录总大小在上限内全文进系统提示词，默认上限 100 KB）；139 的 `--inline-assets` / `tasks-inline/` 之后删掉。
 - 只动 LSB 的配置和层；新配置项默认关，DEB、DAB 快照不变。
+
+## 第 3 项定（2026-11-29，人确认）：管理题
+1. 题目生成器加入管理题（Lite 90、Full 189），任务说明写明要的是一组修改语句，写进 `pred.json`。
+2. 判分器照上游 `template/tests/evaluator.py` 补管理题：从 `<库>_template` 复制新库，执行提交的 SQL，再跑测试用例。照工单 136 对拍：标准答案当提交应接近全对，和上游评测器逐题对照。
+3. agent 用"试运行写操作"工具：事务里执行修改语句和检查查询，返回结果后回滚；产品功能，默认关，LSB 配置打开；写库凭据只在工具服务器里。不能放进事务的语句（`VACUUM`、`CREATE INDEX CONCURRENTLY` 等）直接告诉 agent 无法预览；工单第一步统计 Lite 管理题里这类语句的比例。
+4. 管理题的 Skill 规则等 Lite 跑一轮、读失败轨迹归类后再写。
+5. 报分分开写：查询题、管理题、合计（榜单口径）。
