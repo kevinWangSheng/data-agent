@@ -6,10 +6,12 @@ limit stopped it), 2 config or infrastructure error.
 
 import argparse
 import asyncio
+import atexit
 import dataclasses
 import importlib.util
 import ipaddress
 import json
+import logging
 import os
 import shutil
 import subprocess
@@ -38,13 +40,17 @@ from data_agent.config import (
     EffectiveConfig,
     Key,
     check_context,
+    duration_seconds,
+    git_kind,
     in_section_order,
     is_cloud,
     load_effective_config,
     parts_of,
+    resolve_git,
     toml_key,
     toml_text,
     toml_value,
+    with_pulls,
 )
 from data_agent.context_tools import Dictionary
 from data_agent.dbt_execute import TARGETS, DbtExecuteError, DbtExecutor, Target, scratch_schema
@@ -60,6 +66,15 @@ from data_agent.external_mcp import (
 )
 from data_agent.external_mcp import load as load_mcp_servers
 from data_agent.gateway import DuckDBGateway, Gateway, PostgresGateway, SourceLimits
+from data_agent.git_sources import (
+    GitSources,
+    GitValueError,
+    PullError,
+    home_root,
+    is_git_value,
+    parse,
+    server_root,
+)
 from data_agent.mcp_server import build_multi_server, build_server
 from data_agent.run_config import LAYER_NAMES, RunConfig, load_config
 from data_agent.sandbox import (
@@ -560,6 +575,13 @@ def run_config(
                 f"evals/profiles/layers/{value}.toml)"
             )
     effective = effective_config(parser, given, workspace, overrides)
+    if effective.git:
+        # On its own (not a server's run, whose config file holds the paths): pulled once into
+        # ~/.data-agent/cache/git, never refreshed, removed when the process ends. Before the
+        # store's layers (`apply_store`): they get the local paths, as a server's runs do.
+        git = git_sources(effective, home_root(os.environ))
+        atexit.register(git.discard)
+        effective = pull_git(parser, effective, git)
     if apply_store is not None:
         effective = apply_store(effective)
     check_policy(parser, effective)
@@ -573,6 +595,72 @@ def loaded(parser: argparse.ArgumentParser, effective: EffectiveConfig) -> RunCo
         return load_config(effective)
     except ValueError as exc:
         parser.error(str(exc))
+
+
+def git_sources(config: EffectiveConfig, root: Path, server: bool = False) -> GitSources:
+    """The config's git values' puller under `root`, with `[server].git_token`'s value; a
+    server's keeps an earlier server's pull when its first pull fails (`keep_previous`)."""
+    token = config.value("server.git_token")
+    return GitSources(
+        root, os.environ, token=None if token is None else str(token), keep_previous=server
+    )
+
+
+def git_log_to_stderr() -> None:
+    """The server's refreshes (`data_agent.git_sources`: each pull taken, each one failed) on
+    stderr with their level, beside uvicorn's own lines."""
+    logger = logging.getLogger("data_agent.git_sources")
+    if not logger.handlers:
+        handler = logging.StreamHandler()
+        handler.setFormatter(logging.Formatter("%(levelname)s:     %(name)s: %(message)s"))
+        logger.addHandler(handler)
+        logger.setLevel(logging.INFO)
+
+
+def pull_git(
+    parser: argparse.ArgumentParser, config: EffectiveConfig, git: GitSources
+) -> EffectiveConfig:
+    """`config` with its git values pulled and replaced by their local paths (`resolve_git`);
+    exit 2 naming the key and the repository when a first pull fails: the key of the value
+    whose path the pull failed for (a pull checks the paths of all its repository's values,
+    `expect`), else the key being resolved."""
+    items = [
+        (key, item)
+        for key, written in config.git.items()
+        for item in (written if isinstance(written, list) else [written])
+        if is_git_value(item)
+    ]
+    for key, item in items:
+        kind = git_kind(key)
+        if kind is not None:
+            git.expect([item], kind)
+    for key, item in items:
+        try:
+            git.resolve(item)
+        except GitValueError as exc:
+            parser.error(f"{config.source(key)}: {key}: {exc}")
+        except PullError as exc:
+            named = failed_key(items, item, exc) or key
+            parser.error(f"{config.source(named)}: {named}: {exc}")
+    try:
+        return resolve_git(config, git.resolve)
+    except ConfigFileError as exc:
+        parser.error(str(exc))
+
+
+def failed_key(items: Sequence[tuple[str, str]], item: str, exc: PullError) -> str | None:
+    """The key of the value of `item`'s repository and ref whose path `exc` names, if any."""
+    if exc.path is None:
+        return None
+    clone = parse(item).clone
+    for key, other in items:
+        try:
+            parsed = parse(other)
+        except GitValueError:
+            continue
+        if parsed.clone == clone and parsed.path == exc.path:
+            return key
+    return None
 
 
 def run_settings_of(
@@ -730,7 +818,7 @@ def stored_settings(
     servers its `chat.sources` and `chat.mcp` open; exit 2 naming the key a stored value of
     which the policy refuses."""
     try:
-        return opened(resolve(config, store).config)
+        return opened(with_pulls(resolve(config, store).config, config))
     except SettingsError as exc:
         parser.error(f"settings: {exc}")
 
@@ -778,7 +866,7 @@ def show_settings(
         settings: Settings = resolve(config, store, where)
     except SettingsError as exc:
         parser.error(f"settings: {exc}")
-    show_config(settings.config)
+    show_config(with_pulls(settings.config, config))
     if settings.mismatches:
         print(f"\n# The files and the settings store's org layer ({db}) disagree:")
         for mismatch in settings.mismatches:
@@ -1009,7 +1097,8 @@ def main(argv: list[str] | None = None) -> None:
     if args.command == LAUNCH_COMMAND:
         launch(args.mcp_servers, args.server, os.environ)
     if args.command == "config":
-        show_settings(show, effective_config(show, args.config, args.workspace or Path.cwd()), args)
+        config = shown_git(effective_config(show, args.config, args.workspace or Path.cwd()))
+        show_settings(show, config, args)
         return
     if args.command == "web":
         # `--network`/`--no-network` given is the command line's `sandbox.network`.
@@ -1135,15 +1224,35 @@ def model_settings(
     return models
 
 
+def shown_git(config: EffectiveConfig) -> EffectiveConfig:
+    """`config show`'s config: each git value at the path of the server's current pull (the
+    `current` file under `<[server].runs_dir>/.cache/git`), nothing pulled; a value not pulled
+    there stays as written."""
+    runs_dir = config.value("server.runs_dir")
+    if not config.git or runs_dir is None:
+        return config
+    git = GitSources(server_root(Path(runs_dir)), os.environ)
+    try:
+        return resolve_git(config, git.pulled)
+    except ConfigFileError:
+        return config
+
+
 def show_config(config: EffectiveConfig) -> None:
     """`data-agent config show`: `<key> = <value as TOML>  # <source>` per key, every `${VAR}`
-    reference as written; a file's value the environment overrides follows the source."""
+    reference as written; a file's value the environment overrides follows the source, and a
+    key holding git values their text as written (`shown_git`: pulled by the server, or not
+    yet)."""
     for key in in_section_order(config.raw):
         dotted = ".".join(toml_key(part) for part in parts_of(key))
         note = ""
         if key in config.overridden:
             written, file = config.overridden[key]
             note = f" (overrides {toml_value(written)} from {file})"
+        if key in config.git:
+            pulled = config.raw[key] != config.git[key]
+            state = "pulled by the server" if pulled else "not pulled yet: data-agent web pulls it"
+            note += f" (git: {toml_value(config.git[key])}, {state})"
         print(f"{dotted} = {toml_value(config.raw[key])}  # {config.source(key)}{note}")
     if config.value("mcp.claude_code_config"):
         for line in claude_code_lines(config):
@@ -1330,6 +1439,17 @@ def serve_web(
         parser.error(f"runs directory not found: {runs_dir}")
     store = web_store(parser, config, runs_dir)
     port = int(setting(config, "server.port", WEB_PORT)) if port is None else port
+    git: GitSources | None = None
+    refresh: float | None = None
+    if config.git:
+        # Pulled once here, into <runs_dir>/.cache/git; every run reads these (decisions.md Q8).
+        git = git_sources(config, server_root(runs_dir.resolve()), server=True)
+        git_log_to_stderr()
+        config = pull_git(parser, config, git)
+        # What an earlier server left.
+        git.prune()
+        every = config.value("server.refresh")
+        refresh = None if every is None else duration_seconds(str(every))
     network = bool(setting(config, "sandbox.network", True))
     config_mcp(parser, config, None)
     # Imported here so `data-agent run` does not load the web stack.
@@ -1384,6 +1504,8 @@ def serve_web(
             admin_token=token if guarded else None,
             login=login,
             access=access,
+            # Only with git values, so a config without them calls it exactly as before.
+            **({} if git is None else {"git": git, "refresh_seconds": refresh}),
         )
     except ValueError as exc:
         parser.error(str(exc))

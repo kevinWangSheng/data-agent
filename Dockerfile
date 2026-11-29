@@ -33,6 +33,11 @@ COPY --from=ghcr.io/astral-sh/uv:0.10.8 /uv /usr/local/bin/uv
 # DockerSandbox runs `docker` (src/data_agent/sandbox.py); the client negotiates the API version
 # with the host's daemon.
 COPY --from=docker:29-cli /usr/local/bin/docker /usr/local/bin/docker
+# A git value in the config (`git+https://…`, ticket 154) is pulled with `git` at start and on
+# every `[server].refresh`; the base image's ca-certificates verify the https remote.
+RUN apt-get update \
+    && apt-get install --yes --no-install-recommends git \
+    && rm -rf /var/lib/apt/lists/*
 
 ENV PATH=/opt/venv/bin:$PATH \
     UV_LINK_MODE=copy
