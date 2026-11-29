@@ -30,6 +30,8 @@ from evals.process import job_metrics
 
 # The repo's own manifest: on the server, the real one (evals.ablate checks a dev run the same way).
 REPO_MANIFEST = Path(__file__).resolve().parent / "manifest.json"
+# The LSB leaderboard's manifest (ticket 167): all of Lite dev, Full held out.
+LEADERBOARD_MANIFEST = Path(__file__).resolve().parent / "lsb-leaderboard.json"
 # The benchmarks whose tasks the manifest lists (`benchmark_tasks`); data-eng-bench's is the
 # default of every command that takes `--benchmark`.
 DEFAULT_BENCHMARK = "data-eng-bench"
@@ -417,19 +419,35 @@ def no_gold_answer(trial: Trial) -> bool:
 
 def check_dev_list(manifest: dict[str, Any], label: Path | str) -> None:
     """Refuse per-task output for a dev list that names a holdout task (ADR-0004 allows task ids
-    for the dev set only): one the given manifest (`label` in errors) holds out, or one the repo's
-    evals/manifest.json holds out, since a temporary manifest may hold out nothing. A repo
-    manifest whose holdout cannot be read as a list of task ids is refused too. Errors name the
-    manifests, never a task.
+    for the dev set only): one the given manifest (`label` in errors) holds out, one the repo's
+    evals/manifest.json holds out, since a temporary manifest may hold out nothing, or one the
+    LSB leaderboard manifest (`LEADERBOARD_MANIFEST`) holds out (Full). The leaderboard
+    manifest's own `lsb-` dev tasks (all of Lite, decisions.md) are let through the repo
+    manifest's holdout, by content, whichever file the dev list came from (ticket 167: ablate's
+    reports use a temporary `tasks.json`). A committed manifest whose split cannot be read as a
+    list of task ids is refused too. Errors name the manifests, never a task.
     """
-    try:
-        held_out = json.loads(REPO_MANIFEST.read_text())["holdout"]
-    except (OSError, ValueError, KeyError, TypeError) as exc:
-        raise ValueError(f"cannot read the holdout of {REPO_MANIFEST}: {exc}") from exc
-    if not isinstance(held_out, list) or not all(isinstance(t, str) for t in held_out):
-        raise ValueError(f"cannot read the holdout of {REPO_MANIFEST}: not a list of task ids")
+
+    def task_ids(path: Path, split: str) -> list[str]:
+        try:
+            found = json.loads(path.read_text())[split]
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            raise ValueError(f"cannot read the {split} of {path}: {exc}") from exc
+        if not isinstance(found, list) or not all(isinstance(t, str) for t in found):
+            raise ValueError(f"cannot read the {split} of {path}: not a list of task ids")
+        return found
+
+    held_out = task_ids(REPO_MANIFEST, "holdout")
+    leaderboard_dev = {
+        t for t in task_ids(LEADERBOARD_MANIFEST, "dev") if t.startswith(LSB_TASK_PREFIX)
+    }
+    leaderboard_holdout = task_ids(LEADERBOARD_MANIFEST, "holdout")
     dev = set(manifest["dev"])
-    for name, holdout in ((label, manifest.get("holdout") or []), (REPO_MANIFEST, held_out)):
+    for name, holdout in (
+        (label, manifest.get("holdout") or []),
+        (REPO_MANIFEST, set(held_out) - leaderboard_dev),
+        (LEADERBOARD_MANIFEST, leaderboard_holdout),
+    ):
         if dev & set(holdout):
             raise ValueError(f"{name} holds out tasks the dev list names; use the real manifest")
 

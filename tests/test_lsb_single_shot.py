@@ -256,6 +256,7 @@ def test_a_held_out_task_is_refused_before_any_model_call(tmp_path: Path):
     assert not env.at("/app/pred.json").exists()
 
 
+@pytest.mark.usefixtures("no_leaderboard_dev")
 def test_a_task_the_repo_holds_out_is_refused_whatever_the_manifest_says(tmp_path: Path):
     held_out = repo_holdout_task()
     record = {
@@ -525,6 +526,16 @@ def repo_holdout_task() -> str:
     return next(t for t in manifest["holdout"] if t.startswith("lsb-"))
 
 
+@pytest.fixture
+def no_leaderboard_dev(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """An LSB leaderboard manifest whose dev list is empty: the committed one lists every Lite
+    task, the repo's holdout ones too (ticket 167), so `check_dev_list` would let them through."""
+    path = tmp_path / "lsb-leaderboard.json"
+    path.write_text(json.dumps({"dev": [], "holdout": []}))
+    monkeypatch.setattr(report, "LEADERBOARD_MANIFEST", path)
+
+
+@pytest.mark.usefixtures("no_leaderboard_dev")
 def test_another_manifest_cannot_move_a_held_out_task_into_the_dev_set(
     command: tuple[list[str], Path, Path], monkeypatch: pytest.MonkeyPatch
 ):

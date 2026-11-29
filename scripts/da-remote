@@ -706,12 +706,14 @@ pull() {
   local root pull_info sub dev_only=no filters=()
   root=$(checkout_root)
   # The subcommand on the first line; for an ablate run, a second line `dev-only` when every job
-  # in it is shown to cover dev-set tasks only, judged against the server checkout's
-  # evals/manifest.json (not one the run brought): each job's Harbor config names its tasks and
-  # all are in the dev list, every trial dir (kept or dropped by a resume) is a dev task's by its
-  # result.json or Harbor's trial name, every preflight smoke job is judged the same way, and every
-  # Harbor log and dropped-trials dir belongs to one of those jobs. Anything unreadable or not a
-  # trial dir where one belongs fails the check.
+  # in it is shown to cover dev-set tasks only, judged against a manifest of the server checkout
+  # (never one the run brought): the one all the run's records (records/*.json, `manifest`) name
+  # when it is a file under evals/ the checkout has committed and not changed (the LSB
+  # leaderboard's, ticket 167), else evals/manifest.json. Each job's Harbor config names its
+  # tasks and all are in the dev list, every trial dir (kept or dropped by a resume) is a dev
+  # task's by its result.json or Harbor's trial name, every preflight smoke job is judged the same
+  # way, and every Harbor log and dropped-trials dir belongs to one of those jobs. Anything
+  # unreadable or not a trial dir where one belongs fails the check.
   # For a board run, the lines after it are `trial jobs/<job>/<trial>`, one per trial dir whose
   # result.json names a task outside the server manifest's holdout, and `log run.log` when the run
   # has finished and its log names no holdout task (`da-remote start` writes the evals arguments,
@@ -760,10 +762,40 @@ fi
 [ "$(cat "$DIR/runs/$NAME/subcommand" 2>/dev/null)" = ablate ] || exit 0
 cd "$DIR" && uv run -q --no-sync python - "runs/$NAME" evals/manifest.json >/dev/null 2>&1 <<'PY' &&
 import json
+import subprocess
 import sys
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 run, manifest = Path(sys.argv[1]), Path(sys.argv[2])
+
+
+def run_manifest(default: Path) -> Path:
+    """The manifest every run record names (`evals ablate`'s `manifest`, from the checkout's
+    root), when it is a regular file under evals/ that this checkout (a git clone) has committed
+    and not changed; `default` otherwise, and when there is no record or one names none."""
+    try:
+        named = {json.loads(p.read_text()).get("manifest") for p in run.glob("records/*.json")}
+    except (OSError, ValueError, AttributeError):
+        return default
+    if len(named) != 1:
+        return default
+    (name,) = named
+    if not isinstance(name, str):
+        return default
+    parts = PurePosixPath(name).parts
+    if name.startswith("/") or ".." in parts or len(parts) < 2 or parts[0] != "evals":
+        return default
+    path = Path(name)
+    if path.is_symlink() or not path.is_file():
+        return default
+    committed = subprocess.run(["git", "cat-file", "-e", f"HEAD:{name}"], capture_output=True)
+    status = subprocess.run(["git", "status", "--porcelain", "--", name], capture_output=True)
+    if committed.returncode != 0 or status.returncode != 0 or status.stdout.strip():
+        return default
+    return path
+
+
+manifest = run_manifest(manifest)
 
 
 def dev_trial(trial: Path) -> bool:
