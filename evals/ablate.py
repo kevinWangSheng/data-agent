@@ -922,6 +922,7 @@ def markdown(table: dict[str, Any]) -> str:
             f"{row['uncached_input_tokens']:,} / {row['cached_input_tokens']:,} | "
             f"{row['output_tokens']:,} |"
         )
+    lines += category_markdown(rows)
     lines += [
         "",
         f"Contribution of each layer: {table['reference']} minus the config without it, in "
@@ -942,6 +943,36 @@ def markdown(table: dict[str, Any]) -> str:
     lines += ["", *timing_markdown(timings)]
     lines += ["", *readiness.markdown(table.get("readiness"))]
     return "\n".join(lines) + "\n"
+
+
+def category_markdown(rows: list[dict[str, Any]]) -> list[str]:
+    """A LiveSQLBench run on both categories (evals.report `by_category`, ticket 168): each
+    config's query, management and total rows, the total being the leaderboard's. Nothing for
+    reports without it, so their table is as before."""
+    split = [(row["config"], row["by_category"]) for row in rows if row.get("by_category")]
+    if not split:
+        return []
+    lines = [
+        "",
+        "By category (the total is the leaderboard's score):",
+        "",
+        "| config | category | accuracy (%) | ± stderr | tasks |",
+        "|---|---|---:|---:|---:|",
+    ]
+    for config, by in split:
+        for label in ("query", "management", "total"):
+            part = by[label]
+            lines.append(
+                f"| {config} | {label} | {part['accuracy']:.1f} | {part['accuracy_stderr']:.1f} "
+                f"| {part['n_tasks']} |"
+            )
+    if fallback := sum(int(by.get("category_from_task_id") or 0) for _, by in split):
+        lines += [
+            "",
+            f"The category of {fallback} trial(s) came from the task id (`_M_`): their verifier "
+            "wrote none (an infrastructure error, or a task generated before ticket 168).",
+        ]
+    return lines
 
 
 def run(args: argparse.Namespace) -> int:

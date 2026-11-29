@@ -396,6 +396,7 @@ def test_the_script_without_gold_answer_or_pred_json_scores_0_without_a_database
         "gold_answer": "missing",
         "outcome": "no_gold_answer",
         "pred_json": "missing",
+        "category": "Query",
     }
     assert "no_gold_answer" in capsys.readouterr().out
 
@@ -449,7 +450,7 @@ def test_the_script_runs_with_the_standard_library_psycopg_and_json_repair_only(
     } | {
         n.module.split(".")[0] for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and n.module
     }
-    assert imports - set(sys.stdlib_module_names) == {"psycopg", "json_repair"}
+    assert imports - set(sys.stdlib_module_names) == {"psycopg", "psycopg2", "json_repair"}
 
 
 def test_the_main_image_pins_the_verifiers_packages_as_uv_lock_does() -> None:
@@ -752,9 +753,9 @@ def test_check_flags_tasks_of_another_image_and_a_main_image_without_the_verifie
     printed = capsys.readouterr().out
     main = livesqlbench.main_image()
     assert f"FAIL  LiveSQLBench tasks naming another image than {main}: 1" in printed
-    assert f"ok    LiveSQLBench image {main} imports psycopg and json_repair" in printed
+    assert f"ok    LiveSQLBench image {main} imports psycopg, psycopg2 and json_repair" in printed
     probe = next(c for c in docker.calls if c[:2] == ["docker", "run"])
-    assert probe[-2:] == ["-c", "import psycopg, json_repair"]
+    assert probe[-2:] == ["-c", "import psycopg, psycopg2, json_repair"]
     assert probe[probe.index("--network") + 1] == "none"
 
     def no_packages(cmd: list[str], **kw: Any) -> subprocess.CompletedProcess[str]:
@@ -764,7 +765,7 @@ def test_check_flags_tasks_of_another_image_and_a_main_image_without_the_verifie
         return done
 
     livesqlbench_server.check(tmp_path / "root", no_packages)
-    assert f"FAIL  LiveSQLBench image {main} imports psycopg and json_repair" in (
+    assert f"FAIL  LiveSQLBench image {main} imports psycopg, psycopg2 and json_repair" in (
         capsys.readouterr().out
     )
 

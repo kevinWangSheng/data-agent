@@ -612,6 +612,15 @@ app_token_env = "DATA_AGENT_SLACK_ACME_APP_TOKEN"
 - **标准 SQL 不进运行产出**：`da-remote exec -- uv run --no-sync python -m evals livesqlbench-parity leaks --answers ../da-benchmarks/livesqlbench-answers.jsonl --dir runs/lsb-parity`，数每条标准 SQL（原样和 soft EX 清洗后，空白归一）出现的次数，只打印次数；和口令一样只在服务器上数。
 - **许可证**：仓库根目录 MIT，`LiveSQLBench-CLI/` 是 Apache-2.0，README 和 HF 数据卡写 CC BY / CC BY-SA，写法不一致（取证笔记 `docs/research/2026-11-23-livesqlbench.md`）。所以数据、dump 和镜像都只在服务器上，不重新发布；复制进本仓库的代码见 `NOTICE`。
 
+## LiveSQLBench 管理题与 Full（工单 168）
+
+- **管理题**：`da-remote benchmarks` 的 `prepare` 把 Lite 全部 270 道（180 查询 + 90 管理）写进 `livesqlbench/tasks/`；`tasks-inline/` 照旧只有 180 道查询题。管理题的题号是 `lsb-<库>_M_<n>`，`task.toml` 的 `task_type = "management"`，任务说明要一组按顺序执行的修改语句，写进 `/app/pred.json` 的 `predicted_sql`（格式同查询题），不要求 agent 在库里执行。单独生成：`livesqlbench tasks … --management`（不加时只有查询题，和以前逐字节相同）。
+- **管理题判分**：照上游 `template/tests/evaluator.py`：新建 `<库>_process_1` → 跑 `preprocess_sql` → 跑预测（出错或超时记 0）→ 依次执行每个测试用例，全部通过记 1；没有测试用例时预测执行成功记 1；没有 `sol_sql` 记 0（"没有标准答案"）。测试用例和它调用的上游辅助函数用 psycopg2（`Dockerfile.main` 装 `psycopg2-binary==2.9.9`，照上游 requirements；本机单测跑在 `uv.lock` 的 2.9.13 上）；查询题照旧用 psycopg 3。`clean_up_sqls` 不执行（上游也不执行）。`diagnostics.json` 多一个公开字段 `category`，报告按它分查询、管理、合计三行（读不到时按题号里的 `_M_` 兜底，兜底数写进报告）。已知限制：验证阶段 agent 的 SQL 以 SUPERUSER `lsb_writer` 执行，查询题今天也这样，和上游（root）一致。
+- **统计**：`da-remote start lsb-stats -- livesqlbench-parity stats --root ../da-benchmarks/livesqlbench`。每道有标准答案的管理题一个一次性库（`<库>_stats`），在一个最后回滚的事务里逐条跑标准 SQL，每条之前一个 savepoint，出错回滚到 savepoint、记 SQLSTATE 后继续；按语句开头的关键字分组，报不能在事务里跑的（25001）语句数和题数、其他报错按 SQLSTATE 类别的计数，以及测试用例用到的上游辅助函数、连接方法、提到 psycopg2 的题数、调用 `performance_compare_by_qep` 的题数、没有测试用例的题数。只打印计数。
+- **对拍**：`livesqlbench-parity run` 覆盖管理题。通过线照上游 `passed()` 的口径：每道题两边 reward 相同；我们判 0 的 gold 题，上游也判 0 且原因同类（语句出错对语句出错、含 25001 时上游也报"cannot run inside a transaction block"，测试用例失败对测试用例失败），开发集逐题列出。两边都没判出分（上游在 try 里出异常时按未设的标记算 1，我们不写 reward）记 `infra_failed`，单独报，不算不一致。
+- **Full**：HF `birdsql/livesqlbench-base-full-v1` @ `e33469b1d1134dac377deda2643c0bda945cdfc9`，22 个库（和 Lite 不重名），600 道（411 查询、189 管理），dump 是 Google Drive `1V9SFIWebi27JtaDUAScG1xE9ELbYcWLR`，期望 244 张表、2011 列。ROOT 是 `da-benchmarks/livesqlbench-full`（Lite 和 Full 的文件同名，所以不共用 ROOT；ROOT 里的 `variant.txt` 记着是哪一个，另一个变体的 `prepare` 会拒绝）；`benchmarks` 在 Lite 之后准备它，`check` 多出 `LiveSQLBench Full` 几行（期望 600 道）。Full 不生成 `tasks-inline`。约 272 MB 数据，准备前先查服务器磁盘。
+- **Full 的标准答案**：人放到 `da-benchmarks/livesqlbench-full-answers.jsonl`（格式同 Lite），只放服务器。没放时照样生成 600 道"没有标准答案"的任务，只能冒烟；`ablate --split holdout` 拒绝。放好后重跑 `da-remote benchmarks`。Full 只在留出集，跑 Full 的 `ablate` 用 `--skip-smoke`（冒烟取开发集第一道，是 Lite 题）；任何命令打印 Full 的结果只出计数。
+
 ## 上游参考仓库
 
 放在仓库外 `~/dev/AI/data-agent-refs/`，按 `docs/research/` 里记录的 commit 检出：harbor、data-eng-bench、SignalPilot、signalpilot-plugin、ktx、DataAgentBench、BIRD-Interact。DAB 无 LICENSE，不复制进本仓库（ADR-0007）。已于 2026-10-14 clone。

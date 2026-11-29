@@ -1211,10 +1211,17 @@ def test_benchmarks_writes_the_livesqlbench_credential_and_prepares_its_tasks(be
         f"--answers {base / 'livesqlbench-answers.jsonl'}"
     )
     assert prepare in calls(bench, "uv")
+    full = (
+        "run --no-sync python -m evals livesqlbench prepare --variant full "
+        f"--root {base / 'livesqlbench-full'} --answers {base / 'livesqlbench-full-answers.jsonl'}"
+    )
+    assert full in calls(bench, "uv")  # ticket 168
     assert "LiveSQLBench answers: none at" in proc.stdout
+    assert "LiveSQLBench Full answers: none at" in proc.stdout
     assert "tasks: 180 in tasks" in proc.stdout
-    assert "LiveSQLBench: --tasks-dir ../da-benchmarks/livesqlbench/tasks," in proc.stdout
-    assert "../da-benchmarks/livesqlbench/tasks-inline for its assets" in proc.stdout
+    assert "LiveSQLBench: --tasks-dir ../da-benchmarks/livesqlbench/tasks (query" in proc.stdout
+    assert "../da-benchmarks/livesqlbench/tasks-inline for its query tasks" in proc.stdout
+    assert "--tasks-dir ../da-benchmarks/livesqlbench-full/tasks" in proc.stdout
 
 
 def test_benchmarks_keeps_the_livesqlbench_credential(bench: Env):
@@ -1233,7 +1240,7 @@ def test_benchmarks_names_the_livesqlbench_answers_a_human_put_there(bench: Env)
     proc = bench.run("benchmarks")
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert f"LiveSQLBench answers: {answers}" in proc.stdout
-    assert "none at" not in proc.stdout
+    assert "LiveSQLBench answers: none at" not in proc.stdout
 
 
 def test_benchmarks_mints_no_credential_for_existing_livesqlbench_images(bench: Env):
@@ -1259,8 +1266,10 @@ def test_check_reports_livesqlbench_readiness(bench: Env):
     assert "ok    LiveSQLBench data at 507d7d9" in proc.stdout
     assert "FAIL  LiveSQLBench tasks: 0 in tasks" in proc.stdout
     root = bench.server / "da-benchmarks" / "livesqlbench"
-    check = f"run -q --no-sync python -m evals livesqlbench check --root {root}"
+    check = f"run -q --no-sync python -m evals livesqlbench check --variant lite --root {root}"
     assert check in calls(bench, "uv")
+    full = f"check --variant full --root {root.with_name('livesqlbench-full')}"
+    assert any(full in c for c in calls(bench, "uv"))  # ticket 168
 
     assert bench.run("benchmarks").returncode == 0
     proc = bench.run("check")

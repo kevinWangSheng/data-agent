@@ -23,6 +23,8 @@ from evals.harbor import (
     version_header,
 )
 from evals.livesqlbench import BENCHMARK as LSB_BENCHMARK
+from evals.livesqlbench import MANAGEMENT as LSB_MANAGEMENT
+from evals.livesqlbench import QUERY as LSB_QUERY
 from evals.livesqlbench import TASK_PREFIX as LSB_TASK_PREFIX
 from evals.livesqlbench_verifier import DIAGNOSTICS_FILE
 from evals.metrics import PASS_AT_KS, compute_metrics, compute_pass_at_k, is_success
@@ -405,6 +407,42 @@ def split_trials(
     return in_split
 
 
+def trial_category(trial: Trial) -> tuple[str, bool]:
+    """A LiveSQLBench trial's category (`Query` or `Management`) and whether its verifier's
+    diagnostics said it (evals.livesqlbench_verifier `main`, ticket 168): when they do not (an
+    infrastructure error, no verifier output, a task generated before ticket 168), the public id
+    says it, a management task's being `lsb-<db>_M_<n>` in Lite and Full alike."""
+    try:
+        diagnostics = json.loads((trial.dir / "verifier" / DIAGNOSTICS_FILE).read_text())
+    except (OSError, ValueError):
+        diagnostics = None
+    if isinstance(diagnostics, dict):
+        category = diagnostics.get("category")  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
+        if category in (LSB_QUERY, LSB_MANAGEMENT):
+            return str(category), True  # pyright: ignore[reportUnknownArgumentType]
+    return (LSB_MANAGEMENT if "_M_" in trial.task else LSB_QUERY), False
+
+
+def by_category(trials: list[Trial]) -> dict[str, Any] | None:
+    """Scores of a LiveSQLBench run by category, the total being the leaderboard's (all tasks):
+    `query`, `management` and `total` (each `score` and `n_tasks`), and how many trials' category
+    came from their task id (`trial_category`). None unless both categories are there, so a
+    report on one category is as it was before ticket 168."""
+    found = [(t, *trial_category(t)) for t in trials if t.task.startswith(LSB_TASK_PREFIX)]
+    parts = {
+        label: [t for t, category, _ in found if category == wanted]
+        for label, wanted in (("query", LSB_QUERY), ("management", LSB_MANAGEMENT))
+    }
+    if not all(parts.values()):
+        return None
+    out: dict[str, Any] = {
+        label: {**score(part), "n_tasks": len({t.task for t in part})}
+        for label, part in (*parts.items(), ("total", trials))
+    }
+    out["category_from_task_id"] = sum(not said for _, _, said in found)
+    return out
+
+
 def no_gold_answer(trial: Trial) -> bool:
     """Whether the trial's verifier said it had no gold answer (evals.livesqlbench_verifier's
     diagnostics), so its reward is no score."""
@@ -619,7 +657,7 @@ def write_report(
     the trials resumes dropped (`infra_excluded`, `interrupted_excluded`); a dev report adds
     `gates`. Trials whose verifier had no gold answer (a LiveSQLBench task generated before the
     answers were in hand, `no_gold_answer_trials`) are counted when there are any: their 0 is
-    no score.
+    no score. A LiveSQLBench report on both categories adds `by_category` (ticket 168).
     """
     if split == "dev":
         check_dev_list(manifest, manifest_label)
@@ -632,6 +670,8 @@ def write_report(
     report: dict[str, Any] = {"split": split, **summary(in_split), **excluded}
     if no_gold := sum(1 for t in in_split if no_gold_answer(t)):
         report["no_gold_answer_trials"] = no_gold
+    if benchmark == LSB_BENCHMARK and (categories := by_category(in_split)) is not None:
+        report["by_category"] = categories
     report["run"] = run_contract(in_split, job_dirs)
     out_dir.mkdir(parents=True, exist_ok=True)
     if split == "dev":

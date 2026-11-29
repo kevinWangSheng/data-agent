@@ -130,6 +130,9 @@ DABENV="$HOME/.config/data-agent/dab.env"
 LSB="$BENCH/livesqlbench"
 LSBENV="$HOME/.config/data-agent/livesqlbench.env"
 LSB_ANSWERS="$BENCH/livesqlbench-answers.jsonl"
+# Base-Full (ticket 168): its own ROOT and answer file (`evals livesqlbench --variant full`).
+LSB_FULL="$BENCH/livesqlbench-full"
+LSB_FULL_ANSWERS="$BENCH/livesqlbench-full-answers.jsonl"
 PG_CONTAINER=da-dab-postgres
 MONGO_CONTAINER=da-dab-mongo
 MONGO_PORT=37017
@@ -305,14 +308,18 @@ else
   bad "LiveSQLBench write credential missing (da-remote benchmarks)"
 fi
 if [ -d "$DIR/.git" ]; then
-  lsb=$(cd "$DIR" && uv run -q --no-sync python -m evals livesqlbench check --root "$LSB" 2>&1) && code=0 || code=$?
-  if [ "$code" -le 1 ] && grep -qE '^  (ok|FAIL)  ' <<<"$lsb"; then
-    printf '%s\n' "$lsb" | grep -E '^  (ok|FAIL)  '
-    fails=$((fails + $(grep -c '^  FAIL  ' <<<"$lsb")))
-  else
-    bad "LiveSQLBench readiness unknown: evals livesqlbench check failed (exit $code)"
-    printf '%s\n' "$lsb" | tail -n 3 | sed 's/^/          /'
-  fi
+  for lsb_variant in lite full; do
+    lsb_root=$LSB
+    [ "$lsb_variant" = full ] && lsb_root=$LSB_FULL
+    lsb=$(cd "$DIR" && uv run -q --no-sync python -m evals livesqlbench check --variant "$lsb_variant" --root "$lsb_root" 2>&1) && code=0 || code=$?
+    if [ "$code" -le 1 ] && grep -qE '^  (ok|FAIL)  ' <<<"$lsb"; then
+      printf '%s\n' "$lsb" | grep -E '^  (ok|FAIL)  '
+      fails=$((fails + $(grep -c '^  FAIL  ' <<<"$lsb")))
+    else
+      bad "LiveSQLBench ($lsb_variant) readiness unknown: evals livesqlbench check failed (exit $code)"
+      printf '%s\n' "$lsb" | tail -n 3 | sed 's/^/          /'
+    fi
+  done
 else
   bad "LiveSQLBench readiness unknown: needs the repo"
 fi
@@ -528,11 +535,23 @@ code=0
   uv run --no-sync python -m evals livesqlbench prepare --root "$LSB" --answers "$LSB_ANSWERS") ||
   code=$?
 [ "$code" = 0 ] || { echo "benchmarks: LiveSQLBench prepare failed (exit $code)"; exit 1; }
+# Base-Full (ticket 168): its own ROOT, dump, 22 database images and 600 tasks; the same write
+# credential. Its answers, when a human has put them there, make its tasks scorable.
+[ -f "$LSB_FULL_ANSWERS" ] && echo "LiveSQLBench Full answers: $LSB_FULL_ANSWERS" ||
+  echo "LiveSQLBench Full answers: none at $LSB_FULL_ANSWERS (no gold answers: the tasks can only be smoke-tested)"
+mkdir -p "$LSB_FULL" || exit 1
+code=0
+(cd "$DIR" && set -a && . "$LSBENV" && set +a &&
+  uv run --no-sync python -m evals livesqlbench prepare --variant full --root "$LSB_FULL" \
+    --answers "$LSB_FULL_ANSWERS") ||
+  code=$?
+[ "$code" = 0 ] || { echo "benchmarks: LiveSQLBench Full prepare failed (exit $code)"; exit 1; }
 
 echo "benchmarks: ready. data-eng-bench: --tasks-dir ../da-benchmarks/data-eng-bench/tasks;" \
   "DAB: --dab-root ../da-benchmarks/DataAgentBench;" \
-  "LiveSQLBench: --tasks-dir ../da-benchmarks/livesqlbench/tasks, or" \
-  "../da-benchmarks/livesqlbench/tasks-inline for its assets in the instructions" \
+  "LiveSQLBench: --tasks-dir ../da-benchmarks/livesqlbench/tasks (query and management), or" \
+  "../da-benchmarks/livesqlbench/tasks-inline for its query tasks with the assets in the" \
+  "instructions; LiveSQLBench Full: --tasks-dir ../da-benchmarks/livesqlbench-full/tasks" \
   "(paths from the repo, where runs start)"
 EOF
 }
