@@ -1,0 +1,612 @@
+"""Context from git (cloud-deploy ticket 154) beyond tests/acceptance/test_cloud_git_sources.py:
+writing a git value, `[server].refresh`, the switch a refresh makes while a reader goes on, the
+token through `GIT_ASKPASS` only, the config with its values replaced, the web server's refresh,
+`config show`, and a `data-agent run` reading git-sourced Skills and instructions.
+
+A local repository in `tmp_path` stands in for the remote one (`git+file://`); nothing goes on the
+network."""
+
+import importlib
+import logging
+import os
+import shutil
+import stat
+import subprocess
+import sys
+import threading
+import time
+from collections.abc import Iterator
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from data_agent import cli
+from data_agent.config import (
+    ConfigFileError,
+    duration_seconds,
+    load_effective_config,
+    resolve_git,
+)
+from data_agent.git_sources import (
+    CURRENT,
+    GitSources,
+    GitValue,
+    GitValueError,
+    PullError,
+    parse,
+    server_root,
+)
+from data_agent.web.app import refresh_git
+from data_agent.web.conversations import Conversations
+from data_agent.web.launcher import Launcher
+from data_agent.web.runs import RunsDir
+from data_agent.web.sources import config_sources
+
+sys.path.insert(0, str(Path(__file__).parent / "acceptance"))
+support: Any = importlib.import_module("product_config_support")
+
+REAL_GIT = shutil.which("git")
+TOKEN = "gtk-" + "Zp4q" + "-made-up-token"
+USER_SKILLS = Path(__file__).parent / "fixtures" / "product_config" / "user_skills"
+
+
+def real_git() -> str:
+    assert REAL_GIT is not None, "git is not installed"
+    return REAL_GIT
+
+
+def git(*args: str, cwd: Path) -> str:
+    done = subprocess.run([real_git(), *args], cwd=cwd, capture_output=True, text=True, check=False)
+    if done.returncode != 0:
+        raise RuntimeError(f"git {' '.join(args)} failed: {done.stderr.strip()}")
+    return done.stdout.strip()
+
+
+@dataclass
+class Repo:
+    path: Path
+
+    def commit(self, files: dict[str, str]) -> str:
+        for name, text in files.items():
+            target = self.path / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(text)
+        git("add", "-A", cwd=self.path)
+        git("commit", "-q", "-m", "change", cwd=self.path)
+        return git("rev-parse", "HEAD", cwd=self.path)
+
+    def value(self, ref: str | None = "main", path: str | None = "skills") -> str:
+        at = "" if ref is None else f"@{ref}"
+        hashed = "" if path is None else f"#{path}"
+        return f"git+file://{self.path}{at}{hashed}"
+
+
+@pytest.fixture
+def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Repo:
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    for role in ("AUTHOR", "COMMITTER"):
+        monkeypatch.setenv(f"GIT_{role}_NAME", "Git Sources Tests")
+        monkeypatch.setenv(f"GIT_{role}_EMAIL", "git-sources-tests@example.invalid")
+    path = tmp_path / "remote" / "context"
+    path.mkdir(parents=True)
+    git("init", "-q", "-b", "main", cwd=path)
+    git("config", "uploadpack.allowReachableSHA1InWant", "true", cwd=path)
+    made = Repo(path)
+    made.commit({"skills/demo/SKILL.md": "v1", "notes.md": "notes v1"})
+    return made
+
+
+def sources(tmp_path: Path, token: str | None = None) -> GitSources:
+    return GitSources(tmp_path / "runs" / ".cache" / "git", dict(os.environ), token=token)
+
+
+def write_config(tmp_path: Path, text: str, name: str = "config.toml") -> Path:
+    path = tmp_path / "config" / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+    return path
+
+
+# --- Writing a git value --------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("value", "parsed"),
+    [
+        (
+            "git+https://github.com/acme/context.git@main#skills",
+            GitValue("https://github.com/acme/context.git", "main", "skills"),
+        ),
+        (
+            "git+https://github.com/acme/context@feature/new-skills#team/skills",
+            GitValue("https://github.com/acme/context", "feature/new-skills", "team/skills"),
+        ),
+        (
+            "git+https://github.com/acme/context@0123456789abcdef0123456789abcdef01234567#notes.md",
+            GitValue(
+                "https://github.com/acme/context",
+                "0123456789abcdef0123456789abcdef01234567",
+                "notes.md",
+            ),
+        ),
+        # No `@`: the default branch; no `#`: the repository's top.
+        (
+            "git+https://github.com/acme/context#skills",
+            GitValue("https://github.com/acme/context", None, "skills"),
+        ),
+        (
+            "git+https://github.com/acme/context@v2",
+            GitValue("https://github.com/acme/context", "v2", ""),
+        ),
+        (
+            "git+https://github.com/acme/context",
+            GitValue("https://github.com/acme/context", None, ""),
+        ),
+        # A user name in the URL is not the ref.
+        (
+            "git+https://bot@git.example.com/acme/context.git@main#skills",
+            GitValue("https://bot@git.example.com/acme/context.git", "main", "skills"),
+        ),
+        ("git+file:///srv/repo@main#a/./b", GitValue("file:///srv/repo", "main", "a/b")),
+    ],
+)
+def test_a_git_value_is_its_url_ref_and_path(value: str, parsed: GitValue) -> None:
+    assert parse(value) == parsed
+
+
+@pytest.mark.parametrize(
+    ("value", "words"),
+    [
+        ("git+ssh://git@github.com/acme/context@main", "https:// or file://"),
+        ("git+github.com/acme/context@main", "https:// or file://"),
+        ("git+https://github.com/acme/context@main#", "nothing after #"),
+        ("git+https://github.com/acme/context@#skills", "nothing after @"),
+        ("git+https://github.com/acme/context@main#../etc", "without .."),
+        ("git+https://github.com/acme/context@main#/etc", "without .."),
+        ("git+https://github.com/acme/context@--upload-pack=x", "not a branch"),
+        ("git+https:///acme/context@main", "no host"),
+        ("git+https://github.com@main", "no repository"),
+        ("git+https://me:hunter2@github.com/acme/context@main", "git_token"),
+    ],
+)
+def test_a_git_value_written_wrong_is_refused(value: str, words: str) -> None:
+    with pytest.raises(GitValueError, match=words) as raised:
+        parse(value)
+    assert "hunter2" not in str(raised.value)
+
+
+def test_a_git_value_written_wrong_names_the_file_and_the_key(tmp_path: Path) -> None:
+    path = write_config(tmp_path, '[skills]\ndirs = ["git+https://github.com/acme/context@"]\n')
+    with pytest.raises(ConfigFileError, match="nothing after @") as raised:
+        load_effective_config([path], {}, {})
+    assert raised.value.path == path
+    assert raised.value.key == "skills.dirs"
+    assert f"{path}: skills.dirs:" in str(raised.value)
+
+
+@pytest.mark.parametrize(
+    ("text", "key"),
+    [
+        ('[plugins]\ndirs = ["git+https://github.com/acme/plugin"]\n', "plugins.dirs"),
+        ('[mcp]\nfile = "git+https://github.com/acme/mcp#servers.json"\n', "mcp.file"),
+        (
+            '[sources.shop]\nkind = "duckdb"\npath = "git+https://h.example/a#x"\n',
+            "sources.shop.path",
+        ),
+    ],
+)
+def test_a_git_value_is_taken_by_the_three_context_keys_only(
+    tmp_path: Path, text: str, key: str
+) -> None:
+    path = write_config(tmp_path, text)
+    with pytest.raises(ConfigFileError, match="a git value is taken only in") as raised:
+        load_effective_config([path], {}, {})
+    assert raised.value.key == key
+
+
+def test_git_values_load_as_written_and_plain_paths_as_before(tmp_path: Path) -> None:
+    value = "git+https://github.com/acme/context@main#skills"
+    path = write_config(
+        tmp_path,
+        f'[skills]\ndirs = ["{value}"]\n\n[instructions]\nfiles = ["notes.md"]\n\n'
+        f'[sources.shop]\nkind = "postgres"\nenv = "SHOP_URL"\ndocs = "{value}"\n',
+    )
+    config = load_effective_config([path], {}, {})
+    assert config.value("skills.dirs") == [value]
+    assert config.value("sources.shop.docs") == value
+    assert [str(p) for p in config.value("instructions.files") or []] == [
+        str(path.parent / "notes.md")
+    ]
+    assert config.git == {"skills.dirs": [value], "sources.shop.docs": value}
+
+
+# --- `[server].refresh` ---------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("text", "seconds"), [("30s", 30.0), ("10m", 600.0), ("1h", 3600.0), ("2d", 172800.0)]
+)
+def test_refresh_is_a_whole_number_and_a_unit(tmp_path: Path, text: str, seconds: float) -> None:
+    path = write_config(tmp_path, f'[server]\nrefresh = "{text}"\n')
+    config = load_effective_config([path], {}, {})
+    assert config.value("server.refresh") == text
+    assert duration_seconds(text) == seconds
+
+
+@pytest.mark.parametrize("value", ['"0h"', '"1.5h"', '"1 h"', '"1w"', '"h"', '"-1m"', "3600"])
+def test_a_refresh_written_wrong_names_the_file_and_the_key(tmp_path: Path, value: str) -> None:
+    path = write_config(tmp_path, f"[server]\nrefresh = {value}\n")
+    with pytest.raises(ConfigFileError, match="whole number and a unit") as raised:
+        load_effective_config([path], {}, {})
+    assert raised.value.path == path
+    assert raised.value.key == "server.refresh"
+
+
+def test_refresh_left_out_is_unset() -> None:
+    assert load_effective_config([], {}, {}).value("server.refresh") is None
+
+
+def test_the_git_token_is_a_reference_only(tmp_path: Path) -> None:
+    path = write_config(tmp_path, f'[server]\ngit_token = "{TOKEN}"\n')
+    with pytest.raises(ConfigFileError, match="plaintext secret") as raised:
+        load_effective_config([path], {}, {})
+    assert TOKEN not in str(raised.value)
+
+
+# --- Pulling and switching ------------------------------------------------------------------
+
+
+def test_a_value_of_a_file_in_the_repository_is_its_path(repo: Repo, tmp_path: Path) -> None:
+    path = sources(tmp_path).resolve(repo.value(path="notes.md"))
+    assert Path(path).read_text() == "notes v1"
+
+
+def test_two_values_of_one_repository_and_ref_share_a_pull(repo: Repo, tmp_path: Path) -> None:
+    git_sources = sources(tmp_path)
+    skills = Path(git_sources.resolve(repo.value()))
+    notes = Path(git_sources.resolve(repo.value(path="notes.md")))
+    assert skills.parent == notes.parent
+
+
+def test_a_path_not_in_the_repository_fails_naming_it(repo: Repo, tmp_path: Path) -> None:
+    with pytest.raises(PullError, match="no missing in it"):
+        sources(tmp_path).resolve(repo.value(path="missing"))
+
+
+def test_a_value_without_a_ref_pulls_the_default_branch(repo: Repo, tmp_path: Path) -> None:
+    path = sources(tmp_path).resolve(repo.value(ref=None))
+    assert (Path(path) / "demo" / "SKILL.md").read_text() == "v1"
+
+
+def test_a_reader_of_the_old_path_sees_its_whole_content_through_a_refresh(
+    repo: Repo, tmp_path: Path
+) -> None:
+    """The switch is atomic for a run going on: while a refresh pulls and switches, every read of
+    the path given out before finds the same complete old tree, never a half-written one."""
+    files = {f"skills/part-{n}.md": f"old {n}" for n in range(40)}
+    repo.commit(files)
+    git_sources = sources(tmp_path)
+    old = Path(git_sources.resolve(repo.value()))
+    expected = {name.removeprefix("skills/"): text for name, text in files.items()}
+    expected["demo/SKILL.md"] = "v1"
+    repo.commit({name: text.replace("old", "new") for name, text in files.items()})
+
+    seen: list[dict[str, str]] = []
+    done = threading.Event()
+
+    def read() -> None:
+        while not done.is_set():
+            seen.append(
+                {str(p.relative_to(old)): p.read_text() for p in old.rglob("*") if p.is_file()}
+            )
+
+    reader = threading.Thread(target=read)
+    reader.start()
+    try:
+        git_sources.refresh()
+    finally:
+        done.set()
+        reader.join()
+    assert seen, "the reader never read"
+    assert all(snapshot == expected for snapshot in seen)
+    new = Path(git_sources.resolve(repo.value()))
+    assert new != old and not new.is_symlink() and not old.is_symlink()
+    assert (new / "part-0.md").read_text() == "new 0"
+    # The switch is recorded for `config show`.
+    assert (new.parent.parent / CURRENT).read_text().strip() == new.parent.name
+
+
+def test_prune_keeps_the_current_pulls_only(repo: Repo, tmp_path: Path) -> None:
+    git_sources = sources(tmp_path)
+    leftover = git_sources.root / "earlier-server-clone" / "20260101T000000-0000"
+    leftover.mkdir(parents=True)
+    old = Path(git_sources.resolve(repo.value()))
+    repo.commit({"skills/demo/SKILL.md": "v2"})
+    git_sources.refresh()
+    new = Path(git_sources.resolve(repo.value()))
+    git_sources.prune()
+    assert new.is_dir()
+    assert not old.exists()
+    assert not leftover.parent.exists()
+
+
+def test_a_refresh_finding_the_same_commit_keeps_the_directory(repo: Repo, tmp_path: Path) -> None:
+    git_sources = sources(tmp_path)
+    path = git_sources.resolve(repo.value())
+    git_sources.refresh()
+    assert git_sources.resolve(repo.value()) == path
+    assert len([p for p in Path(path).parent.parent.iterdir() if p.is_dir()]) == 1
+
+
+def test_discard_removes_what_it_pulled(repo: Repo, tmp_path: Path) -> None:
+    git_sources = sources(tmp_path)
+    path = Path(git_sources.resolve(repo.value()))
+    git_sources.discard()
+    assert not path.exists()
+
+
+def test_a_refresh_that_fails_keeps_the_pull_and_logs_once_per_repository(
+    repo: Repo, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    git_sources = sources(tmp_path)
+    old = git_sources.resolve(repo.value())
+    git_sources.resolve(repo.value(path="notes.md"))
+    repo.path.rename(tmp_path / "moved")
+    with caplog.at_level(logging.ERROR):
+        git_sources.refresh()
+    assert git_sources.resolve(repo.value()) == old
+    errors = [r for r in caplog.records if r.levelno == logging.ERROR]
+    assert len(errors) == 1 and str(repo.path) in errors[0].getMessage()
+
+
+# --- The token ------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def asking_git(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A `git` first on PATH that, for a fetch, asks `$GIT_ASKPASS` for a password as git does
+    over https and writes the answer to `asked`, then runs the real git; its arguments go to
+    `argv`."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    wrapper = bin_dir / "git"
+    wrapper.write_text(
+        "#!/bin/sh\n"
+        f'printf "%s\\n" "$*" >> "{tmp_path / "argv"}"\n'
+        'case "$*" in *" fetch "*)\n'
+        '  "$GIT_ASKPASS" "Password for \'https://x-access-token@host\': "'
+        f' > "{tmp_path / "asked"}"\n;; esac\n'
+        f'exec "{real_git()}" "$@"\n'
+    )
+    wrapper.chmod(wrapper.stat().st_mode | stat.S_IXUSR)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    return tmp_path
+
+
+def test_the_token_reaches_git_through_askpass_only(
+    repo: Repo, asking_git: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    git_sources = sources(asking_git, token=TOKEN)
+    path = Path(git_sources.resolve(repo.value()))
+    assert (asking_git / "asked").read_text().strip() == TOKEN
+    assert TOKEN not in (asking_git / "argv").read_text()
+    assert "credential.helper=" in (asking_git / "argv").read_text()
+    assert TOKEN not in (path.parent / ".git" / "config").read_text()
+    held = [
+        p for p in git_sources.root.rglob("*") if p.is_file() and TOKEN in p.read_text("latin-1")
+    ]
+    assert held == []
+    assert TOKEN not in caplog.text
+    # The askpass script was outside the root and is gone.
+    assert not list(git_sources.root.rglob("askpass*"))
+
+
+def test_a_failing_git_that_prints_the_token_is_scrubbed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    wrapper = bin_dir / "git"
+    wrapper.write_text(
+        '#!/bin/sh\ncase "$*" in *" fetch "*)\n'
+        '  echo "fatal: auth failed for $($GIT_ASKPASS Password)" >&2; exit 128 ;;\nesac\n'
+        f'exec "{real_git()}" "$@"\n'
+    )
+    wrapper.chmod(wrapper.stat().st_mode | stat.S_IXUSR)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    git_sources = sources(tmp_path, token=TOKEN)
+    with pytest.raises(PullError) as raised:
+        git_sources.resolve("git+https://git.example.invalid/acme/context@main")
+    assert "auth failed for ***" in str(raised.value)
+    assert TOKEN not in str(raised.value)
+    assert "https://git.example.invalid/acme/context" in str(raised.value)
+    assert TOKEN not in caplog.text
+
+
+# --- The config with its values replaced ----------------------------------------------------
+
+
+def test_resolving_replaces_the_values_in_raw_values_and_text(repo: Repo, tmp_path: Path) -> None:
+    value = repo.value()
+    path = write_config(
+        tmp_path,
+        f'[skills]\ndirs = ["{value}"]\n\n'
+        f'[instructions]\nfiles = ["{repo.value(path="notes.md")}"]\n',
+    )
+    written = load_effective_config([path], {}, {})
+    git_sources = sources(tmp_path)
+    config = resolve_git(written, git_sources.resolve)
+    local = git_sources.resolve(value)
+    assert config.raw["skills.dirs"] == [local]
+    assert config.value("skills.dirs") == [Path(local)]
+    assert "git+" not in config.text and local in config.text
+    assert config.sha256 != written.sha256
+    assert config.git == written.git
+    repo.commit({"skills/demo/SKILL.md": "v2"})
+    git_sources.refresh()
+    again = resolve_git(config, git_sources.resolve)
+    assert again.raw["skills.dirs"] == [git_sources.resolve(value)] != [local]
+
+
+def test_a_config_without_git_values_is_unchanged(tmp_path: Path) -> None:
+    config = load_effective_config([], {}, {})
+    assert resolve_git(config, lambda value: "/elsewhere") is config
+
+
+# --- The web server -------------------------------------------------------------------------
+
+
+def web_config(repo: Repo, tmp_path: Path) -> tuple[Any, GitSources, Launcher, Conversations]:
+    db = support.build_shop_duckdb(tmp_path / "shop.duckdb")
+    path = write_config(
+        tmp_path,
+        f'[skills]\ndirs = ["{repo.value()}"]\n\n'
+        f'[sources.shop]\nkind = "duckdb"\npath = "{db}"\ndocs = "{repo.value(path="docs")}"\n',
+    )
+    runs = tmp_path / "runs"
+    runs.mkdir()
+    git_sources = GitSources(server_root(runs), dict(os.environ))
+    config = resolve_git(load_effective_config([path], {}, {}), git_sources.resolve)
+    data_sources = config_sources(config)
+    launcher = Launcher(RunsDir(runs), data_sources, lambda args, cwd: None, config)  # type: ignore[arg-type,return-value]
+    conversations = Conversations(RunsDir(runs), launcher, data_sources)
+    return config, git_sources, launcher, conversations
+
+
+def test_a_web_refresh_gives_new_runs_the_new_paths(repo: Repo, tmp_path: Path) -> None:
+    repo.commit({"docs/shop.md": "# shop v1"})
+    _, git_sources, launcher, conversations = web_config(repo, tmp_path)
+    old = git_sources.resolve(repo.value())
+    old_docs = launcher.sources["shop"].docs
+    repo.commit({"docs/shop.md": "# shop v2"})
+    refresh_git(git_sources, launcher, conversations)
+    new = git_sources.resolve(repo.value())
+    assert new != old
+    assert launcher.config.raw["skills.dirs"] == [new]
+    docs = launcher.sources["shop"].docs
+    assert docs is not None and docs != old_docs and (docs / "shop.md").read_text() == "# shop v2"
+    assert conversations.sources[0].docs == docs
+    args = launcher.config_args(tmp_path / "runs" / "a-run", network=False)
+    text = Path(args[1]).read_text()
+    assert new in text and str(docs.resolve()) in text and "git+" not in text
+    # No run was going: the old pull is gone.
+    assert not Path(old).exists()
+
+
+def test_a_web_refresh_keeps_old_pulls_while_a_run_goes(
+    repo: Repo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo.commit({"docs/shop.md": "# shop v1"})
+    _, git_sources, launcher, conversations = web_config(repo, tmp_path)
+    old = git_sources.resolve(repo.value())
+    monkeypatch.setattr(launcher, "active", lambda: object())
+    repo.commit({"docs/shop.md": "# shop v2"})
+    refresh_git(git_sources, launcher, conversations)
+    assert Path(old).is_dir()
+    assert launcher.config.raw["skills.dirs"] == [git_sources.resolve(repo.value())]
+
+
+def test_the_web_server_refuses_to_start_when_a_first_pull_fails(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    runs = tmp_path / "runs"
+    runs.mkdir()
+    gone = tmp_path / "no-such-repo"
+    path = write_config(tmp_path, f'[skills]\ndirs = ["git+file://{gone}@main#skills"]\n')
+    run = support.run_cli(capsys, ["web", "--config", str(path), "--runs-dir", str(runs)])
+    assert run.code == 2
+    assert "skills.dirs" in run.stderr and str(gone) in run.stderr
+
+
+# --- `config show` --------------------------------------------------------------------------
+
+
+def test_config_show_gives_the_servers_pull_or_says_it_is_not_pulled(
+    repo: Repo, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    runs = tmp_path / "runs"
+    runs.mkdir()
+    value = repo.value()
+    path = write_config(
+        tmp_path, f'[skills]\ndirs = ["{value}"]\n\n[server]\nruns_dir = "{runs}"\n'
+    )
+    before = support.run_cli(capsys, ["config", "show", "--config", str(path)])
+    assert f'skills.dirs = ["{value}"]' in before.stdout
+    assert "not pulled yet" in before.stdout
+    assert not (runs / ".cache").exists(), "config show pulled"
+    local = GitSources(server_root(runs), dict(os.environ)).resolve(value)
+    after = support.run_cli(capsys, ["config", "show", "--config", str(path)])
+    assert f'skills.dirs = ["{local}"]' in after.stdout
+    assert f'git: ["{value}"], pulled by the server' in after.stdout
+
+
+# --- A run on its own -----------------------------------------------------------------------
+
+
+def skill_texts(options: Any) -> list[str]:
+    plugins = [Path(str(p["path"])) for p in options.plugins or [] if p.get("type") == "local"]
+    return [path.read_text() for root in plugins for path in sorted(root.rglob("SKILL.md"))]
+
+
+@pytest.fixture
+def run_repo(repo: Repo) -> Iterator[Repo]:
+    skill = USER_SKILLS / "acme-sql" / "SKILL.md"
+    repo.commit({"team/skills/acme-sql/SKILL.md": skill.read_text(), "team/notes.md": "GIT-NOTE"})
+    yield repo
+
+
+def test_a_run_reads_the_skills_and_instructions_of_its_git_values(
+    run_repo: Repo,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    home = support.fake_home(tmp_path)
+    capture = support.stop_sessions(monkeypatch, home)
+    capture.probe = skill_texts
+    monkeypatch.setattr(cli.atexit, "register", lambda function: None)
+    config = write_config(
+        tmp_path,
+        f'[skills]\ndirs = ["{run_repo.value(path="team/skills")}"]\n\n'
+        f'[instructions]\nfiles = ["{run_repo.value(path="team/notes.md")}"]\n',
+    )
+    argv, _ = support.query_args(tmp_path / "run", "--config", str(config))
+    session = support.assert_session(support.run_cli(capsys, argv), capture)
+    texts = session.probed
+    assert isinstance(texts, list), f"the probe failed: {texts!r}"
+    skill = (USER_SKILLS / "acme-sql" / "SKILL.md").read_text()
+    assert skill in texts, "the git Skill directory is no plugin of the run"
+    assert "GIT-NOTE" in support.system_prompt_of(session.options)
+    # Pulled under the home's cache, not the server's.
+    assert list((home / ".data-agent" / "cache" / "git").iterdir())
+
+
+def test_the_app_pulls_again_at_the_refresh_interval_while_it_serves(
+    repo: Repo, tmp_path: Path
+) -> None:
+    from fastapi.testclient import TestClient
+
+    from data_agent.web.app import create_app
+
+    repo.commit({"docs/shop.md": "# shop v1"})
+    config, git_sources, _, _ = web_config(repo, tmp_path)
+    old = git_sources.resolve(repo.value())
+    repo.commit({"skills/demo/SKILL.md": "v2"})
+    app = create_app(
+        tmp_path / "runs",
+        config_sources(config),
+        lambda args, cwd: None,  # type: ignore[arg-type,return-value]
+        config=config,
+        git=git_sources,
+        refresh_seconds=0.05,
+    )
+    deadline = time.monotonic() + 20
+    with TestClient(app):
+        while git_sources.resolve(repo.value()) == old and time.monotonic() < deadline:
+            time.sleep(0.05)
+    new = git_sources.resolve(repo.value())
+    assert new != old and (Path(new) / "demo" / "SKILL.md").read_text() == "v2"
