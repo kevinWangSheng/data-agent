@@ -6,7 +6,9 @@ docs/research/2026-11-27-sandbox-in-container-spike.md). No model call.
 
 Everything this starts is named `da-155-smoke-<hex>` (the Compose project, its image, its
 hostname and its directory) and removed at the end; data-agent-sandbox is the product's own image
-and stays. colima mounts only $HOME into its VM, so the directory is under ~/.cache.
+and stays. The directory is where the image's user (uid 10001) can reach it: under the system's
+temporary directory on Linux (not $HOME, which may be root's 0700 /root), and under ~/.cache on a
+Mac, because colima mounts only $HOME into its VM.
 """
 
 import json
@@ -15,6 +17,8 @@ import secrets
 import shutil
 import socket
 import subprocess
+import sys
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -29,7 +33,11 @@ from data_agent.run_config import REPO_ROOT
 pytestmark = pytest.mark.integration
 
 COMPOSE = REPO_ROOT / "deploy" / "docker-compose.yml"
-TESTS_ROOT = Path.home() / ".cache" / "data-agent-tests"
+TESTS_ROOT = (
+    Path.home() / ".cache" / "data-agent-tests"
+    if sys.platform == "darwin"
+    else Path(tempfile.gettempdir()) / "data-agent-tests"
+)
 BUILD_TIMEOUT_S = 3600
 HEALTHY_TIMEOUT_S = 180
 
@@ -123,7 +131,9 @@ def deployment() -> Iterator[Deployment]:
     project = f"da-155-smoke-{secrets.token_hex(3)}"
     directory = TESTS_ROOT / project
     (directory / "runs").mkdir(parents=True)
-    # The image's user (10001) writes here; on a Linux host it is not the test's user.
+    # The image's user (10001) passes through and writes here; on a Linux host it is not the
+    # test's user.
+    TESTS_ROOT.chmod(0o777)
     directory.chmod(0o777)
     (directory / "runs").chmod(0o777)
     (directory / "config.toml").write_text(

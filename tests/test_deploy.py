@@ -117,6 +117,11 @@ def test_the_service_has_a_fixed_hostname(service: dict[str, Any]) -> None:
     assert service["hostname"]
 
 
+def test_the_port_is_published_on_the_hosts_loopback_only(service: dict[str, Any]) -> None:
+    """Outside access goes through a reverse proxy (docs/deploy.md)."""
+    assert service["ports"] == ["127.0.0.1:8765:8765"]
+
+
 def test_the_healthcheck_asks_healthz(service: dict[str, Any]) -> None:
     test = " ".join(service["healthcheck"]["test"])
     assert "/healthz" in test

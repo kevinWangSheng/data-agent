@@ -294,7 +294,7 @@ docs = "docs/shop"                 # 字段说明、口径文档
 | `policy.network` | 无 | `false` 锁住不联网：`web --network`、请求里 `network=true`、`run --network` 都拒绝 |
 | `policy.dbt_target` | `scratch` | dbt 写哪里；`--dbt-target` 和它不同就拒绝 |
 | `policy.disabled_models` | 无 | `[roles]` 里任何一个模型在这里就拒绝运行，不换别的模型 |
-| `server.host` | `127.0.0.1` | `data-agent web` 监听的地址；只接受本机回环（`127.0.0.1`、`::1`、`localhost`），别的地址退出 2，等 cloud-deploy 153 加上令牌 |
+| `server.host` | `127.0.0.1` | `data-agent web` 监听的地址；不是本机回环（`127.0.0.1`、`::1`、`localhost`）时要设 `DATA_AGENT_ADMIN_TOKEN`，没设就退出 2（见 `docs/deploy.md`） |
 | `server.port` | `8765` | `web` 的端口（1 到 65535）；`--port` 覆盖 |
 | `server.runs_dir` | 无 | `web` 的运行目录；`--runs-dir` 覆盖，两个都没有就退出 2 |
 | `trace.tier` | `full` | Langfuse 导出的档位；`--trace-tier` 覆盖 |

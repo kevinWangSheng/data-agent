@@ -9,7 +9,7 @@
 #                        the paths in config.toml to match.
 #   DOCKER_GID           the group of the host's /var/run/docker.sock (docs/deploy.md "Docker 套接字")
 #   DATA_AGENT_HOSTNAME  this instance's hostname (default data-agent-1); unique per instance
-#   DATA_AGENT_PORT      the host port published (default 8765)
+#   DATA_AGENT_PORT      the host port published on 127.0.0.1 (default 8765)
 #   DATA_AGENT_IMAGE     the product image's name (default data-agent)
 #   DATA_AGENT_ENV_FILE  the file with the secrets (default /etc/data-agent/data-agent.env, outside
 #                        the repo so neither version control nor the image build picks it up)
@@ -62,7 +62,8 @@ services:
       # The runs, the settings database beside them, and the cache persist here.
       - ${DATA_AGENT_DIR:-/srv/data-agent}:${DATA_AGENT_DIR:-/srv/data-agent}
     ports:
-      - "${DATA_AGENT_PORT:-8765}:8765"
+      # Only on the host's loopback: put a TLS reverse proxy in front for outside access.
+      - "127.0.0.1:${DATA_AGENT_PORT:-8765}:8765"
     healthcheck:
       test:
         - CMD

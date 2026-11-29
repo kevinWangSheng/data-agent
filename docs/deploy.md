@@ -63,7 +63,7 @@ Mac 上用 colima 也能跑，差别见"Docker 套接字"和"持久目录"两节
    curl -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8765/api/runs
    ```
 
-公网访问时在前面放一个带 TLS 的反向代理（data-agent 自己不做 TLS），只把代理的端口开出去。
+Compose 只把端口发布在宿主机的本机回环上（`127.0.0.1:8765`），别的机器连不到。公网访问时在同一台机器上放一个带 TLS 的反向代理（data-agent 自己不做 TLS），转发到 `http://127.0.0.1:8765`，只把代理的端口开出去。
 
 ## 环境变量
 
@@ -74,7 +74,7 @@ Mac 上用 colima 也能跑，差别见"Docker 套接字"和"持久目录"两节
 | `DATA_AGENT_DIR` | `/srv/data-agent` | 宿主机目录，以同一路径挂进容器；放 `config.toml`、`runs/`、`cache/` |
 | `DOCKER_GID` | `0` | 宿主机 `/var/run/docker.sock` 的组 id；不设时多半没有权限，起沙箱报 `permission denied` |
 | `DATA_AGENT_HOSTNAME` | `data-agent-1` | 容器的 hostname；每个实例必须不同（见"沙箱"） |
-| `DATA_AGENT_PORT` | `8765` | 宿主机上发布的端口 |
+| `DATA_AGENT_PORT` | `8765` | 宿主机上发布的端口，只发布在 `127.0.0.1` 上 |
 | `DATA_AGENT_IMAGE` | `data-agent` | 产品镜像的名字 |
 | `DATA_AGENT_ENV_FILE` | `/etc/data-agent/data-agent.env` | 密钥文件，放在仓库外；文件不存在时 Compose 照常起，缺的变量由 data-agent 自己报 |
 
@@ -166,7 +166,7 @@ data-agent 容器把宿主机目录 `DATA_AGENT_DIR` 以**同一路径**挂进�
 
 - `runs_dir` 不能是 `DATA_AGENT_DIR` 本身，也不能和任何 `dbt_project`、docs 目录互相包含（启动时拒绝；复制 dbt 项目时会把运行目录复制进自己）。数据源的目录和 `runs/` 并列。
 - 只在 data-agent 一侧读的文件（DuckDB 文件、模型配置）不受同路径的限制，放在这里只是为了一起持久保存。
-- **Linux**：目录要让 uid 10001 可写（`chown -R 10001:10001 /srv/data-agent`）。沙箱以同一个 uid 运行，它在工作区里写的文件应当也属于 10001（Linux 宿主机上未实测）。
+- **Linux**：目录要让 uid 10001 可写（`chown -R 10001:10001 /srv/data-agent`），而且它的每一级父目录都要让 uid 10001 能进（有 `x` 权限）。不能放在 `0700` 的目录下，比如 `/root`：容器读不到 `config.toml`，会反复重启。沙箱以同一个 uid 运行，它在工作区里写的文件也属于 10001，data-agent 读得回（Linux 服务器上已实测）。
 - **colima（Mac）**：colima 只把 `$HOME` 以同一路径共享进 VM，`DATA_AGENT_DIR` 要放在 `$HOME` 下（如 `$HOME/data-agent`），配置里的路径跟着改。virtiofs 会映射所有权，不用 `chown`。
 
 备份：停服务后复制整个目录，`docker compose -f deploy/docker-compose.yml stop`，`cp -a /srv/data-agent <备份位置>`，再 `start`。设置库的备份（复制库文件）、启动时的自动迁移、首次启动用 `config.toml` 播种：**见后续**（settings 158）。
