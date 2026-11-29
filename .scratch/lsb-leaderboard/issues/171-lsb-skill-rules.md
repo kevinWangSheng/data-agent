@@ -1,6 +1,6 @@
 # 171 — LSB 冲榜：LSB Skill 正文和交答案前的提醒（spec E）
 
-Status: in-review
+Status: done
 Blocked by: 167
 Spec: ../spec.md
 Claimed by: claude (ticket agent, worktree 171-lsb-skill-rules)
@@ -79,3 +79,4 @@ Branch: worktree-171-lsb-skill-rules
   - eng:code-review main: no hard violations, no missing requirements; Context 2 checked (no knowledge-base terms such as PER/JDI/MJT/"content farms", no scoring rules). Fixed: the weak "win" phrase check → "these rules win"; precedence sentence narrowed to this task type; dropped wording not in P0 ("unless the task ranks only the filtered rows", "(an entity related to the row)", "and read its result", "the task and"); removed a debug print; commented the forward-guard test.
   - Not fixed, with reasons: (1) the answer rule is copied into the layer — required, since a layer replaces the key whole; the test catches drift. (2) the later-layer guard tests are empty until 169/170 merge — kept as guards for spec "主会话已定" 23. (3) test functions lack `-> None` — same as existing repo tests. (4) "do not format them as text" kept as the plain meaning of "keep native type". (5) the reminder also reaches management tasks — the Skill's first paragraph limits it to SELECT tasks.
   - Branch: worktree-171-lsb-skill-rules (c41af0c, fe8a1a5).
+- 2026-11-29（主会话）：PR #172 CI 绿，squash 合并为 `57bed56`；done。
