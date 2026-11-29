@@ -1,11 +1,11 @@
 # 172 — LSB 冲榜：从 Harbor job 导出官方提交 JSONL（spec F）
 
-Status: ready-for-agent
+Status: in-review
 Blocked by: 168
 依赖说明：类别用 168 合入的读法（`diagnostics.json` 的 `category`，`_M_` 兜底）。`scripts/da-remote` 的新子命令和 167（`pull`）、168（LSB 几段）改同一个文件：后合入的先合 main 再审查。
 Spec: ../spec.md
-Claimed by: —
-Branch: —
+Claimed by: claude-opus-5-5 (worktree 172-lsb-submission-export)
+Branch: worktree-172-lsb-submission-export
 
 ## Goal
 
@@ -74,10 +74,10 @@ Branch: —
 
 ## Ledger
 
-- Attempts: 0
-- Review rounds: 0
+- Attempts: 1
+- Review rounds: 1
 - Model spend: $0
-- Outcome: —
+- Outcome: 实现完，一道审查已修；最后一次 `make check`（`5de5cea`）因本机磁盘满没跑完，以 PR 的 CI 代替（同一个 `make check`）
 - Human review minutes: —
 
 ## Comments
@@ -85,3 +85,53 @@ Branch: —
 - 2026-11-29（对齐会话建票）：依据 `../../livesqlbench/decisions.md` 第 2–5 项；spec 见 `../spec.md`。
 - 2026-11-29（主会话，审查之后）：照审查改（spec "主会话已定" 22）：scrub 之后核对 `pred_sqls` 和源 `pred.json` 一字不差，不同就失败；遮盖测试改成把密钥放进 `agent/trajectory.json`；去掉做不出来的"重跑过的基础设施错误"夹具；本机不要求 `LSB_PG_WRITE_PASSWORD`（`--no-credential-check`）；只能整次选，不按题挑；类别用 168 的 `diagnostics.json` 读法；没有标准答案时不算 0，Full 答案没到就交第 1 次（开跑前定）；输出 gzip；`da-remote` 加只取提交文件的子命令（Authority 加 `scripts/da-remote` 的这一个子命令）；`pred.json` 位置已核实为 `agent/pred.json`，开始时间用 `started_at`。
 - 2026-11-29（主会话，派工前第二次审查）：上下文干净的只读子 agent 审 169/170/172 后照改：服务器上的 Full 导出用 `da-remote exec` 加载 `livesqlbench.env`，不用 `start`（不覆盖 Full 运行的 `subcommand`）；类别直接 import `evals.report.trial_category`、`no_gold_answer`，不用 `by_category`；新测试放新文件、`docs/setup.md` 自己一个小节；行号按 168 分支更新。
+- **What was built:**
+  - `evals/lsb_submission.py`, registered as `python -m evals lsb-submission --job <job> --out <new dir> [--no-credential-check] [--hostname/--home/--user, passed through to scrub]`.
+  - `da-remote pull-submission <name>`.
+  - `docs/setup.md` subsection "LSB 提交导出（工单 172）".
+  - `tests/test_lsb_submission.py` (19 tests) and `tests/test_da_remote_submission.py` (7 tests).
+- **Export details decided here (spec "主会话已定" 8, 22):**
+  - One run writes all three files, `attempt-1/2/3.jsonl.gz`; there is no per-attempt flag and no per-task picking option.
+  - Attempt i is each task's i-th valid trial (infrastructure errors removed), ordered by the parsed `started_at`. A task must have exactly 3 valid trials; fewer or more exits 1 with counts only. A missing or zoneless `started_at` also fails.
+  - `agent_trajectory` is the ATIF JSON object, `null` when missing or not JSON (counted).
+  - `pred_sqls` is read with `read_prediction`; missing or unparsable gives `[]` (counted).
+  - `cost` is the billed USD: the sum of `file_spend().billed` over the trial's event files. An unreadable event file fails the export with a count.
+  - If any trial lacks a gold answer, all scores print as "未判分 N" and the files are still exported.
+  - Scrub's own per-file detail is suppressed; only its counts line and a problem count are printed.
+  - Gzip is deterministic (no file name, mtime 0).
+  - The files are written to a staging dir beside `--out` and renamed into place only when every check passes. An existing `--out` is refused.
+- **Local run:**
+  `uv run python -m evals lsb-submission --job /Users/shenghuikevin/dev/AI/data-agent/runs/lsb-dev-3/jobs/no-verifiers --out runs/lsb-dev-3-submission/submission --no-credential-check` exited 0:
+  ```
+  lsb-submission: 60 task(s) x 3 attempt(s); 0 infrastructure-error trial(s) left out
+  scrub: changed 0 file(s) of 3; redactions: key=0 endpoint=0 host=0 ip=0 home=0 user=0
+  口令检查已跳过
+  attempt-1.jsonl.gz: 60 line(s), 6600642 bytes, gzip 1623493
+  attempt-2.jsonl.gz: 60 line(s), 6436171 bytes, gzip 1612927
+  attempt-3.jsonl.gz: 60 line(s), 6262714 bytes, gzip 1531822
+  pred.json: missing 0, repaired 0, unparsable 0 (pred_sqls []); no trajectory 0 (agent_trajectory null)
+  categories: 180 trial(s) by the task id's _M_ (no diagnostics category)
+  attempt 1: query 55.0% (60), management n/a (0), total 55.0% (60)
+  attempt 2: query 50.0% (60), management n/a (0), total 50.0% (60)
+  attempt 3: query 53.3% (60), management n/a (0), total 53.3% (60)
+  mean of attempts: query 52.8% sd 2.5 (min 50.0, max 55.0), management n/a, total 52.8% sd 2.5 (min 50.0, max 55.0)
+  ```
+  The mean matches `evals score` (52.78%). Attempt 1 costs about $0.83 for 60 trials.
+- **Checks:**
+  - `make check` on `517c119`: exit 0; pytest 4521 passed, 3 skipped; web 511 passed; ruff and basedpyright clean.
+  - `shellcheck` (via `uvx --from shellcheck-py`) is clean on `scripts/da-remote`.
+  - After the fix, `5de5cea`: ruff and basedpyright are clean on the changed files, and the 26 new tests pass. The full `make check` is still to run (disk full).
+- **Review (one review, `eng:code-review main`, per spec "两道审查 + Codex PR 审查" line):**
+  - **Fixed in `5de5cea`:**
+    - An unreadable or undecodable event file raised an uncaught exception whose traceback printed the trial path. It now fails with a count only; a regression test failed before the fix.
+    - `started_at` was sorted as text; it is now parsed as a time with a zone, with a test.
+    - `export` was renamed `write_attempts`.
+  - **Not fixed:**
+    - `credential_count` duplicates `livesqlbench_server.count_credential`. That function calls `write_password()`, which exits when the variable is unset, and it is not in this ticket's Authority.
+    - `run_scrub` parses scrub's printed output. `evals/scrub.py` must not be edited, and printing its detail would show line numbers and paths.
+    - The `case` entry is 4 lines rather than one, following the existing pattern.
+    - The extra failures (more than 3 trials, no start time) are conservative and print counts only.
+    - The `da-remote` tests check rsync's arguments, as `tests/test_da_remote.py` does.
+    - A hard kill can leave a `.submission.partial-*` dir; `pull-submission` never takes it.
+  - **Not verified:** the official guidelines' field types, as already noted in the ticket. The second (170) credential variable is not checked; add it only if 170 picks option B.
+- 2026-11-29（主会话）：本机磁盘满，最后一次本地 `make check` 没跑；第一次完整 `make check` 已过（4521 + web 511），之后只有审查修复 `5de5cea`。以 PR CI 为准。
