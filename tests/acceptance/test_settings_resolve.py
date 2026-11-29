@@ -100,10 +100,6 @@ from settings_support import (
     workspace,
 )
 
-TICKET_158 = pytest.mark.xfail(
-    strict=True, raises=AssertionError, reason="ticket 158: the settings store is not built yet"
-)
-
 BY = platform_user("U0ROOT001")
 
 MCP_SERVERS = "".join(
@@ -135,7 +131,6 @@ def check(settings: Any, key: str, value: Any, source: str) -> None:
     assert settings.source(key) == source, f"{key}: from {settings.source(key)!r}, not {source}"
 
 
-@TICKET_158
 def test_the_layers_stack_in_order_and_each_value_names_its_source(tmp_path: Path) -> None:
     store, config = store_and_config(
         tmp_path,
@@ -164,7 +159,6 @@ def test_the_layers_stack_in_order_and_each_value_names_its_source(tmp_path: Pat
     check(settings, "sandbox.network", False, "policy")
 
 
-@TICKET_158
 def test_in_a_channel_the_personal_layer_is_left_out(tmp_path: Path) -> None:
     store, config = store_and_config(tmp_path)
     store.set(workspace(), "instructions.text", "WORKSPACE", by=BY)
@@ -183,7 +177,6 @@ def test_in_a_channel_the_personal_layer_is_left_out(tmp_path: Path) -> None:
     assert in_channel.source("limits.effort") != "user"
 
 
-@TICKET_158
 def test_another_workspace_or_channel_is_not_in_the_chain(tmp_path: Path) -> None:
     store, config = store_and_config(tmp_path)
     store.set(workspace("T0GLOBEX2"), "instructions.text", "GLOBEX", by=BY)
@@ -194,7 +187,6 @@ def test_another_workspace_or_channel_is_not_in_the_chain(tmp_path: Path) -> Non
     assert settings.value("instructions.text") not in ("GLOBEX", "ENG")
 
 
-@TICKET_158
 def test_without_a_store_the_files_alone_count(tmp_path: Path) -> None:
     settings_attr("resolve", "resolve")
     config = load_config([shop_config(tmp_path, '[limits]\neffort = "low"\n')], {})
@@ -206,7 +198,6 @@ def test_without_a_store_the_files_alone_count(tmp_path: Path) -> None:
 # --- [policy] ---------------------------------------------------------------------------------
 
 
-@TICKET_158
 def test_a_policy_lock_is_applied_last(tmp_path: Path) -> None:
     store, config = store_and_config(tmp_path, "[policy]\nnetwork = false\n")
     settings = resolve(config, store, where(workspace=workspace(), channel=channel()))
@@ -251,7 +242,6 @@ OUT_OF_POLICY = [
 ]
 
 
-@TICKET_158
 @pytest.mark.parametrize(("policy", "where_set", "key", "value"), OUT_OF_POLICY)
 def test_a_value_outside_the_policy_is_refused_naming_the_key(
     tmp_path: Path, policy: str, where_set: str, key: str, value: Any
@@ -275,7 +265,6 @@ def test_a_value_outside_the_policy_is_refused_naming_the_key(
     settings_error(raised(attempt), key)
 
 
-@TICKET_158
 @pytest.mark.parametrize(
     ("key", "value"),
     [
@@ -297,7 +286,6 @@ def test_a_deployment_key_cannot_be_stored(tmp_path: Path, key: str, value: Any)
     assert store.get(ORG, key) is None
 
 
-@TICKET_158
 def test_a_source_selection_names_only_registered_sources(tmp_path: Path) -> None:
     store, config = store_and_config(tmp_path)
     store.set(channel(), "chat.sources", ["shop"], by=BY)
@@ -314,7 +302,6 @@ def test_a_source_selection_names_only_registered_sources(tmp_path: Path) -> Non
 # --- Pinned at the thread's start (S4) ----------------------------------------------------------
 
 
-@TICKET_158
 def test_skills_and_instructions_are_pinned_when_the_thread_starts(tmp_path: Path) -> None:
     store, config = store_and_config(tmp_path)
     store.set(channel(), "instructions.text", "OLD", by=BY)
@@ -354,7 +341,6 @@ def run_config_with_store(tmp_path: Path, db_path: bool, make_db: bool) -> tuple
     return path, db
 
 
-@TICKET_158
 def test_run_reads_the_org_layer_of_the_store_its_config_names(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -369,7 +355,6 @@ def test_run_reads_the_org_layer_of_the_store_its_config_names(
     assert leaves.get("limits.max_turns.query") == 7, leaves.get("limits.max_turns.query")
 
 
-@TICKET_158
 def test_run_reads_only_the_file_when_the_config_names_no_store_or_it_is_missing(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -407,7 +392,6 @@ def shown(stdout: str) -> dict[str, tuple[str, str]]:
     return lines
 
 
-@TICKET_158
 def test_config_show_prints_the_org_layer_and_a_chosen_scopes_chain(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -432,7 +416,6 @@ def test_config_show_prints_the_org_layer_and_a_chosen_scopes_chain(
     assert lines.get("limits.max_turns.query") == ("7", "org")
 
 
-@TICKET_158
 def test_config_show_with_im_workspace_prints_that_workspace_s_chain(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -472,7 +455,6 @@ def test_config_show_with_im_workspace_prints_that_workspace_s_chain(
 # --- Runs from the web (detail 5) -----------------------------------------------------------------
 
 
-@TICKET_158
 def test_a_web_run_is_given_the_store_s_settings(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -513,7 +495,6 @@ def test_a_web_run_is_given_the_store_s_settings(
             assert leaves.get("instructions.text") == "ORG-INSTRUCTIONS"
 
 
-@TICKET_158
 def test_a_run_is_given_only_what_its_settings_open(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:

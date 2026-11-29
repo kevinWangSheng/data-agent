@@ -73,6 +73,9 @@ DEFAULT_SOURCE = "default"
 BUILTIN_PLUGIN = "data-agent"
 CLI = "cli"
 POLICY = "policy"
+# The sources of a value the settings store or a message's override gives (data_agent.settings,
+# ticket 158): its layer, `override` for a message's.
+STORE_SOURCES = ("org", "workspace", "channel", "user", "override")
 
 # A key whose value is a secret: it may only be a `${VAR}` reference (spec Q1). Matched on the
 # key's last part, case-insensitively and with `-` read as `_`, so an MCP server's
@@ -289,7 +292,8 @@ SCHEMA = Table(
                 "tool": Leaf("bool", True),
             }
         ),
-        "instructions": Table({"files": Leaf("list[path]", [])}),
+        # `text`: a scope's own instructions, after the files' (ticket 158).
+        "instructions": Table({"files": Leaf("list[path]", []), "text": Leaf("str")}),
         "mcp": Table(
             {
                 "servers": Named(MCP_SERVER),
@@ -298,6 +302,9 @@ SCHEMA = Table(
             }
         ),
         "plugins": Table({"dirs": Leaf("list[path]", []), "enabled": Leaf("list[str]", [])}),
+        # What a scope opens of the deployment's (ticket 158): the `[sources.*]` and the
+        # `[mcp.servers.*]` names a run may use. Unset: all of them.
+        "chat": Table({"sources": Leaf("list[str]"), "mcp": Leaf("list[str]")}),
         # The prompt fragments a config may replace (ticket 148, spec "分节" `[prompts]`). Unset,
         # the product's own (`agent.PRODUCT_ANSWER_RULE`, no `dbt_rule`, the task file note on
         # every dbt run); the evaluations' config files set what their runs had before.
@@ -327,6 +334,11 @@ SCHEMA = Table(
                 "port": Leaf("int", 8765, minimum=1, maximum=65535),
                 "runs_dir": Leaf("path"),
                 "mode": Leaf("enum", "local", choices=MODES),
+                # The settings store (ticket 158): `data-agent web` opens it, by default
+                # `<runs_dir>/settings.sqlite`; `data-agent run` only where a file writes it.
+                "db_path": Leaf("path"),
+                # The organisation's admins, `<platform>:<user id>` (`slack:U0ROOT001`).
+                "org_admins": Leaf("list[str]"),
             }
         ),
         "policy": Table(
@@ -334,6 +346,8 @@ SCHEMA = Table(
                 "disabled_models": Leaf("list[str]"),
                 "network": Leaf("bool"),
                 "dbt_target": Leaf("enum", choices=TARGETS),
+                # The most any `limits.max_budget_usd` may be (ticket 158).
+                "max_budget_usd": Leaf("number", positive=True),
             }
         ),
     }
@@ -398,6 +412,37 @@ def node_at(key: str) -> Leaf | None:
         else:
             return None
     return node if isinstance(node, Leaf) else None
+
+
+# The two kinds of key (.scratch/settings/spec.md "设置的两类键 (S7)", ticket 158). Settings keys
+# are stored per scope in the settings store (data_agent.settings) over the files; every other key
+# is a deployment key, the files' and the environment's only. Matched on a key's leading parts.
+SETTINGS_KEYS: tuple[tuple[str, ...], ...] = (
+    ("roles",),
+    ("mcp",),
+    ("skills",),
+    ("plugins",),
+    ("sandbox", "network"),
+    ("limits",),
+    ("chat",),
+    ("instructions",),
+)
+# The settings keys about how the agent behaves, not what it may reach or spend: the only ones a
+# person's own layer counts for (spec "作用域与权限": 个人层只影响私聊里的行为类).
+BEHAVIOUR_KEYS: tuple[tuple[str, ...], ...] = (("instructions",), ("limits", "effort"))
+
+
+def is_settings_key(key: str) -> bool:
+    """Whether `key` is a settings key (S7) the schema has."""
+    return node_at(key) is not None and starts_with(parts_of(key), SETTINGS_KEYS)
+
+
+def is_behaviour_key(key: str) -> bool:
+    return is_settings_key(key) and starts_with(parts_of(key), BEHAVIOUR_KEYS)
+
+
+def starts_with(parts: Sequence[str], prefixes: Iterable[tuple[str, ...]]) -> bool:
+    return any(tuple(parts[: len(prefix)]) == prefix for prefix in prefixes)
 
 
 # --- One file -----------------------------------------------------------------------------
@@ -632,6 +677,9 @@ class EffectiveConfig:
     # A file's value the environment replaced, as written, and the file: `roles.main` under
     # `DATA_AGENT_MODEL` (decisions.md "145 实测后定" 4: the run warns, `config show` marks it).
     overridden: Mapping[str, tuple[Any, str]] = field(default_factory=dict[str, tuple[Any, str]])
+    # A file's value under the environment's, as written, and the file, the environment's equal
+    # one too: what the files give, for the settings store's seeding (ticket 158, `file_value`).
+    under_env: Mapping[str, tuple[Any, str]] = field(default_factory=dict[str, tuple[Any, str]])
 
     def value(self, key: str) -> Any | None:
         """The key's effective value; for a table (`mcp.servers`, `sources.shop`) its keys as
@@ -757,7 +805,7 @@ def load_effective_config(
         sources[MODE_KEY] = f"env:{MODE_ENV}"
     overridden: dict[str, tuple[Any, str]] = {}
     if environ.get(MODEL_ENV):
-        if sources["roles.main"] != DEFAULT_SOURCE and raw["roles.main"] != environ[MODEL_ENV]:
+        if sources["roles.main"] != DEFAULT_SOURCE:
             overridden["roles.main"] = (raw["roles.main"], sources["roles.main"])
         raw["roles.main"] = leaf_value(
             Leaf("str"), "roles.main", environ[MODEL_ENV], env_origin, {}
@@ -786,7 +834,9 @@ def load_effective_config(
     for key, (value, _, _) in locked.items():
         raw[key], sources[key] = value, POLICY
     # Only what the environment's value still holds: a command-line override replaced both.
-    overridden = {key: was for key, was in overridden.items() if sources[key] == f"env:{MODEL_ENV}"}
+    under_env = {key: was for key, was in overridden.items() if sources[key] == f"env:{MODEL_ENV}"}
+    # The ones the environment changes are warned of (`overridden`).
+    overridden = {key: was for key, was in under_env.items() if was[0] != raw[key]}
     values = {key: expand(key, value, environ) for key, value in raw.items()}
     check_skill_keys(values, sources)
     text = toml_text(raw)
@@ -798,6 +848,7 @@ def load_effective_config(
         sources=sources,
         raw=raw,
         overridden=overridden,
+        under_env=under_env,
     )
 
 
@@ -911,9 +962,24 @@ def check_context(config: EffectiveConfig) -> None:
 def file_of(source: str | None) -> Path | None:
     """The file a key's `source` names; None for the defaults, the environment and the command
     line."""
-    if source is None or source in (DEFAULT_SOURCE, CLI, POLICY) or source.startswith("env:"):
+    if (
+        source is None
+        or source in (DEFAULT_SOURCE, CLI, POLICY, *STORE_SOURCES)
+        or source.startswith("env:")
+    ):
         return None
     return Path(source)
+
+
+def file_value(config: EffectiveConfig, key: str) -> Any:
+    """The value the config's files give `key`, as written, even where the environment
+    overrides it (`roles.main` under `DATA_AGENT_MODEL`); None when no file sets it. What the
+    settings store seeds from and takes back (ticket 158)."""
+    if key in config.under_env:
+        return config.under_env[key][0]
+    if file_of(config.source(key)) is not None:
+        return config.raw_value(key)
+    return None
 
 
 # --- TOML ---------------------------------------------------------------------------------

@@ -35,10 +35,6 @@ from settings_support import (
     write_file,
 )
 
-TICKET_158 = pytest.mark.xfail(
-    strict=True, raises=AssertionError, reason="ticket 158: the settings store is not built yet"
-)
-
 # Settings that would change every evaluation run were they read: the model, the caps, the
 # instructions and the network.
 SETTINGS = {
@@ -76,7 +72,6 @@ def test_an_evaluation_entry_ignores_a_sqlite_file_where_settings_would_be(
     compare_snapshot(f"{entry}-{layer}", got)
 
 
-@TICKET_158
 @pytest.mark.parametrize(("entry", "layer"), SNAPSHOT_CASES)
 def test_an_evaluation_entry_ignores_settings_in_a_store(
     entry: str,

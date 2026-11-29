@@ -95,7 +95,7 @@ DAB 算分（工单 35）：`uv run --with-requirements evals/dab-requirements.t
 - **相对路径**从写它的那个文件所在目录算（`sources.*.path`、`dbt_project`、`docs`，`mcp.file`，`skills.dirs` 等）；生效配置里都是绝对路径。
 - **密钥只写 `${VAR}`**：以 `api_key`、`token`、`password`、`secret` 结尾的键（不分大小写，含 `[mcp.servers.*.env]` 里的变量）值不是 `${变量名}` 就拒绝加载；任何值里出现像 DeepSeek key 的串（`.gitleaks.toml` 的 `deepseek-api-key` 规则）也拒绝。写变量名的键照旧写名字，不算密钥：`[im.<平台>].bot_token_env`、`[sources.<名字>].env`。`${VAR}` 引用的变量没设也拒绝。展开后的值只在运行里用，不进 `config show`、报错、运行目录里写的配置文件。`[mcp.servers.*]` 里的引用照工单 116 的规矩由外部 MCP 那边展开（只认 `DATA_AGENT_MCP_*`，只在 `env`、`headers` 里）。
 - **报错**：未知的节或键、类型不对、明文密钥、缺变量，都在开始运行前退出 2，stderr 写 `<文件>: <键>: <原因>`，不带值。
-- **看生效配置**：`uv run data-agent config show [--config FILE]... [--workspace DIR]`，每行一个键：`<键> = <TOML 值>  # <来源>`，来源是 `default`、文件路径、`env:<变量>`、`cli` 或 `policy`；密钥显示 `${VAR}` 原文。
+- **看生效配置**：`uv run data-agent config show [--config FILE]... [--workspace DIR] [--im-workspace SCOPE | --channel SCOPE | --user SCOPE]`，每行一个键：`<键> = <TOML 值>  # <来源>`，来源是 `default`、文件路径、`env:<变量>`、`cli` 或 `policy`，有设置存储时还有 `org`、`workspace`、`channel`、`user`（见下面"设置存储"）；密钥显示 `${VAR}` 原文。
 - **`version` 事件的 `config`**：最后合并的那个文件名去掉 `.toml`（`product.toml` 记 `product`，`~/.data-agent/config.toml` 记 `config`），没有文件时记 `default`。
 - **消融名只在评测入口认**（工单 146 结束过渡期）：`data-agent run --config` 和 `mcp-server --config` 只接配置文件路径；给 `full`、`baseline` 等消融名（且当前目录没有这个名字的文件）时退出 2，提示评测传的是哪两个文件（下面"评测配置文件"一节）。真有一个叫 `full` 的文件照旧能用。
 - **三个旧参数去掉了，不做兼容**：
@@ -231,8 +231,8 @@ allowedTools = ["search"]
 - **`skill_version`** 不算插件清单（`.claude-plugin/`，decisions.md Q8）；`config` 事件的 `file_hashes` 算（内置 Skill 目录和 `[plugins].dirs` 下的每个文件）。
 - **Skill 工具关时**（`tool = false` 或 `[layers] skill = false`，所有评测配置文件）：不给 `Skill` 工具、`skills = []`、不传内置插件和 `[skills].dirs`（`[plugins].dirs` 照样传给 SDK，Skill 用不了，声明了 MCP server 的同上一条拒绝；评测配置文件里它为空，所以评测不传 `plugins`），`preload` 不写时照旧注入任务类型的全部 Skill，Docker 下全文写挂载路径 `/skills`；`tool = false` 时 `[skills].dirs` 里唯一的目录代替内置 `skills/`（`full-old-skill` 用它冻结旧 Skill）。
 - **使用者 Claude Code 的 MCP server**（`claude_code_config = true`，spec"已定"1）：读 `$CLAUDE_CONFIG_DIR/.claude.json`，没设这个变量时读 `~/.claude.json`，取顶层 `mcpServers`（user scope）。官方文档（https://code.claude.com/docs/en/mcp ，2026-11-28 读）说 user 和 local scope 都存在 `~/.claude.json`；顶层键名和 `CLAUDE_CONFIG_DIR` 会换这个文件的位置，文档里没写（`未确认`），是 CLI 2.1.330 实测（不设 `strict_mcp_config` 时 CLI 自己就读这两个位置的顶层 `mcpServers`）。不读 local scope（`projects.<路径>.mcpServers`；实测 CLI 在这种运行里也不加载）和项目的 `.mcp.json`。
-  - 每个 server 照原样交给 CLI，默认放行全部工具（`mcp__<名字>`）；`[mcp.servers.<同名>]` 只写 `allowedTools` 时收窄到那几个（写了别的字段拒绝）。`[]` 时一个工具都不放行、打警告，但 CLI 仍可能从你的 Claude Code 配置自己启动它（下一条）；不想要就从 Claude Code 里删掉。`${VAR}` 和 `${VAR:-默认值}` 由 CLI 从它自己的环境展开（照 Claude Code，不限 `DATA_AGENT_MCP_` 前缀；实测 CLI 会展开 `command`、`args`）。名字是 `data` 或含 `__` 的 server 拒绝；`[mcp].file` 里有和 Claude Code 配置同名的 server 时拒绝（退出 2，点名名字和两个文件：合在一起会连一边的 server、放行两边的工具）。
-  - 只有挂了 Claude Code 的 server 时运行才不设 `strict_mcp_config`；其他运行照旧设上。实测（CLI 2.1.330，`setting_sources=["user"]`）：不设时 CLI 会自己加载使用者 `.claude.json` 的 server（和我们传的同名 server 合成一个），所以 `claude_code_config = false` 的运行必须设上；不设时 claude.ai 连接器、使用者级插件的 MCP server 会不会一起加载，`未确认`；工作区的 `.mcp.json` 和 `.claude/` 两种情况下都不读。
+  - 每个 server 照原样交给 CLI，默认放行全部工具（`mcp__<名字>`）；`[mcp.servers.<同名>]` 只写 `allowedTools` 时收窄到那几个（写了别的字段拒绝）。`[]` 时一个工具都不放行、打警告，这个 server 也不启动（下一条）。`${VAR}` 和 `${VAR:-默认值}` 由 CLI 从它自己的环境展开（照 Claude Code，不限 `DATA_AGENT_MCP_` 前缀；实测 CLI 会展开 `command`、`args`）。名字是 `data` 或含 `__` 的 server 拒绝；`[mcp].file` 里有和 Claude Code 配置同名的 server 时拒绝（退出 2，点名名字和两个文件：合在一起会连一边的 server、放行两边的工具）。
+  - 只有 Claude Code 配置里的 server 全部挂上时，运行才不设 `strict_mcp_config`；其他运行照旧设上，包括 `chat.mcp` 没选、或 `allowedTools = []` 收掉了其中某个 server 的运行（这时只挂显式传入的那些）。实测（CLI 2.1.330，`setting_sources=["user"]`）：不设时 CLI 会自己加载使用者 `.claude.json` 的全部 server（和我们传的同名 server 合成一个），没选的那些也会启动、暴露工具；设上时只启动显式传入的 server，`${VAR}` 照样展开（工单 158 退回第 2 轮）。所以 `claude_code_config = false` 的运行和收掉了某个 server 的运行必须设上；不设时 claude.ai 连接器、使用者级插件的 MCP server 会不会一起加载，`未确认`；工作区的 `.mcp.json` 和 `.claude/` 两种情况下都不读。
   - `config show` 在最后列出这些 server 和放行的工具（`# mcp: Claude Code MCP server <名字> (<文件>): allowed tools *`）；`version` 事件的 `external_mcp_servers` 里它们带 `"source": "claude_code"`。事件文件遮掉它们 `env`、`headers` 里的字面值和引用的变量的值。
   - 风险：这些 server 不经 `data-agent mcp-launch`，stdio server 拿到 CLI 的整个环境（含模型密钥）；写工具不经确认就跑。见 README "Limitations"。
 
@@ -295,6 +295,9 @@ docs = "docs/shop"                 # 字段说明、口径文档
 | `server.host` | `127.0.0.1` | `data-agent web` 监听的地址；只接受本机回环（`127.0.0.1`、`::1`、`localhost`），别的地址退出 2，等 cloud-deploy 153 加上令牌 |
 | `server.port` | `8765` | `web` 的端口（1 到 65535）；`--port` 覆盖 |
 | `server.runs_dir` | 无 | `web` 的运行目录；`--runs-dir` 覆盖，两个都没有就退出 2 |
+| `server.db_path` | `<runs_dir>/settings.sqlite`（只对 `web`） | 设置存储的 sqlite 文件（工单 158，见"设置存储"）；放在和运行目录同一个持久卷上 |
+| `server.org_admins` | 无 | 组织管理员，`<平台>:<用户 id>`（如 `slack:U0ROOT001`）；谁能写哪层由 159 检查 |
+| `policy.max_budget_usd` | 无 | 任何一层的 `limits.max_budget_usd` 都不能超过它，超了拒绝（代码默认 1.0 超过它时按它算） |
 | `trace.tier` | `full` | Langfuse 导出的档位；`--trace-tier` 覆盖 |
 | `trace.base_url` | 无 | Langfuse 地址；环境变量 `DATA_AGENT_LANGFUSE_BASE_URL` 有值时用环境变量。公钥、私钥只从环境变量来 |
 
@@ -327,6 +330,22 @@ docs = "docs/shop"                 # 字段说明、口径文档
 - 每条运行 `<runs-dir>/<id>/` 放事件文件，`<runs-dir>/<id>/workspace/` 是工作目录：查数运行是空目录，DuckDB 原地只读；dbt 运行复制 `dbt_project`（不含 `target/`、`logs/`；符号链接复制成它指向的内容），DuckDB 文件一起复制，留在原相对位置（`profiles.yml` 用相对路径才会指向副本）。复制会跟进目录链接，所以项目里有指向 `--runs-dir`（或它的上级、下级）的目录链接时，这次提交返回 400，不复制。
 - 同时只跑一条，再提交返回 409。取消只对本服务启动、还在跑的那条有效：按记录的进程号发 SIGTERM（运行在自己的进程组里，连同它起的工具进程），10 秒不退再 SIGKILL；返回运行结束时的概况。服务给自己启动的运行写 `<id>/web-run.json`（提交时的概况）；进程退出时组里剩下的进程一并停掉，没写 `result` 事件的记成"已取消"（本服务停的）或"失败"。服务正常退出时同样停掉在跑的那条。已知限制：服务被强杀时没机会记，那条运行一直显示运行中。
 - 对话（工单 93，接口见 `tests/acceptance/test_chat_api.py` 开头的契约）：新建对话不选类型和数据源，每一轮把服务器配置里的全部数据源交给 agent（写进这一轮的配置文件 `<runs-dir>/<run_id>/config/<名字>.toml`，数据源只有名字、种类、DuckDB 路径或环境变量名）。对话目录是 `<runs-dir>/conversations/<id>/`：`conversation.json` 索引、各轮共用的 `workspace/`、会话存档 `claude-config/`（不进 `~/.claude`）。一条消息一轮、一个运行目录，运行列表、读事件、三栏运行页照常能看；第二轮起接着上一轮的 session。某轮在跑时再发的消息写进那个子进程的 stdin（插话），不开新一轮；"同时只跑一条"对表单和所有对话一起算，取消、服务退出时停进程的办法同上。命令行和表单跑的单次运行在对话列表里显示成只有一轮、不能追问的对话。已知限制：子进程写完 `result`、还没退出时发的消息仍算插话（返回 202），送不到。
+
+### 设置存储（工单 158）
+
+配置里的键分两类（settings spec S7，`config.is_settings_key`）：
+
+- **设置类**：`[roles]`、`[mcp]`、`[skills]`、`[plugins]`、`[limits]`（含 `effort`）、`sandbox.network`、`[instructions]`（含新的 `instructions.text`，一段直接写的说明，接在 `files` 的说明后面进提示词的 `## Instructions`），和新的 `[chat]`：`chat.sources`（这一层开放哪些 `[sources.*]`，不写 = 全部）、`chat.mcp`（开放哪些 `[mcp.servers.*]`，不写 = 全部）。这些按作用域存进数据库，盖过文件。
+- **部署层**：其他所有键（`[server]`、`[sources.*]`、`[models.*]`、`[policy]`、`[im.*]`、`[sandbox]` 除 `network`、`[layers]`、`[prompts]`、`[trace]`），和密钥，只从文件和环境变量来，存储拒绝写。
+
+存储是一个 sqlite 文件（`[server].db_path`，`web` 默认 `<runs_dir>/settings.sqlite`；备份 = 复制这个文件），按作用域各存一份覆盖：`org`；`workspace:<平台>:<id>`；`channel:<平台>:<工作区 id>:<频道 id>`；`user:<平台>:<用户 id>`。
+
+- **启动**：`data-agent web` 在开始监听前打开它：文件不存在就新建，用配置文件里写了的设置类键播种组织层（代码默认和部署层的键不进去）；以后启动不再播种，改文件不会改库。库带版本号（`PRAGMA user_version`），旧版本启动时自动升级；比代码新的版本拒绝启动。组织层里有超出 `[policy]` 的值时启动照常，stderr 打一行 `warning:` 点名键，之后每次运行返回 400，直到改掉（在设置页改，160）。
+- **每次运行开始解析一次**：代码默认 < 文件 < 数据库（组织 < 工作区 < 频道，或私聊和网页的 组织 < 工作区 < 个人）< 单次覆盖，`[policy]` 最后：存储或覆盖里的值超出 `[policy]`（`policy.network = false` 时的联网、`disabled_models` 里的模型、超过 `policy.max_budget_usd` 的预算）、`chat.sources`/`chat.mcp` 写了部署里没有的名字，都拒绝并点名键，不悄悄换成允许的值。环境变量（`DATA_AGENT_MODEL`）和命令行参数照旧盖过文件，也盖过数据库。个人层只算行为类（`instructions.*`、`limits.effort`）；个人层写的访问和花费类键存得进，解析时不算。线程里的 Skill 和说明按线程开始时的固定（`Settings.pin`，161 用）。
+- **网页、对话、IM 的运行**：服务器每次起运行时解析，写进运行目录的配置文件 `<runs-dir>/<run_id>/config/<名字>.toml`（经 `--config` 交给子进程）；这份文件不带 `server.db_path`，子进程不再读库。只写 `chat.sources`、`chat.mcp` 开放的数据源和 MCP 服务器；表单选了没开放的数据源返回 400。网页登录之前（159）网页运行按组织层解析；IM 的回合也按组织层，频道和工作区的作用域等 161 把工作区 id 带进消息。
+- **单独的 `data-agent run`**：只有配置文件**写了** `[server].db_path` 且文件存在时读它的组织层（只读，不新建、不升级、不播种）；没写或文件不在时只读文件。评测的配置文件不写 `[server]`，所以评测不读库。
+- **`config show`**：有存储时（`[server].db_path`，没写时 `[server].runs_dir` 下的 `settings.sqlite`）默认显示组织层，来源列标 `org`；`--im-workspace workspace:...`、`--channel channel:...`、`--user user:...` 看那个作用域的链（只给频道时工作区从频道 id 推出）。`--workspace DIR` 仍是找项目级配置的目录。文件和组织层不一致的键在最后列出来：`#   <键>: the files give <文件的值>, the store <库的值>`；生效的是库的值。
+- **改动记录**：每次写入记一条：谁（`<平台>:<用户 id>`；播种记 `config:files`）、何时、哪层、哪个键、改前改后；密钥类（名字以 `api_key`、`token`、`password`、`secret` 结尾，或 `Authorization` 等带凭据的头）只记"改过"，不记值。设置的 HTTP 接口和"用文件的值覆盖"按钮是 160 的，存储层的函数是 `Store.use_file`。
 
 密钥只放在仓库外的 `~/.config/data-agent/env`（照 `.env.example` 填，`chmod 600`），`make test-integration` 读取；不放仓库里的 `.env`，不贴进对话或文档。
 

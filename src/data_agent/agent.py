@@ -2185,9 +2185,11 @@ def source_contexts(task: Task, config: RunConfig) -> list[SourceContext]:
 
 def instruction_texts(config: RunConfig) -> list[str]:
     """The text of each `[instructions].files` entry, in order (`config.check_context` has
-    checked that each is a file)."""
+    checked that each is a file), then `[instructions].text`, a scope's own (ticket 158)."""
     files = config_value(config, "instructions.files") or []
-    return [Path(path).read_text(encoding="utf-8").strip() for path in files]
+    texts = [Path(path).read_text(encoding="utf-8").strip() for path in files]
+    text = config_value(config, "instructions.text")
+    return [*texts, str(text).strip()] if text else texts
 
 
 def context_prompt(task: Task, config: RunConfig, docker: bool) -> str:
@@ -2473,9 +2475,11 @@ def build_options(
     the session gets the Skill tool, the run's local plugins and the Skills it may load
     (`plugins`, `run_plugins`; worked out here for a caller that gives none), the preloaded
     Skills name their directories by host path, and the docker sandbox mounts them there
-    (`sandboxes.SKILL_MOUNTS_ENV`); with it off, as on every evaluation, none of it. The user's
-    Claude Code MCP servers (`external_mcp.claude_code`) are the one case `strict_mcp_config` is
-    off: the CLI then reads that config itself too, which it would otherwise do unasked."""
+    (`sandboxes.SKILL_MOUNTS_ENV`); with it off, as on every evaluation, none of it.
+    `strict_mcp_config` is off only when the run mounts every one of the user's Claude Code MCP
+    servers (`ExternalServers.mounts_every_claude_code_server`): the CLI then reads that config
+    itself too, which adds none. When `chat.mcp` or a narrowing table leaves one out it is on,
+    or the CLI would start that one too."""
     if plugins is None:
         plugins = run_plugins(config, None)
     if task.type == "dbt":
@@ -2612,9 +2616,12 @@ def build_options(
         hooks=all_hooks,
         agents=agents,
         mcp_servers={MCP_SERVER: server, **external_servers},
-        # Measured on CLI 2.1.330 (ticket 147): off, the CLI also loads the user's
-        # `~/.claude.json` servers (never the workspace's `.mcp.json` with the settings below).
-        strict_mcp_config=external_mcp is None or not external_mcp.claude_code,
+        # Measured on CLI 2.1.330 (tickets 147, 158): off, the CLI also loads the user's
+        # `~/.claude.json` servers, all of them (never the workspace's `.mcp.json` with the
+        # settings below); on, only `mcp_servers`.
+        strict_mcp_config=(
+            external_mcp is None or not external_mcp.mounts_every_claude_code_server()
+        ),
         # ADR-0001: user settings only, never this repo's .claude/; the Skills come from the
         # prompt and the run's plugins.
         setting_sources=["user"],
