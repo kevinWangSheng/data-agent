@@ -35,6 +35,7 @@ import subprocess
 import tempfile
 import threading
 import time
+import tomllib
 from collections.abc import Iterator
 from pathlib import Path, PurePosixPath
 from typing import Any, ClassVar, Literal, override
@@ -265,12 +266,54 @@ class DataAgentOptions(InstalledAgentOptions):
         default="data-eng-bench", description="The benchmark whose task the trial runs."
     )
 
+    # Harbor's `--ak layers=<JSON list>` (`evals ablate --layer`, ticket 167): more config files
+    # of evals/profiles, by their path from it, merged after the ablation's layer file in order.
+    layers: list[str] = Field(
+        default_factory=list[str],
+        description="Config files of evals/profiles (paths from it), merged after run_config's.",
+    )
+
     @field_validator("run_config")
     @classmethod
     def _known_config(cls, value: str) -> str:
         if value not in LAYER_NAMES:
             raise ValueError(f"unknown run config {value!r}; choose from {', '.join(LAYER_NAMES)}")
         return value
+
+    @field_validator("layers")
+    @classmethod
+    def _known_layers(cls, value: list[str]) -> list[str]:
+        for item in value:
+            layer_file(item)
+        source_name(value)  # at most one data source among them
+        return value
+
+
+def layer_file(item: str) -> Path:
+    """The config file a `layers` item names: a `.toml` file under PROFILES_DIR, by its path from
+    there (as the container's `profiles` link has it). ValueError otherwise."""
+    profiles = PROFILES_DIR.resolve()
+    path = (profiles / item).resolve()
+    if not path.is_relative_to(profiles) or path.suffix != ".toml" or not path.is_file():
+        raise ValueError(f"layer {item!r} is no .toml file under {PROFILES_DIR}")
+    return path
+
+
+def source_name(layers: list[str]) -> str | None:
+    """The data source the layer files name (`[sources.<name>]`, `layers/lsb/sources.toml`), the
+    run's `--data-source-name`; None when they name none. ValueError when they name several: a
+    LiveSQLBench trial has one database."""
+    names: list[str] = []
+    for item in layers:
+        path = layer_file(item)
+        try:
+            sources = tomllib.loads(path.read_text()).get("sources") or {}
+        except tomllib.TOMLDecodeError as exc:
+            raise ValueError(f"layer {item!r}: {exc}") from exc
+        names += [name for name in sources if name not in names]
+    if len(names) > 1:
+        raise ValueError(f"the layers name several data sources ({', '.join(names)}); give one")
+    return names[0] if names else None
 
 
 class DataAgent(BaseInstalledAgent):
@@ -396,15 +439,19 @@ class DataAgent(BaseInstalledAgent):
         return tier, env
 
     def _config_args(self) -> str:
-        """`--config` the benchmark's base config, then the ablation's layer file, as the
-        container has them (`install` links `profiles`), and `--no-dictionary-cache`: a trial
-        builds its value dictionary afresh (ticket 146)."""
+        """`--config` the benchmark's base config, then the ablation's layer file, then each of
+        `layers` in order, as the container has them (`install` links `profiles`), and
+        `--no-dictionary-cache`: a trial builds its value dictionary afresh (ticket 146)."""
         assert isinstance(self.options, DataAgentOptions)
         base, layer = profile_files(self.options.benchmark, self.options.run_config)
         return (
             f"--config {shlex.quote(str(self.profiles / base.name))} "
             f"--config {shlex.quote(str(self.profiles / layer.relative_to(PROFILES_DIR)))} "
-            "--no-dictionary-cache"
+            + "".join(
+                f"--config {shlex.quote(str(self.profiles / PurePosixPath(item)))} "
+                for item in self.options.layers
+            )
+            + "--no-dictionary-cache"
         )
 
     def _run_command(self, instruction: str, trace_tier: TraceTier | None = None) -> str:
@@ -445,11 +492,16 @@ class DataAgent(BaseInstalledAgent):
         assert isinstance(self.options, DataAgentOptions)
         logs = self.environment_logs_dir
         prediction = self.WORKSPACE / LSB_PREDICTION
+        name = source_name(self.options.layers)
         return (
             f"{shlex.quote(str(self.venv / 'bin' / 'data-agent'))} run --type query "
             f"--workspace {shlex.quote(str(self.WORKSPACE))} "
             f"--postgres-env {LSB_DATABASE_URL_ENV} "
-            f"{self._config_args()} "
+            # A leaderboard run's data source layer (`layers/lsb/sources.toml`) names the
+            # database, so the system prompt finds its docs by that name; without it, the
+            # source is the variable's name, as before (ticket 167).
+            + (f"--data-source-name {shlex.quote(name)} " if name else "")
+            + f"{self._config_args()} "
             # As for dbt: the task container is the isolated environment, and no --network.
             "--sandbox local "
             f"--events-dir {shlex.quote(str(logs / self.EVENTS_DIR))} "

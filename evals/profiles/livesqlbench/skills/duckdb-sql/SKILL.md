@@ -1,0 +1,1 @@
+../../../../../skills/duckdb-sql/SKILL.md

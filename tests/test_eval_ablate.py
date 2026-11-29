@@ -974,11 +974,15 @@ def test_other_agent_kwargs_on_the_same_out_stop(
 def test_a_request_file_from_before_agent_kwargs_is_still_reused(
     monkeypatch: pytest.MonkeyPatch, manifest: Path, tmp_path: Path
 ) -> None:
-    """A run without agent kwargs records the request as before, so an OUT written before them
-    stays reusable."""
+    """A run without agent kwargs records the request as before (but for the manifest, named
+    when it is no evals/manifest.json: ticket 167), so an OUT written before them stays
+    reusable."""
     out = tmp_path / "out"
     assert run(monkeypatch, FakeHarbor(), manifest, out, "--config", "full") == 0
-    assert set(json.loads((out / "request.json").read_text())) == {"model", "config_sha256"}
+    # The tests' manifest is no evals/manifest.json, so the request names it (ticket 167).
+    request = json.loads((out / "request.json").read_text())
+    assert set(request) == {"model", "config_sha256", "manifest"}
+    assert request["manifest"] == ablate.manifest_label(manifest)
 
 
 def test_the_request_holds_the_hash_of_the_benchmarks_config_files(
