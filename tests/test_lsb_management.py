@@ -407,6 +407,14 @@ def test_a_gold_both_sides_score_0_for_the_same_reason_passes_the_oracle() -> No
             {"reward": 0, "outcome": "predicted_error", "error": "ActiveSqlTransaction"},
             {"reward": 0.0, "flags": ["execution_error"]},
         ),
+        # Upstream's prediction ran (its test cases started); the error was inside a test case.
+        (
+            {"reward": 0, "outcome": "predicted_error", "error": "ActiveSqlTransaction"},
+            {
+                "reward": 0.0,
+                "flags": ["active_sql_transaction", "execution_error", "tests_passed_0_of_1"],
+            },
+        ),
         # Our test case failed where upstream's statement failed.
         (
             {"reward": 0, "outcome": "test_failed"},
@@ -635,6 +643,77 @@ def test_the_stats_step_probes_each_management_task_and_prints_counts_only(
         assert iid not in printed
     assert "SOLSQL" not in printed and "TESTCASE" not in printed
     assert "without a measured task: 1" in printed
+
+
+def test_the_shipped_probe_runs_as_the_container_runs_it(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The probe's whole text (its functions as `inspect` copies them, and the driver), executed
+    in a namespace of its own with a stand-in psycopg: what `python3 -` does in the container."""
+    import io
+    import sys
+    import types
+
+    from evals.livesqlbench_parity import stats_probe
+
+    class Composed(str):
+        def format(self, *args: Any, **kwargs: Any) -> "Composed":
+            return Composed(str.format(self, *(str(a) for a in args)))
+
+    sql = types.ModuleType("psycopg.sql")
+    sql.SQL = Composed  # pyright: ignore[reportAttributeAccessIssue]
+    sql.Identifier = lambda name: f'"{name}"'  # pyright: ignore[reportAttributeAccessIssue]
+    sql.Literal = lambda value: f"'{value}'"  # pyright: ignore[reportAttributeAccessIssue]
+    work = Database({"VACUUM t": "25001"})
+    admin: list[str] = []
+
+    class Connection:
+        def __init__(self, dbname: str) -> None:
+            self.dbname = dbname
+
+        def __enter__(self) -> "Connection":
+            return self
+
+        def __exit__(self, *_: Any) -> None:
+            pass
+
+        def execute(self, statement: str) -> None:
+            if self.dbname == "postgres":
+                admin.append(str(statement))
+            else:
+                work(str(statement))
+
+    psycopg = types.ModuleType("psycopg")
+    psycopg.sql = sql  # pyright: ignore[reportAttributeAccessIssue]
+    psycopg.Error = Refused  # pyright: ignore[reportAttributeAccessIssue]
+    psycopg.connect = lambda dbname, **_: Connection(dbname)  # pyright: ignore[reportAttributeAccessIssue]
+    monkeypatch.setitem(sys.modules, "psycopg", psycopg)
+    monkeypatch.setitem(sys.modules, "psycopg.sql", sql)
+    for name in ("PGHOST", "PGPORT", "PGUSER", "PGPASSWORD"):
+        monkeypatch.setenv(name, "x")
+    payload = {
+        "selected_database": "orchard_ledger",
+        "preprocess_sql": ["SET x = 1"],
+        "sol_sql": ["UPDATE t SET v = 1", "VACUUM t"],
+    }
+    namespace: dict[str, Any] = {"open": lambda *_, **__: io.StringIO(json.dumps(payload))}
+    exec(stats_probe(), namespace)
+    line = capsys.readouterr().out.strip()
+    assert line.startswith("LSB-STATS ")
+    assert json.loads(line.removeprefix("LSB-STATS ")) == {
+        "preprocess_errors": 0,
+        "statements": [["UPDATE", None], ["VACUUM", "25001"]],
+    }
+    assert work.sent[0] == "SET x = 1" and work.sent[-1] == "ROLLBACK"
+    # A copy of its own from the template, any backend on it ended before each drop.
+    assert (
+        admin[0].startswith("SELECT pg_terminate_backend") and "'orchard_ledger_stats'" in admin[0]
+    )
+    assert admin[1:3] == [
+        'DROP DATABASE IF EXISTS "orchard_ledger_stats"',
+        'CREATE DATABASE "orchard_ledger_stats" WITH TEMPLATE "orchard_ledger_template"',
+    ]
+    assert admin[-1] == 'DROP DATABASE IF EXISTS "orchard_ledger_stats"'
 
 
 def test_statement_kinds_name_keywords_only() -> None:

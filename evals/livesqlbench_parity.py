@@ -8,8 +8,11 @@ with upstream's evaluator, on the server, once the gold answers are in the tasks
             LiveSQLBench-CLI/adapters/livesqlbench/template/tests/{test.sh,evaluator.py} with
             evaluation/src/ as its evaluator_src/, in an image of upstream's verifier environment:
             python:3.10-slim, postgresql-client, upstream's requirements.txt). The oracle is (a)
-            on our side: every task must score 1. Parity: both sides' rewards must agree on every
-            case. Writes OUT/reports/parity.json and prints the same summary.
+            on our side, query and management tasks alike (ticket 168): a gold our side does not
+            score 1 must score 0 upstream too, for the same reason (`same_reason`; a gold that
+            cannot run in a transaction fails on both). Parity: both sides' rewards must agree
+            on every case, but for an infrastructure failure of both (`infra_failed`). Writes
+            OUT/reports/parity.json and prints the same summary.
     stats   for every generated management task with a gold answer (ticket 168): its gold SQL
             run in one rolled-back transaction, a savepoint before each statement, on a
             throwaway copy of its database, counting the statements that cannot run in a
@@ -249,6 +252,10 @@ def same_reason(scored: "Scored") -> bool:
         return False
     flags = set(scored.upstream.flags)
     if scored.ours.error == OUR_IN_TRANSACTION and "active_sql_transaction" not in flags:
+        return False
+    # Upstream starts the test cases only after the prediction ran; their own queries' errors
+    # log the same lines, so a prediction error is the same reason only with no test started.
+    if category == "predicted_error" and any(f.startswith("tests_passed_") for f in flags):
         return False
     return bool(SAME_REASON.get(category, frozenset()) & flags)
 
@@ -884,7 +891,9 @@ def admin(*statements):
 
 
 drop = q.SQL("DROP DATABASE IF EXISTS {}").format(q.Identifier(work))
+# A probe killed on its timeout may leave its backend on the copy: end it before the drop.
 admin(
+    q.SQL(terminate).format(q.Literal(work)),
     drop,
     q.SQL("CREATE DATABASE {} WITH TEMPLATE {}").format(
         q.Identifier(work), q.Identifier(base + "_template")
@@ -911,7 +920,8 @@ def stats_probe() -> str:
     upstream runs it), then `transaction_counts` on its gold SQL; prints one line of counts."""
     return "\n\n".join(
         [
-            "import contextlib\nimport re",
+            # What the two functions' bodies and annotations name (3.12 evaluates the latter).
+            "import contextlib\nimport re\nfrom typing import Any",
             inspect.getsource(statement_kind),
             inspect.getsource(transaction_counts),
             STATS_DRIVER,
