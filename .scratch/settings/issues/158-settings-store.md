@@ -1,6 +1,6 @@
 # 158 — 设置存储：sqlite、迁移、四层作用域、播种、生效设置解析、改动记录
 
-Status: in-review
+Status: done
 Blocked by: product-config 143, product-config 144, 157
 Spec: ../spec.md（Implementation Decisions"设置的两类键（S7）""作用域与权限"的作用域部分"临时覆盖（S4）"的解析部分"存储与审计（S9）"）
 Claimed by: claude-code (opus 5.5), 2026-11-28
@@ -264,3 +264,4 @@ Branch: worktree-158-settings-store
     - When every server is mounted, strict is still off, so whether claude.ai connectors or user-plugin MCP servers also load stays 未确认, as in 147.
     - Going fully strict is a decision for an alignment session about that acceptance test.
 - 2026-11-28（主会话）：按条件开 strict 接受（"主会话定"第 7 条已改）；超出 Authority 的 `agent.py`（`build_options`）和 `external_mcp.py` 接受。
+- 2026-11-28（主会话）：退回第 2 轮核查：CI 绿、Codex 当前 head 无新意见（`c3fa947`）。PR #162 squash 合并（`90d25e4f67ce9bb6cde414a3f3a1eac601df4b58`）。Status done。
