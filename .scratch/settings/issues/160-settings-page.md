@@ -108,8 +108,8 @@ Branch: worktree-160-settings-page
 
 ## Ledger
 
-- Attempts: 1
-- Review rounds: 2
+- Attempts: 2
+- Review rounds: 3
 - Model spend: $0
 
 ## Comments
@@ -204,3 +204,87 @@ Branch: worktree-160-settings-page
 - 2026-11-28（主会话）：PR #169 CI 绿；Codex 1 条 P2，加进第 1 轮。**退回（第 1 轮）：在原分支 `worktree-160-settings-page` 上接着修**：上一条 Comment 的前端 1–5，加：
   6. **带点的名字的键过设置 API 丢了边界**（`src/data_agent/web/app.py:452` 附近）：`[mcp.servers."gh.mirror"]` 这种合法配置，`Key` 转成字符串后 `gh.mirror` 的边界没了；GET 标为可编辑，保存返回的键（如 `mcp.servers.gh.mirror.allowedTools`）时交给 `Access.can_edit` 的是普通字符串，`node_at` 拆成别的段，403。这类 MCP 服务器在设置页改不了也重置不了。API 里保留键的段（如返回时用 TOML 风格的带引号写法 `mcp.servers."gh.mirror".allowedTools`，或单独给 `parts` 数组），收到后先还原成 `Key` 再做权限检查和存储；前端照传。配修复前会失败的测试（GET 后原样 PUT 带点名字的键成功）。
   - 先 merge origin/main（161 已合入，`web/app.py`、`docs/deploy.md` 可能冲突，两边行为都保留）。
+- 2026-11-29（工单 agent，退回第 1 轮；`c1f6907`…`2a2677a`）：
+  - 2026-11-29 (ticket agent; returned round 1; branch `worktree-160-settings-page`, `c1f6907`…`2a2677a`):
+
+    **Merge.** Merged origin/main into the branch (`c1f6907`). The only conflict was the import block of `web/app.py`; I kept both sides. Main's git refresh is unchanged.
+
+    **The 6 returned items:**
+    1. **List edits wiped by saving another key** (`c448ede`). The text box now reloads only when the value's text changes, not on every save answer. Test: `SettingsPage.dom.test.ts` "a list's edit not yet saved stays…", which failed before.
+    2. **Network box wording** (`c448ede`). The label now reads "(off in the settings here)", and the comments on `askedNetwork` and `NetworkBox` say "effective settings"; `NewRun.test.ts` checks the new text.
+    3. **Accessibility** (`c448ede`):
+       - Save and Reset have an `aria-label` that names the key;
+       - the read-only reason is also on the page as screen-reader text (`sr-only`);
+       - the lock icon has `role="img"`.
+
+       Tested.
+    4. **History times in UTC** (`c448ede`). The time is converted through `Date` and shown with "UTC". The test uses a `+01:00` time and failed before.
+    5. **Optional items** (`c448ede`, `0ee05a6`):
+       - **Return address.** The kept address is still taken on every load, but used only when the page landed on is the site's root `/`, where Slack's callback always sends the person. Any other address the person opens is not redirected. The Comment asked to clear it when `/api/me` succeeds instead. Known gap: opening `/` itself after giving up a Slack sign-in still goes to the old address.
+       - **`act(...)` warnings.** Fixed in `Conversation.dom.test.ts`, `NewRun.dom.test.ts`, `SettingsPage.dom.test.ts` and `SignIn.dom.test.ts`. The full web suite now shows 0 of them.
+    6. **Keys with a dot in a name** (`c448ede`):
+       - The API now writes a key with TOML quoting where needed (`key_text`, e.g. `mcp.servers."gh.mirror".allowedTools`).
+       - Write, Reset and "use the file's values" turn the key back into its parts (`key_of`) before the permission check and the store. A key that isn't in that exact form gets 422.
+       - Mismatches and errors give the key with its parts too.
+       - Test `test_a_key_through_a_name_with_a_dot_is_written_as_the_page_got_it`: GET, then PUT, use-file and Reset with the exact key from GET; the old unquoted form gets 403, a broken one 422. It failed before (KeyError).
+       - **The Codex premise only half holds.** `data-agent web` refuses an MCP server name with a dot at startup (`cli.serve_web` → `config_mcp` → `external_mcp.check_server`). Real run: `[mcp.servers."gh.mirror"]` → `data-agent web: error: [mcp]: MCP server 'gh.mirror': a name has only letters, digits, '-' and '_'`. So the dotted MCP write is reached only through `create_app` in the unit test. Model names can hold dots (`[models."gpt-4.1"]`), and their rows now show with quoting.
+
+    **Real run** (local server, `data-agent web --config /tmp/da160/r1/config.toml` with `[models."gpt-4.1"]`):
+    - GET → `models."gpt-4.1".input_price deployment False`; the `roles.main` choices include `gpt-4.1`.
+    - PUT `roles.main=gpt-4.1` → `[('roles.main', 'gpt-4.1', 'org')]`.
+    - PUT `models."gpt-4.1".input_price` → `{"detail":"you may not change models.\"gpt-4.1\".input_price in org"}`.
+    - PUT key `limits.effort # x` → `{"detail":"limits.effort # x: not a key"}`.
+
+    **Browser check** (Playwright, built UI, local server, `2a2677a` code), with `args = ["--header", "Accept: application/json,text/plain"]`:
+    - The editor shows one item per line, and an unchanged Save keeps the value as `["--header","Accept: application/json,text/plain"]`.
+    - While a delayed write was on its way, Save on `limits.effort` was disabled; it was enabled again after the answer.
+    - Screenshot: `/tmp/da160/shots/settings-list-one-per-line.png`.
+
+    **Found during the merge check (`2a2677a`).** `data-agent web` gives the app its config with the git values already pulled. So the settings page showed the pull's local path for a git-valued key (e.g. `skills.dirs`). Saving it unchanged wrote that path into the store, which a later pull's cleanup may delete, and created a false mismatch. Probe before the fix:
+    - `PUT unchanged: 200 [['/tmp/…/pull/skills']] [{'key': 'skills.dirs', 'file': ['git+https://…'], 'db': ['/tmp/…/pull/skills']}]`
+
+    Fix in `app.py` (`written`, the same rule as `config.with_pulls`): a value that is the files' pulled value shows as its git value as written. Saving it unchanged now gets the store's 422 ("a git source is set only in the deployment's config files"), and nothing is stored. Test: `test_a_git_value_shows_as_written_and_is_not_saved_as_its_pull`, which failed before.
+
+    **Checks:**
+    - `make check` (one copy, at `c448ede`'s code, output in `runs/make-check-160-r1.txt`): ruff and format clean, basedpyright `0 errors, 0 warnings, 0 notes`, pytest `4361 passed, 3 skipped, 92 deselected, 3 xfailed`, web `Test Files 38 passed, Tests 507 passed`.
+    - After `0ee05a6` and `2a2677a`, I didn't run full pytest again (memory is tight). I re-ran:
+      - `pnpm --dir web test` → `38 passed / 509 passed`, 0 `act` warnings;
+      - `pnpm --dir web typecheck` → 0 errors;
+      - ruff, format and basedpyright → clean;
+      - `uv run pytest tests/acceptance/test_settings_api.py tests/acceptance/test_settings_seed.py tests/test_web_settings.py -v` → 24 passed, including all 5 tests that used to be marked `TICKET_160` (output in `runs/accept-160-r1.txt`).
+
+    **Reviews:**
+    - `da-review main` (Codex) raised 2 P2s, both on the frontend; both are right and both are fixed in `0ee05a6`, with tests:
+      - Lists were edited joined by commas, so an item holding a comma came back as several items. They are now edited one item per line, kept exactly as written, including empty items; only a final newline is dropped.
+      - Two saves at once let an older layer snapshot overwrite a newer one. The page now makes one change at a time: all Save, Reset and "use the file's values" buttons are disabled while one is on its way.
+    - `eng:code-review main`, Standards: no hard violations. Judgement calls:
+      - Fixed:
+        - a comment on the `key_of` parse;
+        - `here()` computed twice in `App.tsx`;
+        - error keys now go through the same parts lookup as mismatches.
+      - Not fixed, with reasons:
+        - Keys sent as a list of parts instead of a TOML string: contract 6 pins `key` as a string.
+        - `Mismatch.key` and `Change.key` are plain dotted strings (158's types, outside Authority). Mismatches and errors are mapped back through the layer's own keys. History still shows `mcp.servers.gh.mirror…` unquoted; that is display only.
+        - The return address assumes Slack lands on `/`, matching the server's hardcoded `RedirectResponse("/")`; it is in the docstring.
+        - No test for `utcText`'s fallback on a time it can't read.
+        - The read-only reason is both a `title` and `sr-only` text; I kept the tooltip for sighted users.
+    - `eng:code-review main`, Spec: items 1–6 done and Authority respected; nothing missing beyond the item 5 gap above.
+    - Not reviewed again:
+      - `0ee05a6` (list editor and one change at a time): frontend, for the main session's clean-context Opus review.
+      - `2a2677a`: a backend change (`written`) plus the list's empty items.
+
+    **Known limit, for the main session:** the store takes MCP server names the runtime refuses (`mcp.servers.bad__name.command` → 200 even before this round); now a dotted name (`mcp.servers."x.y".command` → 200) joins them. Checking names belongs to 158's store (`checked_value`), not `app.py`. Suggest a follow-up ticket.
+
+    **Implementer choices** (to record in `decisions.md`):
+    1. Keys go over the settings API as TOML-quoted dotted keys, checked strictly both ways; any other form gets 422.
+    2. List settings are edited one item per line, kept exactly as written.
+    3. One change at a time per settings page.
+    4. The return address is used only when the page loads at `/`, instead of being cleared when `/api/me` succeeds.
+    5. A git-valued key shows its git value as written, not the pull's path.
+
+  ---
+- 2026-11-29（主会话）：实现者自定 1–5 接受（`decisions.md`"主会话定"第 20 条）；存储收下运行时会拒的 MCP 服务器名进后续清单。新前端提交另派 Opus 审。
+- 2026-11-29（主会话）：第 1 轮前端由上下文干净的 Opus 子 agent 复审（`cf2cdc8..2a2677a`）：返回的 1–6 都修好、都有修复前会失败的测试，一次只改一处的锁不会卡住；无 must-fix。第 2 轮（最后一轮）要修的前端项（等 Codex 当前 head 的意见一起）：
+  1. **should-fix**：列表最后一项是空串时丢掉（`web/src/settings-page/model.ts:77-78`、`:86`）：`editText(['a', ''])` 得 `'a\n'`，`parseValue` 去掉末尾空行回来成 `['a']`，原样保存就悄悄改了值；只有空串或空白项的列表（`['']`、`[' ']`）被 `:61` 的 `trimmed === ''` 分支变成 `[]`。`editText` 在最后一项是空串时多加一个换行，列表在文字有换行或非空时不走 trim 捷径；加 `['a', '']`、`['']`、`[' ']` 的往返测试。
+  2. 可选：只读原因的 `title` 和 `sr-only` 可能被读两遍（`SettingsPage.tsx:308-312`），去掉 `title` 或用 `aria-describedby`；列表编辑框高度封顶约 8 行（`:355`）。
+- 2026-11-29（主会话）：Codex 在 `2a2677a` 上无新意见。**退回（第 2 轮，最后一轮）：在原分支上修上一条 Comment 的第 1 条（可选第 2 条）**；先 merge origin/main。
