@@ -185,33 +185,10 @@ def toml_string(value: str) -> str:
     return json.dumps(value, ensure_ascii=False)
 
 
-def asset_sections(db_assets: Path, db: str) -> str:
-    """A database's public assets as upstream's baseline prompt gives them (LiveSQLBench
-    baseline/src/prompt.py `assistant_prompt` and prompt_generator.py `load_db_data_if_needed`,
-    MIT, written anew): the schema file as it is, the column meanings with their keys lower-cased,
-    and the knowledge base as a list of `id`, `knowledge`, `description` and `definition`, one
-    entry per knowledge name (upstream keys a dict by name, so a repeated name keeps its first
-    place and its last record), each `json.dumps(..., indent=2)` under upstream's headings."""
-    base = db_assets / db
-    schema = (base / f"{db}_schema.txt").read_text(encoding="utf-8")
-    raw = json.loads((base / f"{db}_column_meaning_base.json").read_text(encoding="utf-8"))
-    meanings = {str(k).lower(): v for k, v in raw.items()}  # pyright: ignore[reportUnknownVariableType, reportUnknownArgumentType, reportUnknownMemberType]
-    by_name = {r["knowledge"]: r for r in read_jsonl(base / f"{db}_kb.jsonl")}
-    visible = ("id", "knowledge", "description", "definition")
-    knowledge = [{k: r[k] for k in visible if k in r} for r in by_name.values()]
-    return (
-        f"# Database Schema:\n{schema}\n\n"
-        f"# Column Meanings:\n{json.dumps(meanings, indent=2)}\n\n"
-        f"# External Knowledge:\n{json.dumps(knowledge, indent=2)}\n\n"
-    )
-
-
-def instruction(record: Mapping[str, Any], db_assets: Path | None = None) -> str:
+def instruction(record: Mapping[str, Any]) -> str:
     """The task text: the database, the question and the public assets, and upstream's answer
     format (README_TASK.md); nothing about how to solve it (spec U10), and no `conditions`,
-    `external_knowledge` or credential. With `db_assets` (ticket 139, spec D3) the assets' content
-    from there (`asset_sections`) also follows the files' list; without it the text is the one
-    before that ticket, byte for byte. A `Management` record's text asks for the statements that
+    `external_knowledge` or credential. A `Management` record's text asks for the statements that
     make the asked change, in the same `pred.json` format (upstream evaluator.py reads
     `predicted_sql` for both categories), and does not ask the agent to run them (ticket 168
     Context 2: its tools are read-only)."""
@@ -222,7 +199,6 @@ def instruction(record: Mapping[str, Any], db_assets: Path | None = None) -> str
         f"- `/app/db_assets/{db}_schema.txt`: its schema and sample rows\n"
         f"- `/app/db_assets/{db}_column_meaning_base.json`: what its columns mean\n"
         f"- `/app/db_assets/{db}_kb.jsonl`: the knowledge base about the database\n\n"
-        + ("" if db_assets is None else asset_sections(db_assets, db))
     )
     if record.get("category") == MANAGEMENT:
         return (
@@ -357,7 +333,6 @@ def write_task(
     answer: Mapping[str, Any] | None,
     db_assets: Path,
     *,
-    inline_assets: bool = False,
     source: str = SOURCE,
 ) -> Path:
     iid, db = str(record["instance_id"]), str(record["selected_database"])
@@ -382,9 +357,7 @@ def write_task(
     blob = "\n\n".join(str(s) for s in preprocess if str(s).strip())  # pyright: ignore[reportUnknownVariableType, reportUnknownArgumentType]
     (environment / "db_init" / "preprocess.sql").write_text(blob + "\n")
     (environment / "docker-compose.yaml").write_text(compose(db))
-    (task_dir / "instruction.md").write_text(
-        instruction(record, db_assets if inline_assets else None)
-    )
+    (task_dir / "instruction.md").write_text(instruction(record))
     (task_dir / "task.toml").write_text(task_toml(record, answer is not None, source))
     tests = task_dir / "tests"
     tests.mkdir()
@@ -405,7 +378,6 @@ def generate_tasks(
     out: Path,
     *,
     write_password: str,
-    inline_assets: bool = False,
     categories: Sequence[str] = (QUERY,),
     source: str = SOURCE,
 ) -> list[Path]:
@@ -432,10 +404,6 @@ def generate_tasks(
     `[verifier] env`, which Harbor resolves from the host when verifying; no task file holds it
     (checked here). The agent's container (`environment/`, `[environment] env`) gets neither it,
     nor that variable's name, nor upstream's default `123123` (spec U6).
-
-    `inline_assets` (ticket 139, spec D3; off by default) also writes the assets' content into
-    each instruction (`asset_sections`), the files staying where they are; every other file of
-    the task is the same as with it off.
     """
     if not write_password:
         raise ValueError("write_password is empty")
@@ -447,7 +415,6 @@ def generate_tasks(
             record,
             hidden.get(str(record["instance_id"])),
             db_assets,
-            inline_assets=inline_assets,
             source=source,
         )
         for record in category_records(read_jsonl(public), categories)

@@ -557,9 +557,8 @@ fi
 
 echo "benchmarks: ready. data-eng-bench: --tasks-dir ../da-benchmarks/data-eng-bench/tasks;" \
   "DAB: --dab-root ../da-benchmarks/DataAgentBench;" \
-  "LiveSQLBench: --tasks-dir ../da-benchmarks/livesqlbench/tasks (query and management), or" \
-  "../da-benchmarks/livesqlbench/tasks-inline for its query tasks with the assets in the" \
-  "instructions; LiveSQLBench Full: --tasks-dir ../da-benchmarks/livesqlbench-full/tasks" \
+  "LiveSQLBench: --tasks-dir ../da-benchmarks/livesqlbench/tasks (query and management);" \
+  "LiveSQLBench Full: --tasks-dir ../da-benchmarks/livesqlbench-full/tasks" \
   "(paths from the repo, where runs start)"
 EOF
 }
