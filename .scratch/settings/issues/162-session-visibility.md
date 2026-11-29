@@ -1,6 +1,6 @@
 # 162 — 会话查看权限：运行详情页和运行列表按 S8 检查
 
-Status: in-progress
+Status: in-review
 Blocked by: 158, 159, 161
 Spec: ../spec.md（Implementation Decisions"会话查看（S8）"）
 Claimed by: Claude Code (Opus 5.5) 2026-11-28
@@ -85,8 +85,8 @@ Branch: worktree-162-session-visibility
 
 ## Ledger
 
-- Attempts: 1
-- Review rounds: 2 (da-review 1 fix, eng:code-review 1 fix)
+- Attempts: 2
+- Review rounds: 2（第 1 轮：da-review 1 次修复、eng:code-review 1 次修复；退回第 1 轮：一轮修复 `d4c7788` + `198f018`；合入 160 后 da-review 复审无问题）
 - Model spend: $0
 - Outcome: —
 
@@ -248,3 +248,34 @@ Final `make check` is running; I'll commit and write up once it finishes.
     - 部署后的真实检查步骤和上一条 Comment 一样（频道成员看得到、非成员被拒、管理员能看私聊），另外可以试：频道成员取消对话时，响应里只有他能看的轮。
 
 - 2026-11-29（主会话）：规则 3 的范围变化（有登录时非网页建的对话一律只读；local 模式不变）接受（`decisions.md`"主会话定"第 21 条补）。160 已合入（PR #169）。**接着做：合并 origin/main、解冲突**（160 的设置 API、登录页、`/api/options` 与本工单的可见性规则两边都保留），并删掉 `docs/deploy.md` 里"162 合入前 cloud 部署不要接 Slack 登录"那一段（本工单验收标准）。不算退回轮次。
+- 2026-11-29（工单 agent，合入 160 之后）：
+  - **提交**：
+    - `1fc5894`：merge origin/main（`b83470c`，含 160 的 PR #169）。
+      - 没有冲突，git 自动合并。
+      - `src/data_agent/web/app.py` 里两边的行为都在：
+        - `submit` 同时传 160 的 `where=where_of(person)` 和 162 的 `owner=person`；
+        - `send` 用 160 的 `where_of(person)` 定设置，前面先过 162 的 `check_conversation(..., sending=True)`；
+        - `/api/runs`、`/api/runs/{id}/events`、`/api/runs/{id}/cancel`、`/api/conversations*` 都还经过 `Viewing`、`check_run`、`shown`。
+    - `426da4a`：删掉 `docs/deploy.md` 里"**162 合入前 cloud 部署不要接 Slack 登录**"那一段（2 行），验收项完成。
+  - **160 的 `/api/options` 和设置 API 不受 S8 管，没加规则也没加测试**：
+    - S8 的原文（spec"会话查看（S8）"）只管会话，也就是运行详情页和运行、会话列表。
+    - `/api/options`（`app.py:789`）不带运行 id，只读本人作用域的生效设置（`where_of(identity)`），返回数据源名、任务类型、配置摘要和 `network_default`，不含任何运行或会话内容。
+    - `/api/settings`、`/api/settings/history`、`/api/settings/use-file` 管的是设置的层，谁能读、谁能改由 S1、S5 决定（160 的 `may_read`、`check`），也不含运行内容。
+    - 应用里所有带运行或会话内容的路由，都已在 162 的检查之下。
+  - **`make check`**（`/tmp/claude-162/check6.txt`，跑在合并后的代码上）：exit 0。
+    - ruff：`All checks passed!`。
+    - basedpyright：`0 errors, 0 warnings, 0 notes`。
+    - pytest：`4386 passed, 3 skipped, 92 deselected, 1 warning in 782.24s`，没有 xfailed，也没有 XPASS（`grep -c XPASS` 得 0）。
+    - web：`Test Files 38 passed (38)`，`Tests 511 passed (511)`。
+  - **`uv run pytest tests/acceptance/test_settings_*.py tests/test_web_settings.py -q -rxX`**：`109 passed`。
+    - 8 个 `test_settings_*.py` 里已经没有 xfail 标记，只有 docstring 里还提到。
+    - `git diff main...HEAD --stat -- tests/acceptance tests/fixtures` 只有 `test_settings_sessions.py` 的 7 行删除。
+  - **da-review main**（`/tmp/claude-162/review3.txt`，审的是 `426da4a`，范围包括 `d4c7788`、`198f018` 和合并部分）：
+    - 结论原文：`No actionable regressions were found against the specified merge base and ticket requirements.`
+    - Codex 自己在内存里跑了检查，结果 PASS：迁移、`run_entries` / `thread_entries` 批量查询（含超过 1200 个 id）、所有者和管理员的可见性。
+    - `da-review` 不能传自定义提示词，所以"重点看哪几处"没法交给它，它审的是对 main 的全部 diff。
+  - **eng:code-review**：这一步没有重跑。合并没有冲突，这轮的代码改动只有 deploy.md 删的那一段。
+  - **给主会话**：
+    - `SCHEMA_VERSION` 是 4，别的分支加迁移时要重新编号。
+    - 部署后的真实检查照前一条 Comment 做：频道成员看得到、非成员被拒（403）、管理员能看私聊、取消对话的响应里只有本人能看的轮。
+    - 160 合入后，cloud 部署可以接 Slack 登录了。
