@@ -1,11 +1,11 @@
 # 170 — 产品功能：试运行写操作工具；LSB 里写库凭据只在隔离的一侧（spec D）
 
-Status: ready-for-agent
+Status: in-progress
 Blocked by: 167、168
 依赖说明：层用 167 在 `lsb/sources.toml` 里定的固定数据源名和 `--layer`（167 Context 1、8）；方案 B 要改 167 拥有的 `compose()`，在 167 合入之后改；镜像改动在 168 之后，两次镜像改动各自合入后由主会话各重建一次（spec "主会话已定" 6）。和 169 改同一处 `SOURCE`（`src/data_agent/config.py:224-238`）和 `docs/setup.md` 的 `[sources]` 段：后合入的那张先合 main 再审查（spec "主会话已定" 23）。行号按 2026-11-29 的 main，以函数名为准。
 Spec: ../spec.md
-Claimed by: —
-Branch: —
+Claimed by: claude (worktree 170-trial-write-tool)
+Branch: worktree-170-trial-write-tool
 
 ## 已定（原"待人定"，人 2026-11-29 确认；两种方案的段落都留着，B 是回退）
 
