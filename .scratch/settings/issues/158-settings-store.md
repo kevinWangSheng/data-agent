@@ -99,10 +99,10 @@ Branch: worktree-158-settings-store
 
 ## Ledger
 
-- Attempts: 1
-- Review rounds: 2
+- Attempts: 2
+- Review rounds: 4 (2 on this return: da-review, eng:code-review)
 - Model spend: $0
-- Outcome: —
+- Outcome: return round 1 fixed, merged with main, reviewed
 
 ## Comments
 
@@ -174,3 +174,45 @@ Branch: worktree-158-settings-store
   1. **选择列表没展开就校验**（`src/data_agent/settings/resolve.py:281` 附近）：`chat.sources = ["${SOURCE_NAME}"]`、`SOURCE_NAME=shop` 时加载器已展开成 `["shop"]`，这里却拿未展开的 `${SOURCE_NAME}` 去比登记的名字、拒绝运行；`resolve(config, None)` 就能复现，只用文件的合法配置起不来。`chat.mcp` 的内联选择同理。改成校验展开后的值；配修复前会失败的单元测试。
   2. **设置改坏后连引导消息也被拒**（`src/data_agent/web/conversations.py:115` 附近）：回合运行中把设置改成解析失败的值（如存的预算高于 `policy.max_budget_usd`），之后的引导消息在到达"有回合在跑"的判断前就被拒，而在跑的回合仍用原来合法的配置。先判断是不是引导，再为新回合解析设置；联网请求的校验保留。配修复前会失败的单元测试。
   - 先 merge origin/main（147、165、153 已合入）。
+- 2026-11-28 (claude-code opus 5.5) — **Return round 1**
+  - **Merge of origin/main**
+    - Conflicts in 5 files: `cli.py`, `config.py`, `web/app.py`, `web/launcher.py` and `tests/test_web_trace.py`. Both sides' behaviour is kept:
+      - `create_app` takes both `store` and `admin_token`;
+      - `run_config` runs `check_mode` and then `loaded`;
+      - `web_store` sits beside 153's `web_host` and `is_loopback`;
+      - `config_args` takes 165's `written()` of the resolved settings, so store-layer values, which have a non-default source, still reach the run file.
+    - My own test `test_the_form_and_a_conversations_turn_get_the_stores_value_at_their_start` asserted `server.port == 8765`, a code default that `written()` now leaves out. The test now writes `port = 8770` in the file. This is my unit test, not an acceptance test.
+    - **Where 147 and 158 met:** with `mcp.claude_code_config` on, `chat.mcp` did not close the user's Claude Code servers. Worse, `opened()` dropped the narrowing table of a closed one, so that server would have mounted with every tool. Fixed (`16fa1b4`):
+      - `cli.open_servers` now filters the file servers and the Claude Code servers by `chat.mcp`;
+      - a `chat.mcp` name is unknown only when the file and the Claude Code config both lack it;
+      - `resolve` skips its inline-only `chat.mcp` check when `claude_code_config` is on.
+      - Test: `test_run_mounts_only_the_claude_code_servers_chat_mcp_opens`.
+    - 166 merged cleanly.
+  - **Fix 1: selections checked after expansion** (`a80d8d0`)
+    - `resolve` checks `chat.sources` and `chat.mcp` against their expanded values: the loader's value for an unchanged key, otherwise a guarded `expand`.
+    - A message's override narrowing now also compares expanded names on both sides.
+    - Test: `test_a_selection_is_checked_as_its_references_expand`. It failed before the fix with `no data source '${SOURCE_NAME}'`.
+  - **Fix 2: a steer comes before resolving** (`a80d8d0`)
+    - In `Conversations.send`, under the lock, the steer branch now comes before `launcher.settings()`. A stored value the policy refuses blocks only the next new turn (400).
+    - Test: `test_a_steer_reaches_the_running_turn_after_the_settings_break`. It failed before the fix with a 400.
+  - **Evidence**
+    - `make check` at `1f8ab7c` passed (exit 0): ruff "All checks passed!", basedpyright 0 errors, pytest **4084 passed, 3 skipped, 82 deselected, 56 xfailed**, web 465 passed.
+    - After the nit commit `a562eee` I re-ran only ruff, format, basedpyright and the settings files (`tests/test_settings_runs.py`, `tests/test_settings_store.py`, the three acceptance settings files): 90 passed, 1 xfailed. The xfail is 160's test.
+    - `git diff main...HEAD -- tests/acceptance tests/fixtures | grep '^[-+]' | grep -v '^[-+][-+]'` shows 0 added lines.
+  - **Review 1, `da-review main` (Codex): 3×P2, all real, all fixed in `5efa85e`, each with a test that failed first**
+    1. A steer asking for the network was checked against the server's switch. A turn the store had given the network got a 409. Now `Running.network` records the turn's own network and the steer is checked against it (409 message `STEER_NETWORK_OFF`).
+    2. A file's `roles.main` equal to `DATA_AGENT_MODEL` got no `overridden` entry, so seeding skipped it and `use_file` deleted the override. Added `EffectiveConfig.under_env`, which records the file's value whether or not the environment changes it; `overridden` (what the warnings read) is that set filtered to changed values, so its contents are unchanged. Test: `test_seeding_and_using_the_file_keep_a_value_the_environment_repeats`.
+    3. A stored role whose `${VAR}` is unset raised a bare KeyError, which could stop the server at startup or give a 500. It now goes through the guarded expansion and becomes a `SettingsError` naming the key. Test: `test_a_stored_role_whose_variable_is_unset_is_refused_naming_it`.
+  - **Review 2, `eng:code-review main` (Standards + Spec, fresh context): nothing blocking**
+    - Fixed in `a562eee`:
+      - `check_policy` no longer takes the `environ` it stopped using;
+      - the "disabled" error names the expanded model;
+      - `expanded()` returns None for an unset key, which removes the three repeated guards.
+    - Not fixed, with reasons:
+      - **Same fact in `overridden` and `under_env`:** the reviewer marked it defensible. The warnings read the changed ones and seeding reads all of them; folding them together would change what 145's warning reads.
+      - **`under_env` touches 143's loader body:** the merge result is unchanged (same raw, sources, `overridden`, text and hash); it only keeps one more fact. It was the smallest fix for Codex's #2.
+      - **`Running.network` and the steer 409 are outside "which config a run gets":** this is how fix 2 was carried out. A steer is now checked against the running turn's own network instead of the store, which is the behaviour the return asked for.
+- 2026-11-28（主会话）：`under_env` 碰了 143 加载器（合并结果不变）、`Running.network` 和引导的 409 两处接受。
+- 2026-11-28（主会话）：退回第 1 轮核查：Codex 在 `a562eee` 上 1 条新 P2（另两条是已修的旧意见）。**退回（第 2 轮，最后一轮）：在原分支 `worktree-158-settings-store` 上接着修**：
+  1. **`chat.mcp` 取消选择的 Claude Code 服务器仍会被 CLI 自己加载**（`src/data_agent/cli.py:692` 附近、`agent.py` 的 `build_options`）：只要留下一个 Claude Code 服务器，`strict_mcp_config` 就是 False，147 实测过这时 CLI 会自己读 `~/.claude.json` 的全部服务器，取消选择的那些照样起来、暴露工具（运行的元数据里却没有）。现有测试只看 `external.claude_code`，抓不到。先用打包的 CLI 实测（$0，假 HOME 里放两个 Claude Code 服务器、只显式传一个）：`strict_mcp_config = True` 加显式传入选中服务器的配置时，选中的能用、没选中的不起。实测成立就改成总是 strict（显式传选中的配置），并改 `decisions.md`"主会话定"第 7 条的说明由主会话做（在回复里写明实测结果）；实测不成立就停下交回、写清 CLI 的行为。配一个看到 CLI 实际会话里服务器集合的测试（或实测记录）。
+  - 先 merge origin/main。
