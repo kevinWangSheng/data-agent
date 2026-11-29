@@ -922,11 +922,18 @@ def test_a_web_run_reads_its_settings_and_source_under_the_lock(
         held.append(("check", launcher.lock.locked()))
         return check(*args)
 
+    network_for = launcher.network_for
+
+    def locked_network_for(*args: Any) -> Any:
+        held.append(("network_for", launcher.lock.locked()))
+        return network_for(*args)
+
     monkeypatch.setattr(launcher, "settings", locked_settings)
+    monkeypatch.setattr(launcher, "network_for", locked_network_for)
     monkeypatch.setattr(launcher, "check", locked_check)
     monkeypatch.setattr(launcher, "launch", lambda *args, **kwargs: argparse.Namespace(run_id="r"))
     assert launcher.submit("how many orders?", "query", "shop") == "r"
-    assert held == [("settings", True), ("check", True)]
+    assert held == [("settings", True), ("network_for", True), ("check", True)]
 
 
 def test_a_web_refresh_keeps_old_pulls_while_a_run_goes(

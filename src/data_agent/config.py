@@ -662,6 +662,11 @@ def is_git_key(key: str) -> bool:
     return git_kind(key) is not None
 
 
+def holds_git_value(key: str, value: Any) -> bool:
+    """Whether `value` on `key` is, or lists, a git value of a key that takes them."""
+    return is_git_key(key) and any(map(is_git_value, as_list(value)))
+
+
 def git_kind(key: str) -> Kind | None:
     """What the path of a git value on `key` must be (`GIT_KEY_KINDS`), None when `key` takes
     no git value."""
@@ -979,7 +984,7 @@ def with_pulls(config: EffectiveConfig, pulled: EffectiveConfig) -> EffectiveCon
     for key, value in config.raw.items():
         if not is_git_key(key):
             continue
-        if any(map(is_git_value, as_list(value))):
+        if holds_git_value(key, value):
             git[key] = value
         elif key in pulled.git and value == pulled.raw.get(key):
             # The files' value, which `pulled` already holds the paths of.

@@ -39,10 +39,9 @@ from data_agent.config import (
     EffectiveConfig,
     Key,
     Origin,
-    as_list,
     check_secret,
     file_value,
-    is_git_key,
+    holds_git_value,
     is_secret_key,
     is_settings_key,
     key_name,
@@ -50,7 +49,6 @@ from data_agent.config import (
     node_at,
     parts_of,
 )
-from data_agent.git_sources import is_git_value
 
 SCHEMA_VERSION = 2
 ORG = "org"
@@ -199,7 +197,7 @@ def check_no_git(key: str, value: Any) -> None:
     the server pulls only the deployment's config files' git values (ticket 154), so a store
     layer of any scope sets none. The files' own, which the org layer is seeded with and
     `use_file` takes back, are not set through here."""
-    if is_git_key(key) and any(map(is_git_value, as_list(value))):
+    if holds_git_value(key, value):
         raise SettingsError(
             f"{key}: a git source is set only in the deployment's config files, which the "
             "server pulls; the settings store takes a local path",
@@ -270,11 +268,10 @@ class Store:
         the schema, recorded as a change by `by`."""
         where = parse_scope(scope)
         key = dotted(key)
+        check_settings_key(key)
         if value is not None:
             check_no_git(key, value)
             value = checked_value(key, value, self.environ, f"settings store {scope}")
-        else:
-            check_settings_key(key)
         with self.writing() as con:
             self.write(con, where, scope, key, value, by)
 
