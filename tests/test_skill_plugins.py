@@ -242,21 +242,26 @@ def test_claude_code_servers_are_read_from_the_home_with_every_tool(tmp_path: Pa
     ]
 
 
-@pytest.mark.parametrize("referenced", [True, False], ids=["referenced", "literal"])
+@pytest.mark.parametrize("form", ["referenced", "literal", "template"])
 def test_a_claude_code_url_value_has_its_password_and_host_masked_in_events(
-    tmp_path: Path, referenced: bool
+    tmp_path: Path, form: str
 ) -> None:
     # Ticket 166: a server's connection error may quote the password or host alone.
     password = "pw-" + "Qz71"
     dotted = "mongodb://reader:" + password + "@db.example:27017/x"
     single = "postgres://reader:" + password + "@mongo-1:5432/x"
     values = {"DOTTED": dotted, "SINGLE": single}
-    if referenced:
-        servers = {"m": {"command": "m-mcp", "env": {k: "${" + k + "}" for k in values}}}
-        env = {"HOME": str(tmp_path), **values}
+    env = {"HOME": str(tmp_path)}
+    if form == "referenced":
+        server_env = {k: "${" + k + "}" for k in values}
+        env |= values
+    elif form == "literal":
+        server_env = values
     else:
-        servers = {"m": {"command": "m-mcp", "env": values}}
-        env = {"HOME": str(tmp_path)}
+        # The URL is written around a reference to its password.
+        server_env = {k: v.replace(password, "${PW}") for k, v in values.items()}
+        env["PW"] = password
+    servers = {"m": {"command": "m-mcp", "env": server_env}}
     write_claude_json(tmp_path, servers)
     external = with_claude_code(None, claude_code_config(env, {}))
     path = tmp_path / "events.jsonl"

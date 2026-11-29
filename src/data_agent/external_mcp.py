@@ -123,24 +123,25 @@ class ClaudeCodeServer:
 
     def secrets(self, env: Mapping[str, str]) -> list[str]:
         """What the event log masks: the values of the variables its config references, and its
-        literal `env` and `headers` values (a token pasted into `~/.claude.json`); of a value
-        that is a URL also its password and dotted host, as `ExternalServers.secrets` (ticket
-        166). Its single-label hosts are `ExternalServers.names`."""
+        `env` and `headers` values as the CLI expands them (a token pasted into
+        `~/.claude.json`, a URL built around `${PW}`); of a value that is a URL also its
+        password and dotted host (`url_secrets`, ticket 166). Its single-label hosts are
+        `ExternalServers.names`."""
+
+        def expand(match: re.Match[str]) -> str:
+            # `${NAME:-default}`: the CLI expands it to the default when NAME is unset or empty.
+            name, _, default = match.group(1).partition(":-")
+            return env.get(name) or default
+
         found: list[str] = []
         for key in ("env", "headers"):
             values = self.config.get(key)
             if isinstance(values, dict):
-                found += [v for v in values.values() if isinstance(v, str) and "${" not in v]
+                found += [REFERENCE.sub(expand, v) for v in values.values() if isinstance(v, str)]
         # The strings as the CLI reads them, not the JSON text (whose escapes no event holds).
         for text in config_strings(self.config):
-            for match in REFERENCE.finditer(text):
-                # `${NAME:-default}`: the CLI expands it to the default when NAME is unset or
-                # empty.
-                name, _, default = match.group(1).partition(":-")
-                found.append(env.get(name) or default)
-        for value in list(found):
-            password, host = url_parts(value)
-            found += [password, host if dotted(host) else ""]
+            found += [expand(match) for match in REFERENCE.finditer(text)]
+        found += [part for value in list(found) for part in url_secrets(value)]
         return [value for value in found if value]
 
 
@@ -219,17 +220,16 @@ class ExternalServers:
         for server in self.servers:
             values = list(server.variables.values())
             found += values
-            for value in values:
-                password, host = url_parts(value)
-                found += [password, host if dotted(host) else ""]
+            found += [part for value in values for part in url_secrets(value)]
             expanded = (*server.headers.values(), *server.env.values())
             found += [v for v in expanded if any(s in v for s in values)]
         found += self.claude_code_secrets
         return sorted({value for value in found if value})
 
     def names(self) -> list[str]:
-        """Single-label URL hosts (`mongo`, `db-1`), masked only as whole words
-        (`events.mask`), as the Postgres URL's are."""
+        """Single-label URL hosts (`mongo`, `db-1`) of the referenced values and of the Claude
+        Code servers' (`claude_code_secrets`), masked only as whole words (`events.mask`), as
+        the Postgres URL's are."""
         values = [v for server in self.servers for v in server.variables.values()]
         found = {url_parts(value)[1] for value in (*values, *self.claude_code_secrets)}
         return sorted(host for host in found if host and not dotted(host))
@@ -238,6 +238,13 @@ class ExternalServers:
 def dotted(host: str) -> bool:
     """A domain name or address, masked anywhere; a single-label host is masked as a word."""
     return "." in host or ":" in host
+
+
+def url_secrets(value: str) -> list[str]:
+    """Of a value that is a URL, its password and its dotted host (a server's error may quote
+    them alone); its single-label host is a name (`ExternalServers.names`)."""
+    password, host = url_parts(value)
+    return [part for part in (password, host if dotted(host) else "") if part]
 
 
 def url_parts(value: str) -> tuple[str, str]:
