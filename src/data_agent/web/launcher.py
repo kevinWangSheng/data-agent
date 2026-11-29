@@ -44,9 +44,10 @@ from data_agent.config import (
     with_pulls,
 )
 from data_agent.sandbox import Backend
+from data_agent.settings.access import Identity
 from data_agent.settings.resolve import Pinned, Where, opened, resolve
 from data_agent.settings.store import SettingsError, Store
-from data_agent.web.runs import RunsDir
+from data_agent.web.runs import RunsDir, web_thread
 from data_agent.web.sources import DataSource, check_layout, overlap, source_leaves
 from data_agent.workspace_guard import (
     is_credential,
@@ -288,8 +289,11 @@ class Launcher:
         config: str = PRODUCT_CONFIG,
         network: bool | None = None,
         where: Where | None = None,
+        owner: Identity | None = None,
     ) -> str:
-        """Checks the request, prepares the run's directories and starts it; returns its id. The
+        """Checks the request, prepares the run's directories and starts it; returns its id. With
+        `owner` (the person who asks on the web), the run is theirs in the session index
+        (`launch`). The
         run has the web tools and a sandbox with the network (`data-agent run --network`, tickets
         98 and 100) as `network_for` decides. Its layers, limits and effort are the server
         config's (ticket 144): the form picks no ablation. `config` stays for callers that still
@@ -334,7 +338,7 @@ class Launcher:
                 ]
                 return args, workspace
 
-            return self.launch(task, task_type, prepare).run_id
+            return self.launch(task, task_type, prepare, owner=owner).run_id
 
     def active(self) -> Running | None:
         """The run whose process is still going; a run seen to have exited is finished first.
@@ -348,12 +352,22 @@ class Launcher:
         return None
 
     def launch(
-        self, task: str, task_type: str, prepare: Prepare, conversation: str | None = None
+        self,
+        task: str,
+        task_type: str,
+        prepare: Prepare,
+        conversation: str | None = None,
+        owner: Identity | None = None,
     ) -> Running:
         """Starts a run, refused with 409 while another is going. Its directory is made first, so
         its events read as an empty list from the moment it is started; `prepare` fills it, then
-        the run is recorded and its process started. Nothing is left of a run that fails to start.
-        Called with the lock held."""
+        the run is recorded and its process started. Nothing is left of a run that fails to start
+        (but its entry in the session index, which names no run then). With `owner` (a run from
+        the web, settings details 5 and 15) and a store, the run goes into the session index
+        before its process starts, owned by that person's user scope (None: the admin token,
+        local mode), in the thread of its conversation or of its own (`web_thread`). A chat
+        platform's turn passes none: its adapter records it (ticket 161). Called with the lock
+        held."""
         current = self.active()
         if current is not None:
             raise Refused(409, f"run {current.run_id} is still going; one run at a time")
@@ -375,6 +389,14 @@ class Launcher:
         try:
             args, cwd = prepare(run_dir)
             self.runs.write_record(run_id, record)
+            if owner is not None and self.store is not None:
+                self.store.record_run(
+                    run_id,
+                    thread=web_thread(conversation or run_id),
+                    channel=None,
+                    owner=owner.personal_scope(),
+                    workspace=owner.workspace,
+                )
             process = self.start_run(args, cwd)
         except Exception:
             shutil.rmtree(run_dir, ignore_errors=True)

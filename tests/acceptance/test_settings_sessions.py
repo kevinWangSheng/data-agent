@@ -65,10 +65,6 @@ from settings_support import (
     stop_sessions,
 )
 
-TICKET_162 = pytest.mark.xfail(
-    strict=True, raises=AssertionError, reason="ticket 162: viewing runs is not checked yet"
-)
-
 UNKNOWN_RUN = "20261120T090000Z-cli00001"
 ALLOWED = (ALICE, BOB, EVE, ROOT, TELEGRAM_USER, DISCORD_USER)
 
@@ -184,7 +180,6 @@ SEES = {
 }
 
 
-@TICKET_162
 async def test_a_run_s_events_are_shown_only_to_who_may_see_it(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -204,7 +199,6 @@ async def test_a_run_s_events_are_shown_only_to_who_may_see_it(
                         assert '"type":"result"' not in response.text
 
 
-@TICKET_162
 async def test_the_lists_hold_only_what_the_person_may_see(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -222,7 +216,6 @@ async def test_the_lists_hold_only_what_the_person_may_see(
                 assert (run_id in text) == (name in sees), (person, name)
 
 
-@TICKET_162
 async def test_a_chat_platform_s_conversation_is_read_only_on_the_web(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
