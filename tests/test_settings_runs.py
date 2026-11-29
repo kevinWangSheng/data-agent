@@ -594,9 +594,63 @@ def test_run_mounts_only_the_claude_code_servers_chat_mcp_opens(
     assert code == 0
     [gh] = run["external"].claude_code
     assert (gh.name, gh.allowed_tools) == ("gh", ("issues",))
+    # The CLI loads the whole file unless strict (CLI 2.1.330, ticket 158 return round 2), so the
+    # closed `notes` would start with its tools; strict, only the servers passed explicitly do.
+    assert session_options(run).strict_mcp_config is True
     path.write_text(path.read_text().replace('mcp = ["gh"]', 'mcp = ["nope"]'))
     code, _ = cli_run(tmp_path, monkeypatch, "--config", str(path))
     assert code == 2
+
+
+def session_options(run: dict[str, Any]) -> Any:
+    """The session options `run` (one of `cli_run`'s) builds with its external servers."""
+    settings = agent.ModelSettings.from_env({"DATA_AGENT_API_KEY": "k"})
+    return agent.build_options(
+        run["task"],
+        run["config"],
+        settings,
+        [],
+        lambda *_, **__: None,
+        external_mcp=run["external"],
+    )
+
+
+def claude_code_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    servers = {"notes": {"type": "http", "url": "https://n.example"}, "gh": {"command": "gh-mcp"}}
+    (home / ".claude.json").write_text(json.dumps({"mcpServers": servers}))
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+
+
+def test_a_claude_code_server_a_table_allows_nothing_is_not_started_either(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A table allowing no tool leaves the server unmounted (ticket 147); strict, the CLI does
+    not start it from the user's file either."""
+    claude_code_home(tmp_path, monkeypatch)
+    path = write_config(
+        tmp_path, "[mcp]\nclaude_code_config = true\n\n[mcp.servers.notes]\nallowedTools = []\n"
+    )
+    code, [run] = cli_run(tmp_path, monkeypatch, "--config", str(path))
+    assert code == 0
+    assert [server.name for server in run["external"].claude_code] == ["gh"]
+    assert session_options(run).strict_mcp_config is True
+
+
+def test_with_every_claude_code_server_mounted_strict_stays_off(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Ticket 147's rule where nothing is closed: the CLI's own load adds no server."""
+    claude_code_home(tmp_path, monkeypatch)
+    path = write_config(
+        tmp_path, '[mcp]\nclaude_code_config = true\n\n[chat]\nmcp = ["gh", "notes"]\n'
+    )
+    code, [run] = cli_run(tmp_path, monkeypatch, "--config", str(path))
+    assert code == 0
+    assert sorted(server.name for server in run["external"].claude_code) == ["gh", "notes"]
+    assert session_options(run).strict_mcp_config is False
 
 
 # --- config show ----------------------------------------------------------------------------------

@@ -169,6 +169,17 @@ class ExternalServers:
     claude_code: tuple[ClaudeCodeServer, ...] = ()
     # The values `claude_code` references or holds (`ClaudeCodeServer.secrets`).
     claude_code_secrets: tuple[str, ...] = ()
+    # Every server name of the user's Claude Code config, the unmounted ones too
+    # (`ClaudeCodeConfig.names`).
+    claude_code_known: frozenset[str] = frozenset()
+
+    def claude_code_complete(self) -> bool:
+        """Whether this run mounts some of the user's Claude Code servers and every one of them:
+        only then may the CLI read that config itself (`strict_mcp_config` off). Not strict, the
+        CLI starts every server of the file, a closed or narrowed-away one too, with its tools
+        (CLI 2.1.330, ticket 158 return round 2); strict, only those passed explicitly."""
+        mounted = {cc.name for cc in self.claude_code}
+        return bool(mounted) and mounted == set(self.claude_code_known)
 
     def sdk_servers(self) -> dict[str, McpServerConfig]:
         """The SDK's configs: http as written, headers expanded; stdio through the wrapper; the
@@ -372,8 +383,8 @@ def claude_code_config(env: Mapping[str, str], tables: Mapping[str, Any]) -> Cla
             allowed = allow_list(narrowing, cast(dict[str, Any], table).get("allowedTools"))
             if not allowed:
                 warnings.append(
-                    f"warning: {narrowing} allows no tool; none of its tools is allowed (the CLI "
-                    "may still start it from your Claude Code config)"
+                    f"warning: {narrowing} allows no tool; none of its tools is allowed and it is "
+                    "not started"
                 )
                 continue
         server = ClaudeCodeServer(name, cast(dict[str, Any], spec), allowed)
@@ -400,6 +411,7 @@ def with_claude_code(external: ExternalServers | None, cc: ClaudeCodeConfig) -> 
         warnings=(*base.warnings, *cc.warnings),
         claude_code=cc.servers,
         claude_code_secrets=cc.secrets,
+        claude_code_known=frozenset(cc.names()),
     )
 
 
