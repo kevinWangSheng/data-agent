@@ -1,15 +1,15 @@
 # 170 — 产品功能：试运行写操作工具；LSB 里写库凭据只在隔离的一侧（spec D）
 
-Status: needs-info
+Status: ready-for-agent
 Blocked by: 167、168
 依赖说明：层用 167 在 `lsb/sources.toml` 里定的固定数据源名和 `--layer`（167 Context 1、8）；方案 B 要改 167 拥有的 `compose()`，在 167 合入之后改；镜像改动在 168 之后，两次镜像改动各自合入后由主会话各重建一次（spec "主会话已定" 6）。和 169 改同一处 `SOURCE`（`src/data_agent/config.py:224-238`）和 `docs/setup.md` 的 `[sources]` 段：后合入的那张先合 main 再审查（spec "主会话已定" 23）。行号按 2026-11-29 的 main，以函数名为准。
 Spec: ../spec.md
 Claimed by: —
 Branch: —
 
-## 待人定（派工前；定了把 Status 改成 `ready-for-agent`，删掉没选的方案）
+## 已定（原"待人定"，人 2026-11-29 确认；两种方案的段落都留着，B 是回退）
 
-1. **隔离机制**（spec "主会话已定" 19）。人定的要求是：评测里 agent 和它的沙箱命令都拿不到写库凭据，包括环境变量、文件和 `/proc`（decisions.md 补记）。两种机制：
+1. **隔离机制**（spec "主会话已定" 19）。**已定（人 2026-11-29 确认）：用方案 A；Context 6 的计数推翻 A 的任一前提就改用方案 B，不再问人。** 主会话把计数和"用 A / 改 B"写进 Comments，工单 agent 照 Comments 接着做，只实现选中的那种。 人定的要求是：评测里 agent 和它的沙箱命令都拿不到写库凭据，包括环境变量、文件和 `/proc`（decisions.md 补记）。两种机制：
    - **方案 A：数据库里的 SECURITY DEFINER 函数（主会话推荐）**。函数的属主是 `NOLOGIN`、非超级用户的角色，根本没有口令可泄漏；不加容器；产品工具用现有的读连接调用函数。代价：函数里的语句以属主身份执行（`current_user` 是属主，不能 `SET ROLE`，不能调用自己提交的存储过程），函数是 LSB 镜像专用的 PL/pgSQL。推荐依赖两个未核实的前提：表属于同一个非超级用户角色（大概率是 `root`，`evals/livesqlbench_images/bootstrap-db-image.sh:55`，`未确认`）；Lite 管理题的 `sol_sql` 不用带事务控制的存储过程，也不依赖 `current_user`。派工前主会话可在服务器上用现有镜像查 `tableowner` 分布（只出计数）作为依据；权限计数（Context 6）推翻其中一条就改回方案 B。
    - **方案 B：单独的服务容器**。LSB 任务的 compose 里加一个服务，试运行写操作在那里执行，写库口令只在这个服务的环境里；主容器只拿到服务地址。代价：要新服务、它的代码或镜像（服务容器里没有 data-agent，Harbor 只把 agent 装进 `main`，`evals/harbor_agent.py:279`），口令要走宿主 secret，产品工具要对一个远端服务说话（`src/` 里多一个客户端和协议）；如果用产品已有的 http 外部 MCP（`src/data_agent/external_mcp.py:51-53`），又碰到"评测不挂外部 MCP"（`tests/acceptance/test_mcp_eval_unchanged.py:1-3`），要人另外点头。
    - 两种方案下，沙箱命令都能绕过工具自己调用试运行（直连服务，或用读连接调函数），但都提交不了改动。这和工具本身的能力一样，可以接受，写进 README 的隔离说明。
@@ -95,9 +95,8 @@ agent 多一个 MCP 工具：给它一组修改语句和几条检查查询，它
 
 ## Stop conditions
 
-- "待人定" 1、2 还没定（Status 仍是 `needs-info`）：不开工。
 - Context 6 的权限计数写好后：停下交回，等主会话的计数。
-- 管理题需要的权限只有超级用户才有；或计数推翻了方案 A 的前提（表不属于同一个非超级用户角色、`sol_sql` 依赖 `current_user` 或事务控制的存储过程）而选的是方案 A。
+- 管理题需要的权限只有超级用户才有（两种方案都做不了）。计数只推翻方案 A 的前提（表不属于同一个非超级用户角色、`sol_sql` 依赖 `current_user` 或事务控制的存储过程）时不停：主会话在 Comments 写"改 B"，照方案 B 做。
 - 做不到"默认关时什么都不变"，或要改 `tests/acceptance/`。
 - 第二轮审查修复后仍不过。
 
