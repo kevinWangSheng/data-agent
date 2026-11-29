@@ -79,7 +79,7 @@ _Avoid_: 轮数上限、ask 预算
 _Avoid_: 写门、审批门、写模式
 
 **dbt write（dbt 写入）**:
-agent 唯一的"写"方式：修改 dbt 项目文件后经 `dbt_execute` 物化（产品里写到每次运行的临时 schema）；验证只读地核结果。
+agent 唯一的持久"写"方式：修改 dbt 项目文件后经 `dbt_execute` 物化（产品里写到每次运行的临时 schema）；验证只读地核结果。试运行写操作默认关，在事务内执行后回滚，写库凭据只在隔离的一侧（ADR-0010）。
 _Avoid_: CRUD、DML
 
 **Sandbox（沙箱）**:

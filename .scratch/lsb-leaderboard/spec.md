@@ -24,7 +24,7 @@
 | 167（A） | `ablate` 叠加任意层文件；LSB 冲榜专用的数据源层 `lsb/sources.toml`；LSB Skill 目录（占位 Skill）；LSB 冲榜清单 `evals/lsb-leaderboard.json`（先放 180 道查询题）、`check_dev_list` 按清单内容放行、按运行清单的 `pull`（只改 ablate 一段）；现有快照不动 | `evals/`（含 `evals/report.py` 的 `check_dev_list`；加 `scripts/da-remote` 的 `pull` ablate 一段） | 一道（`eng:code-review`） | 无 |
 | 168（B） | 管理题生成与判分（测试用例用 psycopg2）、对拍脚本、分类报分；Lite/Full 两个数据变体；不能进事务语句的统计（`livesqlbench-parity stats`） | `evals/`（含 `evals/livesqlbench_images/Dockerfile.main`；加 `scripts/da-remote` 的 LSB 几段） | 一道 | 无；管理题 90 个题号补进 167 清单的 `dev`、Full 600 个补进 `holdout`（167 合入后） |
 | 169（C） | `docs_in_prompt`（打开且放进了全文时系统提示词走文件，不走 argv）；删掉 139 的内联任务 | `src/`、`evals/` | 两道（`da-review` + `eng:code-review`）+ Codex PR | 167、168 合入后开工（改同一批函数）；和 170 改同一处 `SOURCE`，后合入的先合 main |
-| 170（D） | 试运行写操作工具；LSB 里写库凭据只在隔离的一侧（机制待人定，"主会话已定" 19） | `src/`、`evals/` | 两道 + Codex PR | 167、168（机制已定：SECURITY DEFINER，第 19 条） |
+| 170（D） | 试运行写操作工具；LSB 里写库凭据只在隔离的一侧（机制已定，"主会话已定" 19） | `src/`、`evals/` | 两道 + Codex PR | 167、168（机制已定：SECURITY DEFINER，第 19 条） |
 | 171（E） | LSB Skill 正文（P0 规则）和交答案前的提醒 | LSB Skill 与层文件 | 一道 | 167 |
 | 172（F） | 提交 JSONL 导出（gzip）；`da-remote` 只取提交文件的子命令 | `evals/`（加 `scripts/da-remote` 的一个新子命令） | 一道 | 168 |
 
