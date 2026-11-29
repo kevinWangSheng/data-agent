@@ -169,3 +169,4 @@ Branch: worktree-158-settings-store
   - then ask one question in a web conversation;
   - check that `<runs_dir>/<run_id>/config/<name>.toml` contains `max_turns.query = 5` (and no `db_path`), and that the run's `config` event shows the same limit.
 - 2026-11-28（主会话）：本工单自定的 1–8 条规则接受（`decisions.md`"主会话定"第 13 条）；IM 作用域归 161，表单按作用域列选项归 160（已写进 160）。
+- 2026-11-28（主会话）：合并前真实运行（服务器 `1316e2c`，约 $0.008）：存储组织层设 `limits.max_turns.query = 5` 后网页对话问"How many orders are there?"：运行的 `config/config.toml` 有 `query = 5`、没有 `db_path`；`config` 事件同；`turn_budget` `max_turns: 5`；答案 37 orders、`success`。`config show` 输出 `limits.max_turns.query = 5  # org` 和"files give 40, the store 5"的不一致提示。
