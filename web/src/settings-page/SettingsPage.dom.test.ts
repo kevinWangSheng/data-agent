@@ -53,7 +53,7 @@ const layer = (scope: string, patch: Partial<Layer> = {}): Layer => ({
 })
 
 const HISTORY: Change[] = [
-  { user: 'slack:U0ALICE01', at: '2026-11-28T09:00:00+00:00', scope: SALES, key: 'instructions.text', before: null, after: 'Answer in euros.', secret: false },
+  { user: 'slack:U0ALICE01', at: '2026-11-28T10:00:00+01:00', scope: SALES, key: 'instructions.text', before: null, after: 'Answer in euros.', secret: false },
   { user: 'slack:U0ROOT001', at: '2026-11-28T09:30:00+00:00', scope: SALES, key: 'mcp.servers.acme.env.DATA_AGENT_MCP_KEY', before: null, after: null, secret: true },
 ]
 
@@ -112,7 +112,7 @@ const editorOf = (key: string) => line(key).querySelector('input, select, textar
 function setValue(element: Element, value: string) {
   const proto = element instanceof HTMLSelectElement ? HTMLSelectElement.prototype : element instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype
   Object.getOwnPropertyDescriptor(proto, 'value')!.set!.call(element, value)
-  element.dispatchEvent(new Event(element instanceof HTMLSelectElement ? 'change' : 'input', { bubbles: true }))
+  act(() => void element.dispatchEvent(new Event(element instanceof HTMLSelectElement ? 'change' : 'input', { bubbles: true })))
 }
 
 describe("a layer's keys", () => {
@@ -264,8 +264,8 @@ test("a layer's history, newest first; a secret's change only as changed", async
   expect(account.calls).toContainEqual(['history', SALES])
   const rows = [...container.querySelectorAll('[data-testid="settings-history"] tbody tr')].map((tr) => [...tr.querySelectorAll('td')].map((td) => td.textContent))
   expect(rows).toEqual([
-    ['2026-11-28 09:30:00', 'slack:U0ROOT001', 'mcp.servers.acme.env.DATA_AGENT_MCP_KEY', 'changed'],
-    ['2026-11-28 09:00:00', 'slack:U0ALICE01', 'instructions.text', '— → Answer in euros.'],
+    ['2026-11-28 09:30:00 UTC', 'slack:U0ROOT001', 'mcp.servers.acme.env.DATA_AGENT_MCP_KEY', 'changed'],
+    ['2026-11-28 09:00:00 UTC', 'slack:U0ALICE01', 'instructions.text', '— → Answer in euros.'],
   ])
 })
 
@@ -276,4 +276,35 @@ test('a layer that cannot be read says why', async () => {
   root = createRoot(container)
   await act(async () => root!.render(createElement(SettingsPage, { account, scope: 'user:slack:U0BOB0002', onScope: () => {} })))
   await vi.waitFor(() => expect(container.querySelector('[role="alert"]')?.textContent).toContain('you may not see the settings of user:slack:U0BOB0002'))
+})
+
+test("a list's edit not yet saved stays when another key is saved", async () => {
+  const keys = [...KEYS, row('chat.sources', { value: ['shop'], source: 'org', type: 'list[str]', editable: true })]
+  // The server answers with a new layer each time: every list a new array.
+  const account = fakeAccount(ALICE, layer(SALES, { keys }), { writeSetting: async () => JSON.parse(JSON.stringify(layer(SALES, { keys }))) as Layer })
+  await render(account, SALES)
+  setValue(editorOf('chat.sources')!, 'shop, warehouse')
+  await act(async () => (line('limits.effort').querySelector('button[type="submit"]') as HTMLButtonElement).click())
+  expect((editorOf('chat.sources') as HTMLInputElement).value).toBe('shop, warehouse')
+})
+
+test("a value the server changes shows in the editor", async () => {
+  const keys = [...KEYS, row('chat.sources', { value: ['shop'], source: 'org', type: 'list[str]', editable: true })]
+  const changed = keys.map((r) => (r.key === 'chat.sources' ? { ...r, value: ['warehouse'] } : r))
+  const account = fakeAccount(ALICE, layer(SALES, { keys }), { writeSetting: async () => layer(SALES, { keys: changed }) })
+  await render(account, SALES)
+  await act(async () => (line('limits.effort').querySelector('button[type="submit"]') as HTMLButtonElement).click())
+  expect((editorOf('chat.sources') as HTMLInputElement).value).toBe('warehouse')
+})
+
+test('a screen reader hears which key a button is for, and why a key is read only', async () => {
+  await render(fakeAccount(ALICE, layer(SALES)), SALES)
+  const labels = [...line('instructions.text').querySelectorAll('button')].map((b) => b.getAttribute('aria-label'))
+  expect(labels).toEqual(['Save instructions.text', 'Reset instructions.text'])
+  // The reason is text on the page, not only a tooltip.
+  expect(line('roles.main').textContent).toContain('You may not change this here')
+  expect(line('server.port').textContent).toContain('A deployment key: set in the config files')
+  expect(line('sandbox.network').textContent).toContain('Locked by [policy]')
+  const lock = line('sandbox.network').querySelector('[aria-label="locked"]')!
+  expect(lock.getAttribute('role')).toBe('img')
 })

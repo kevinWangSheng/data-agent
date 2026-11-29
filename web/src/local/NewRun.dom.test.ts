@@ -55,7 +55,7 @@ const box = () => container.querySelector('[data-testid="new-run-network"]') as 
 async function start() {
   const task = container.querySelector('textarea') as HTMLTextAreaElement
   Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(task, 'Count orders')
-  task.dispatchEvent(new Event('input', { bubbles: true }))
+  act(() => void task.dispatchEvent(new Event('input', { bubbles: true })))
   await act(async () => (container.querySelector('button[type="submit"]') as HTMLButtonElement).click())
 }
 
@@ -70,7 +70,7 @@ test('network_default false: the box starts off (and cannot ask), and a run asks
 test('network_default true: the box starts on, and may be turned off', async () => {
   const submitted = await form({ data_sources: ['shop'], task_types: ['query'], config: CONFIG, network_default: true })
   expect(box().checked).toBe(true)
-  act(() => box().click())
+  await act(async () => box().click())
   await start()
   expect(submitted.at(-1)?.network).toBe(false)
 })

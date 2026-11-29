@@ -69,7 +69,7 @@ const currentPlace = (): Place => {
 
 /** The first place: the address kept before Slack's sign-in, when the browser comes back from it. */
 const firstPlace = (): Place => {
-  const back = account ? takeReturn(window.sessionStorage, BASE) : null
+  const back = account ? takeReturn(window.sessionStorage, BASE, window.location.pathname + window.location.search) : null
   if (back !== null && back !== window.location.pathname + window.location.search) window.history.replaceState(null, '', back)
   return currentPlace()
 }

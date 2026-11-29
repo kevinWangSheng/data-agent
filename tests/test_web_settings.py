@@ -12,7 +12,7 @@ import duckdb
 import pytest
 from fastapi.testclient import TestClient
 
-from data_agent.config import EffectiveConfig, load_effective_config
+from data_agent.config import EffectiveConfig, load_effective_config, parts_of
 from data_agent.settings import login
 from data_agent.settings.access import Access, Identity
 from data_agent.settings.login import COOKIE, Login, SlackLogin
@@ -304,3 +304,35 @@ def test_the_sign_in_page_learns_the_servers_ways_in(tmp_path: Path) -> None:
     assert TestClient(tokens).get("/auth/methods").json() == {"slack": False, "token": True}
     bearer = create_app(runs, [], no_run, ui_dir=runs / "ui", admin_token=TOKEN)
     assert TestClient(bearer).get("/auth/methods").json() == {"slack": False, "token": False}
+
+
+def test_a_key_through_a_name_with_a_dot_is_written_as_the_page_got_it(tmp_path: Path) -> None:
+    """`[mcp.servers."gh.mirror"]`: the page gets the key with the name quoted as TOML writes
+    it, and sends it back as it got it (a write, a reset, "use the file's value")."""
+    text = '[mcp.servers."gh.mirror"]\ntype = "stdio"\ncommand = "gh-mcp"\nallowedTools = ["a"]\n'
+    config, store, runs = setup(tmp_path, text)
+    root = client_of(cloud_app(config, store, runs), ROOT_ID)
+    key = 'mcp.servers."gh.mirror".allowedTools'
+    rows = {
+        row["key"]: row for row in root.get("/api/settings", params={"scope": ORG}).json()["keys"]
+    }
+    assert rows[key]["editable"] is True
+    assert rows[key]["value"] == ["a"]
+    response = write(root, ORG, key, ["b"])
+    assert response.status_code == 200, response.text
+    stored = {parts_of(k): v for k, v in store.overrides(ORG).items()}
+    assert stored[("mcp", "servers", "gh.mirror", "allowedTools")] == ["b"]
+    body = response.json()
+    assert {"key": key, "file": ["a"], "db": ["b"]} in body["mismatches"]
+    response = root.post("/api/settings/use-file", params={"scope": ORG}, json={"keys": [key]})
+    assert response.status_code == 200, response.text
+    assert response.json()["mismatches"] == []
+    write(root, ORG, key, ["c"])
+    response = write(root, ORG, key, None)
+    assert response.status_code == 200, response.text
+    assert ("mcp", "servers", "gh.mirror", "allowedTools") not in {
+        parts_of(k) for k in store.overrides(ORG)
+    }
+    # A key the page did not send as it got it names no key.
+    assert write(root, ORG, "mcp.servers.gh.mirror.allowedTools", ["d"]).status_code == 403
+    assert write(root, ORG, 'mcp.servers."gh.mirror', ["d"]).status_code == 422

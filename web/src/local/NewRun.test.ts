@@ -45,27 +45,27 @@ describe('the run form picks no config (product-config ticket 144)', () => {
   })
 })
 
-describe('the network box follows the server switch', () => {
+describe('the network box follows the effective setting', () => {
   const box = (allowed: boolean | null, checked: boolean) =>
     renderToStaticMarkup(createElement(NetworkBox, { allowed, checked, onChange: () => {} }))
 
-  test('a server with the network off: the box is off, disabled and says why', () => {
+  test('settings with the network off: the box is off, disabled and says why', () => {
     const html = box(false, true)
     expect(html).toMatch(/<input[^>]*disabled/)
     expect(html).not.toMatch(/<input[^>]*checked/)
-    expect(html).toContain('off on this server')
+    expect(html).toContain('off in the settings here')
     expect(html).not.toContain('cursor-pointer')
   })
 
-  test('a server with the network on: the box is as the user leaves it', () => {
+  test('settings with the network on: the box is as the user leaves it', () => {
     expect(box(true, true)).toMatch(/<input[^>]*checked/)
     expect(box(true, true)).not.toMatch(/<input[^>]*disabled/)
     expect(box(true, false)).not.toMatch(/<input[^>]*checked/)
-    expect(box(true, true)).not.toContain('off on this server')
+    expect(box(true, true)).not.toContain('off in the settings here')
     expect(box(true, true)).toContain('cursor-pointer')
   })
 
-  test('a run never asks a server with the network off for it; else it asks as the box is', () => {
+  test('a run never asks for the network where the settings turn it off; else it asks as the box is', () => {
     expect(askedNetwork(true, false)).toBe(false)
     expect(askedNetwork(true, true)).toBe(true)
     expect(askedNetwork(false, true)).toBe(false)

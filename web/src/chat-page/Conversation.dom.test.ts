@@ -71,7 +71,7 @@ test('network_default true: the box starts on', async () => {
 test("the server's 409 detail is shown", async () => {
   const detail = "this server's runs have no network (no WebSearch or WebFetch, no network in the sandbox)"
   await chat(false, async () => Promise.reject(new Error(detail)))
-  act(() => box().click())
+  await act(async () => box().click())
   await say('Search the web')
   expect(container.querySelector('[role="alert"]')?.textContent).toBe(detail)
 })

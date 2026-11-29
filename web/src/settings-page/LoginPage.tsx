@@ -17,13 +17,15 @@ export function keepReturn(storage: Pick<Storage, 'setItem'>, href: string): voi
   storage.setItem(RETURN_KEY, href)
 }
 
-/** The address kept before Slack's sign-in, taken (so it is used once); null when none, or when
- *  it is not one of this site's (`base`). */
-export function takeReturn(storage: Pick<Storage, 'getItem' | 'removeItem'>, base: string): string | null {
+/** The address kept before Slack's sign-in, taken (so it is used once, and a sign-in given up
+ *  leaves none behind); null when none, when it is not one of this site's (`base`), or when the
+ *  page `landed` on is not the site's root, where Slack's sign-in comes back (any other address is
+ *  one the person opened). */
+export function takeReturn(storage: Pick<Storage, 'getItem' | 'removeItem'>, base: string, landed: string): string | null {
   const href = storage.getItem(RETURN_KEY)
   if (href === null) return null
   storage.removeItem(RETURN_KEY)
-  return href.startsWith(base) && !href.startsWith('//') ? href : null
+  return landed === base && href.startsWith(base) && !href.startsWith('//') ? href : null
 }
 
 export function LoginPage({ account, onSignedIn, here }: { account: AccountSource; onSignedIn: () => void; here: () => string }) {

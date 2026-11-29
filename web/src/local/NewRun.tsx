@@ -120,21 +120,22 @@ export function NewRun({ live, onStarted, onClose }: { live: LiveSource; onStart
   )
 }
 
-/** Whether a run from the form asks for the network: as the box is, never on a server whose switch
- *  is off (`allowed` false), which refuses such a run (409). */
+/** Whether a run from the form asks for the network: as the box is, never where the person's
+ *  effective settings turn it off (`allowed` false; the server refuses such a run, 409). */
 export function askedNetwork(box: boolean, allowed: boolean | null): boolean {
   return box && allowed !== false
 }
 
-/** The run's network switch. `allowed` is the server's switch (null until the options load): off,
- *  the box is off and disabled, and says so. */
+/** The run's network switch. `allowed` is the network the person's effective settings give a run
+ *  (`network_default` of the options; null until they load): off, the box is off and disabled, and
+ *  says so. */
 export function NetworkBox({ allowed, checked, onChange }: { allowed: boolean | null; checked: boolean; onChange: (on: boolean) => void }) {
   const off = allowed === false
   return (
     <label className={`flex items-center gap-2 text-[12px] text-ink-2 select-none${off ? '' : ' cursor-pointer'}`}>
       <input type="checkbox" data-testid="new-run-network" checked={checked && !off} disabled={off} onChange={(e) => onChange(e.target.checked)} />
       <span>Network access</span>
-      <span className="text-[11px] text-ink-3">{off ? '(off on this server)' : '(sandbox network, WebSearch & WebFetch)'}</span>
+      <span className="text-[11px] text-ink-3">{off ? '(off in the settings here)' : '(sandbox network, WebSearch & WebFetch)'}</span>
     </label>
   )
 }

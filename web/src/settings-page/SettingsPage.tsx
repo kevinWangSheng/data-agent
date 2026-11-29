@@ -245,7 +245,10 @@ export function SettingLine({ account, scope, row, onChanged }: { account: Accou
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
-  useEffect(() => setText(editText(row.value)), [row.value])
+  // By the text, not the value: each answer of the server is new JSON (a list a new array), and an
+  // edit not yet saved stays unless the value itself changed.
+  const valueText = editText(row.value)
+  useEffect(() => setText(valueText), [valueText])
 
   const save = async (value: unknown) => {
     setBusy(true)
@@ -274,7 +277,7 @@ export function SettingLine({ account, scope, row, onChanged }: { account: Accou
   // A value this layer stores may be taken away, a locked key's too (one the policy came to
   // refuse after it was stored).
   const reset = row.resettable && (
-    <button type="button" className="btn btn-sm" disabled={busy} onClick={() => void save(null)} title="Take this layer's value away; the layer above holds again">
+    <button type="button" className="btn btn-sm" disabled={busy} onClick={() => void save(null)} aria-label={`Reset ${row.key}`} title="Take this layer's value away; the layer above holds again">
       Reset
     </button>
   )
@@ -289,15 +292,16 @@ export function SettingLine({ account, scope, row, onChanged }: { account: Accou
         {readOnly ? (
           <span className="flex items-center gap-1.5">
             <span className="mono" title={why}>
-              {row.locked && <Lock className="inline h-3 w-3 mr-1" aria-label="locked" />}
+              {row.locked && <Lock className="inline h-3 w-3 mr-1" role="img" aria-label="locked" />}
               {shownValue(row.value)}
             </span>
+            <span className="sr-only">{why}</span>
             {reset}
           </span>
         ) : (
           <form className="flex items-center gap-1.5" onSubmit={submit}>
             <Editor row={row} text={text} onText={setText} />
-            <button type="submit" className="btn btn-sm" disabled={busy}>
+            <button type="submit" className="btn btn-sm" disabled={busy} aria-label={`Save ${row.key}`}>
               Save
             </button>
             {reset}
@@ -338,6 +342,12 @@ function Editor({ row, text, onText }: { row: SettingRow; text: string; onText: 
   return <input aria-label={label} className={box} value={text} onChange={(e) => onText(e.target.value)} placeholder={row.type?.startsWith('list[') ? 'a, b, c' : undefined} />
 }
 
+/** A change's time in UTC, to the second, saying so (the server's carries its offset). */
+function utcText(at: string): string {
+  const time = new Date(at)
+  return Number.isNaN(time.getTime()) ? at : `${time.toISOString().replace('T', ' ').slice(0, 19)} UTC`
+}
+
 export function HistoryView({ history }: { history: Change[] | null }) {
   return (
     <section className="pane" aria-label="History">
@@ -359,7 +369,7 @@ export function HistoryView({ history }: { history: Change[] | null }) {
           <tbody>
             {[...history].reverse().map((c, i) => (
               <tr key={`${c.at}-${i}`}>
-                <td className="mono whitespace-nowrap">{c.at.replace('T', ' ').slice(0, 19)}</td>
+                <td className="mono whitespace-nowrap">{utcText(c.at)}</td>
                 <td className="mono">{c.user}</td>
                 <td className="mono">{c.key}</td>
                 <td className="mono">{changeText(c)}</td>

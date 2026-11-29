@@ -73,8 +73,17 @@ test("the address kept across Slack's sign-in is used once, and only one of this
   const store = new Map<string, string>()
   const storage = { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => void store.set(k, v), removeItem: (k: string) => void store.delete(k) }
   keepReturn(storage, `/settings?scope=${SALES}`)
-  expect(takeReturn(storage, '/')).toBe(`/settings?scope=${SALES}`)
-  expect(takeReturn(storage, '/')).toBeNull()
+  expect(takeReturn(storage, '/', '/')).toBe(`/settings?scope=${SALES}`)
+  expect(takeReturn(storage, '/', '/')).toBeNull()
   keepReturn(storage, '//evil.example/x')
-  expect(takeReturn(storage, '/')).toBeNull()
+  expect(takeReturn(storage, '/', '/')).toBeNull()
+})
+
+test("a sign-in given up leaves no address behind: one opened later opens, not the kept one", () => {
+  const store = new Map<string, string>()
+  const storage = { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => void store.set(k, v), removeItem: (k: string) => void store.delete(k) }
+  keepReturn(storage, `/settings?scope=${SALES}`)
+  // Slack's sign-in comes back to the site's root; any other address is one the person opened.
+  expect(takeReturn(storage, '/', '/runs/r1')).toBeNull()
+  expect(takeReturn(storage, '/', '/')).toBeNull()
 })

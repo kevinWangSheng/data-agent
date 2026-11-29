@@ -7,6 +7,7 @@ app through it); tickets 77 and 78 implement it.
 import hmac
 import json
 import logging
+import tomllib
 from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import asynccontextmanager
 from functools import partial
@@ -44,6 +45,7 @@ from data_agent.config import (
     node_at,
     parts_of,
     resolve_git,
+    toml_key,
 )
 from data_agent.git_sources import GitSources
 from data_agent.settings.access import ADMIN, Access, Identity, slack_person, slack_workspace
@@ -342,7 +344,7 @@ def tolerant(
             hidden = {(scope, str(exc.key)): REMOVED for _, scope in where.chain()}
             if all(store.changes.get(at) is REMOVED for at in hidden):
                 raise
-            errors.append({"key": str(exc.key), "detail": str(exc)})
+            errors.append({"key": exc.key, "detail": str(exc)})
             store = store.with_changes(hidden)
 
 
@@ -361,6 +363,29 @@ def settings_leaves() -> list[Key]:
 
     walk(SCHEMA, ())
     return found
+
+
+def key_text(key: str) -> str:
+    """A key as the settings API gives it: its parts joined by dots, a part TOML would not take
+    bare quoted as TOML writes it (`mcp.servers."gh.mirror".allowedTools`), so a name holding a
+    dot keeps its parts; a key of bare parts is its dotted string."""
+    return ".".join(toml_key(part) for part in parts_of(key))
+
+
+def key_of(text: str) -> Key:
+    """The key the settings API is given, its parts back; 422 when `text` is not a key in the
+    form `key_text` gives (a TOML dotted key, each part quoted only where TOML needs it)."""
+    try:
+        node: Any = tomllib.loads(f"{text} = 0")
+    except tomllib.TOMLDecodeError:
+        node = None
+    parts: list[str] = []
+    while isinstance(node, dict) and len(node) == 1:
+        part, node = next(iter(node.items()))
+        parts.append(part)
+    if node != 0 or not parts or key_text(Key(parts)) != text:
+        raise HTTPException(422, f"{text}: not a key")
+    return Key(parts)
 
 
 def kind_of(key: str) -> str:
@@ -472,7 +497,7 @@ def add_settings(
             may = kind != DEPLOYMENT and await access.can_edit(person, scope, key)
             rows.append(
                 {
-                    "key": str(key),
+                    "key": key_text(key),
                     "value": effective.raw.get(key),
                     "source": settings.source(key),
                     "locked": locked,
@@ -495,9 +520,15 @@ def add_settings(
             }
             for source in data_sources
         ]
-        # The files and the org layer: only the org layer's page offers to take the file's.
+        # The files and the org layer: only the org layer's page offers to take the file's. A
+        # mismatch names its key by the dotted string; the layer's own key has its parts.
+        parted = {str(key): key for key in keys}
         mismatches = [
-            {"key": m.key, "file": shown(m.key, m.file), "db": shown(m.key, m.db)}
+            {
+                "key": key_text(parted.get(m.key, m.key)),
+                "file": shown(m.key, m.file),
+                "db": shown(m.key, m.db),
+            }
             for m in settings.mismatches
             if scope == ORG
         ]
@@ -506,7 +537,7 @@ def add_settings(
             "keys": rows,
             "sources": sources,
             "mismatches": mismatches,
-            "errors": errors,
+            "errors": [{**error, "key": key_text(error["key"])} for error in errors],
         }
 
     async def check(person: Identity, scope: str, base: Store, changes: dict[str, Any]) -> None:
@@ -544,11 +575,12 @@ def add_settings(
         deployment key no one); 422 for a value outside `[policy]`, naming the key."""
         person = identity(request)
         base = scope_of(scope, person)
-        if not await access.can_edit(person, scope, body.key):
+        key = key_of(body.key)
+        if not await access.can_edit(person, scope, key):
             raise HTTPException(403, f"you may not change {body.key} in {scope}")
-        await check(person, scope, base, {body.key: body.value})
+        await check(person, scope, base, {key: body.value})
         try:
-            await to_thread.run_sync(partial(base.set, scope, body.key, body.value, by=by(person)))
+            await to_thread.run_sync(partial(base.set, scope, key, body.value, by=by(person)))
         except SettingsError as exc:
             raise HTTPException(422, str(exc)) from None
         return await layer(scope, person, base)
@@ -578,15 +610,14 @@ def add_settings(
         base = scope_of(scope, person)
         if not access.is_org_admin(person):
             raise HTTPException(403, "only an organisation admin takes the files' values")
-        for key in body.keys:
+        keys = [key_of(text) for text in body.keys]
+        for key in keys:
             # As a write of each key would be: no one's personal layer but their own.
             if not await access.can_edit(person, scope, key):
-                raise HTTPException(403, f"you may not change {key} in {scope}")
-        await check(person, scope, base, {key: file_value(config, key) for key in body.keys})
+                raise HTTPException(403, f"you may not change {key_text(key)} in {scope}")
+        await check(person, scope, base, {key: file_value(config, key) for key in keys})
         try:
-            await to_thread.run_sync(
-                partial(base.use_file, scope, body.keys, config, by=by(person))
-            )
+            await to_thread.run_sync(partial(base.use_file, scope, keys, config, by=by(person)))
         except SettingsError as exc:
             raise HTTPException(422, str(exc)) from None
         return await layer(scope, person, base)
