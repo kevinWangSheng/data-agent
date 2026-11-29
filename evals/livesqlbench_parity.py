@@ -8,8 +8,17 @@ with upstream's evaluator, on the server, once the gold answers are in the tasks
             LiveSQLBench-CLI/adapters/livesqlbench/template/tests/{test.sh,evaluator.py} with
             evaluation/src/ as its evaluator_src/, in an image of upstream's verifier environment:
             python:3.10-slim, postgresql-client, upstream's requirements.txt). The oracle is (a)
-            on our side: every task must score 1. Parity: both sides' rewards must agree on every
-            case. Writes OUT/reports/parity.json and prints the same summary.
+            on our side, query and management tasks alike (ticket 168): a gold our side does not
+            score 1 must score 0 upstream too, for the same reason (`same_reason`; a gold that
+            cannot run in a transaction fails on both). Parity: both sides' rewards must agree
+            on every case, but for an infrastructure failure of both (`infra_failed`). Writes
+            OUT/reports/parity.json and prints the same summary.
+    stats   for every generated management task with a gold answer (ticket 168): its gold SQL
+            run in one rolled-back transaction, a savepoint before each statement, on a
+            throwaway copy of its database, counting the statements that cannot run in a
+            transaction (25001) and the other errors by SQLSTATE class, by statement kind and
+            by task; and what its test cases use of upstream's helpers and the connection.
+            Prints counts only
     leaks   how often a gold SQL statement (whitespace-normalised, as written and as soft EX
             cleans it) occurs in the files under a directory; prints the count only
 
@@ -25,20 +34,23 @@ $LSB_PG_WRITE_PASSWORD, never on a command line.
 """
 
 import argparse
+import contextlib
 import hashlib
+import inspect
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
 from collections import Counter
-from collections.abc import Mapping, Sequence
+from collections.abc import Generator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, cast
 
-from evals import livesqlbench
+from evals import livesqlbench, livesqlbench_verifier
 from evals.harbor import task_id
 from evals.livesqlbench import (
     DB_SERVICE,
@@ -55,6 +67,7 @@ from evals.livesqlbench_verifier import (
     clean_sql,
     statements,
 )
+from evals.report import LEADERBOARD_MANIFEST
 
 UPSTREAM_REPO = "https://github.com/bird-bench/livesqlbench.git"
 UPSTREAM_COMMIT = "e15cd221267e06fabfaf6a3d4a69308280ce9a7c"
@@ -101,8 +114,25 @@ UPSTREAM_MARKERS = {
         "Generic error executing query",
     ),
     "test_failed": ("failed due to assertion error", "failed due to error"),
-    "test_passed": ("Test case 1 passed.",),
+    # PostgreSQL's message for a statement that cannot run in a transaction block (SQLSTATE
+    # 25001), as upstream logs a failed statement's error (ticket 168).
+    "active_sql_transaction": ("cannot run inside a transaction block",),
 }
+# Upstream's test-case log lines (evaluation.py:90-102, `execute_test_cases`), matched by number:
+# `test_passed` only when every test case of the run passed.
+TEST_STARTED = re.compile(r"Starting test case \d+/(\d+)")
+TEST_PASSED = re.compile(r"Test case (\d+) passed\.")
+# Why our side scored a gold 0, and the upstream flags that say the same reason (`same_reason`).
+SAME_REASON = {
+    "execution_error": frozenset({"execution_error", "timeout"}),
+    "predicted_error": frozenset({"execution_error", "timeout"}),
+    "empty_result": frozenset({"test_failed"}),
+    "different_result": frozenset({"test_failed"}),
+    "test_failed": frozenset({"test_failed"}),
+    "test_error": frozenset({"test_failed"}),
+}
+# Our error class for SQLSTATE 25001 (psycopg's and psycopg2's alike).
+OUR_IN_TRANSACTION = "ActiveSqlTransaction"
 # Upstream outcomes that are no score of the prediction.
 UPSTREAM_FAILURES = frozenset(
     {"unexpected_exception", "evaluator_crashed", "no_reward_file", "database_not_ready"}
@@ -136,6 +166,8 @@ class Side:
     pred_json: str | None = None
     predicted_rows: int | None = None
     flags: list[str] = field(default_factory=lambda: [])
+    category: str | None = None  # our diagnostics' `category` (ticket 168)
+    setup_error: bool = False  # our diagnostics' `setup_error`: no database setup (ticket 168)
 
 
 @dataclass
@@ -155,8 +187,12 @@ def compare(ours: Side, upstream: Side) -> str:
     reward (its own failure: rerun as infrastructure in a real run, so a case that always fails
     it is a verifier bug); `upstream_failed` when upstream's output says it did not score the
     prediction (a crash test.sh turned into 0.0, an exception evaluator.py swallowed into a 1);
-    `disagree` otherwise."""
+    `disagree` otherwise; `infra_failed` when our database setup failed (`SetupError`, no
+    reward) and upstream's evaluator.py swallowed an exception in its try into reward 1: an
+    infrastructure failure of both, reported apart and no disagreement (ticket 168 Context 4)."""
     if ours.reward is None:
+        if ours.setup_error and "unexpected_exception" in upstream.flags:
+            return "infra_failed"
         return "ours_no_reward"
     if upstream.reward is None or UPSTREAM_FAILURES & set(upstream.flags):
         return "upstream_failed"
@@ -170,11 +206,14 @@ def timed_out(scored: Scored) -> bool:
 def oracle_category(ours: Side) -> str | None:
     """Why the gold SQL as the prediction did not score 1 on our side, in the ticket's classes:
     `execution_error` (a side's SQL failed or timed out), `empty_result`, `different_result`;
-    `verifier_error` when it wrote no reward; else its outcome. None when it scored 1."""
+    `verifier_error` when it wrote no reward; else its outcome. A management task's are its
+    outcomes `predicted_error`, `test_failed`, `test_error` (ticket 168). None when it scored 1."""
     if ours.reward is None:
         return "verifier_error"
     if ours.reward == 1:
         return None
+    if ours.category == "Management":
+        return ours.outcome or "unknown"
     if ours.outcome in ("predicted_error", "gold_error"):
         return "execution_error"
     if ours.outcome == "mismatch":
@@ -200,13 +239,38 @@ def read_ours(out: Path) -> Side:
         error=found.get("error"),
         pred_json=found.get("pred_json"),
         predicted_rows=rows if isinstance(rows, int) else None,
+        category=found.get("category"),
+        setup_error=found.get("setup_error") is True,
     )
+
+
+def same_reason(scored: "Scored") -> bool:
+    """Whether a gold case our side scored 0 was scored 0 upstream too, for the same kind of
+    reason (upstream `passed()`'s measure, ticket 168 Context 4): an error of the statements
+    there too (and a 25001 one where ours was), a failed comparison or test case there too."""
+    category = oracle_category(scored.ours)
+    if category is None or scored.status != "agree" or scored.upstream.reward != 0:
+        return False
+    flags = set(scored.upstream.flags)
+    if scored.ours.error == OUR_IN_TRANSACTION and "active_sql_transaction" not in flags:
+        return False
+    # Upstream starts the test cases only after the prediction ran; their own queries' errors
+    # log the same lines, so a prediction error is the same reason only with no test started.
+    if category == "predicted_error" and any(f.startswith("tests_passed_") for f in flags):
+        return False
+    return bool(SAME_REASON.get(category, frozenset()) & flags)
 
 
 def upstream_flags(text: str) -> list[str]:
     flags = {name for name, needles in UPSTREAM_MARKERS.items() if any(n in text for n in needles)}
     if "reward_written" in flags:
         flags.discard("evaluator_crashed")  # its exit 1 on a scored 0
+    if counts := {int(n) for n in TEST_STARTED.findall(text)}:
+        total = max(counts)
+        passing = len({int(n) for n in TEST_PASSED.findall(text)} & set(range(1, total + 1)))
+        flags.add(f"tests_passed_{passing}_of_{total}")
+        if passing == total:
+            flags.add("test_passed")
     return sorted(flags)
 
 
@@ -340,7 +404,9 @@ def scored_tasks(root: Path, only: Sequence[str]) -> list[Path]:
 
 
 def dev_set() -> set[str]:
-    return set(json.loads((REPO_ROOT / "evals" / "manifest.json").read_text())["dev"])
+    """The LSB leaderboard manifest's dev list: all of Lite (query and management); Full is held
+    out."""
+    return set(json.loads(LEADERBOARD_MANIFEST.read_text())["dev"])
 
 
 @dataclass
@@ -391,7 +457,7 @@ class Harness:
     password: str
 
 
-def docker(h: Harness, args: list[str], timeout: float | None = None) -> int:
+def docker(h: "Harness | Host", args: list[str], timeout: float | None = None) -> int:
     """A docker command whose output stays unread (it may hold SQL): the exit code only, -1 on
     a timeout. The write credential is in its environment only."""
     env = os.environ | {"PGPASSWORD": h.password}
@@ -453,13 +519,14 @@ def score(h: Harness, network: str, case: Case) -> tuple[Side, Side]:
         shutil.rmtree(work, ignore_errors=True)
 
 
-def run_group(h: Harness, database: str, cases: list[Case]) -> list[Scored]:
-    """One database container for the cases of tasks sharing its database and `db_init` (both
-    evaluators clone their process database from the image's template on every case)."""
+@contextlib.contextmanager
+def database_container(h: "Harness | Host", database: str, task_dir: Path) -> Generator[str]:
+    """The task's database image started on a network of its own (its compose name the alias,
+    the task's `db_init` mounted) and ready; yields the network; removes both after."""
     tag = hashlib.sha256(os.urandom(8)).hexdigest()[:8]
     network = f"da-lsb-parity-{database}-{tag}"
     db = f"{network}-db"
-    init = (cases[0].task_dir / "environment" / "db_init").resolve()
+    init = (task_dir / "environment" / "db_init").resolve()
     try:
         if docker(h, ["network", "create", network]) != 0:
             raise SystemExit(f"livesqlbench-parity: cannot create a network for {database}")
@@ -481,6 +548,16 @@ def run_group(h: Harness, database: str, cases: list[Case]) -> list[Scored]:
             h.run(["sleep", "2"], capture_output=True, text=True)
         else:
             raise SystemExit(f"livesqlbench-parity: the {database} database never got ready")
+        yield network
+    finally:
+        docker(h, ["rm", "-f", db])
+        docker(h, ["network", "rm", network])
+
+
+def run_group(h: Harness, database: str, cases: list[Case]) -> list[Scored]:
+    """One database container for the cases of tasks sharing its database and `db_init` (both
+    evaluators clone their process database from the image's template on every case)."""
+    with database_container(h, database, cases[0].task_dir) as network:
         results: list[Scored] = []
         for case in cases:
             ours, upstream = score(h, network, case)
@@ -490,9 +567,6 @@ def run_group(h: Harness, database: str, cases: list[Case]) -> list[Scored]:
                 scored = Scored(case, ours, upstream, compare(ours, upstream), rerun=True)
             results.append(scored)
         return results
-    finally:
-        docker(h, ["rm", "-f", db])
-        docker(h, ["network", "rm", network])
 
 
 def groups(cases: Sequence[Case]) -> dict[tuple[str, str], list[Case]]:
@@ -538,6 +612,8 @@ def parity_summary(results: Sequence[Scored], dev: set[str], trials: bool) -> di
         "agree": statuses["agree"],
         "by_status": dict(sorted(statuses.items())),
         "reruns": sum(r.rerun for r in results),
+        # Both sides failed to score: infrastructure, reported apart (ticket 168).
+        "infra_failed": statuses["infra_failed"],
     }
     off = [r for r in results if r.status != "agree"]
     out["dev_disagree"] = [
@@ -556,8 +632,17 @@ def oracle_summary(results: Sequence[Scored], dev: set[str]) -> dict[str, Any]:
         "right": len(results) - len(wrong),
         "of": len(results),
         "wrong_by_category": dict(sorted(Counter(c for _, c in wrong).items())),
+        # Upstream `passed()`'s measure (ticket 168): a gold 0 both sides gave for the same
+        # reason is agreement; these are the others.
+        "other_reason": sum(not same_reason(r) for r, _ in wrong),
         "dev_wrong": [
-            {"task": r.case.task, "category": c, "error": r.ours.error}
+            {
+                "task": r.case.task,
+                "category": c,
+                "error": r.ours.error,
+                "upstream_flags": r.upstream.flags,
+                "same_reason": same_reason(r),
+            }
             for r, c in wrong
             if r.case.task in dev
         ],
@@ -574,10 +659,18 @@ def summary_lines(summary: Mapping[str, Any]) -> list[str]:
         f"tasks: {summary['tasks']} ({summary['dev_tasks']} dev, {summary['holdout_tasks']} "
         "holdout)",
         f"oracle: {oracle['right']}/{oracle['of']} scored 1 with the gold SQL"
-        + (f"; not: {oracle['wrong_by_category']}" if oracle["wrong_by_category"] else ""),
+        + (f"; not: {oracle['wrong_by_category']}" if oracle["wrong_by_category"] else "")
+        + (
+            f"; {oracle['of'] - oracle['right'] - oracle['other_reason']} of those scored 0 "
+            f"upstream for the same reason, {oracle['other_reason']} not"
+            if oracle["wrong_by_category"]
+            else ""
+        ),
     ]
     lines += [
-        f"  oracle dev {w['task']}: {w['category']} ({w['error']})" for w in oracle["dev_wrong"]
+        f"  oracle dev {w['task']}: {w['category']} ({w['error']}), upstream "
+        f"{w['upstream_flags']}, {'same reason' if w['same_reason'] else 'OTHER REASON'}"
+        for w in oracle["dev_wrong"]
     ]
     if oracle["holdout_wrong_by_category"]:
         lines.append(f"  oracle holdout: {oracle['holdout_wrong_by_category']}")
@@ -585,6 +678,11 @@ def summary_lines(summary: Mapping[str, Any]) -> list[str]:
         lines.append(
             f"parity on {label}: {part['agree']}/{part['cases']} agree {part['by_status']}"
             + (f", {part['reruns']} rerun after a timeout" if part["reruns"] else "")
+            + (
+                f", {part['infra_failed']} failed to score on both sides (infrastructure)"
+                if part.get("infra_failed")
+                else ""
+            )
         )
         for d in part["dev_disagree"]:
             where = d["task"] + (f" {d['trial']}" if "trial" in d else "")
@@ -678,13 +776,326 @@ def parity(
 
 
 def passed(summary: Mapping[str, Any]) -> bool:
-    oracle = summary["oracle"]
+    """Upstream `passed()`'s measure (ticket 168 Context 4): every gold case and every trial
+    case scored alike on both sides (an infrastructure failure of both, `infra_failed`, is no
+    disagreement), and every gold our side scored 0 was scored 0 upstream for the same reason
+    (`same_reason`; a gold that cannot run in a transaction fails on both); the scratch gone."""
+
+    def agreed(part: Mapping[str, Any]) -> bool:
+        return part["agree"] + part.get("infra_failed", 0) == part["cases"]
+
     return (
-        oracle["right"] == oracle["of"]
-        and summary["parity_gold"]["agree"] == summary["parity_gold"]["cases"]
-        and summary["parity_trials"]["agree"] == summary["parity_trials"]["cases"]
+        summary["oracle"].get("other_reason", 0) == 0
+        and agreed(summary["parity_gold"])
+        and agreed(summary["parity_trials"])
         and summary["scratch_removed"]
     )
+
+
+# --- the statistics of the management tasks' gold SQL (`stats`, ticket 168 Context 1) ---
+
+# What a management task's test cases are given (upstream evaluation.py:62-73), counted by name.
+UPSTREAM_HELPERS = (
+    *livesqlbench_verifier.TEST_CASE_HELPERS,
+    "pred_query_result",
+)
+
+
+def statement_kind(sql: str) -> str:
+    """A statement's group by its leading keywords, never more of its text: the first keyword,
+    and for a DDL keyword the object kind after it (`CREATE INDEX`, `ALTER SYSTEM`, `DROP TABLE`;
+    `OR REPLACE`, `UNIQUE`, `TEMP`, `IF [NOT] EXISTS` skipped), with `CONCURRENTLY` when it is
+    among the first words. Comments are skipped; a statement without a keyword is `OTHER`."""
+    text = re.sub(r"/\*.*?\*/", " ", sql, flags=re.DOTALL)
+    text = re.sub(r"--[^\n]*", " ", text)
+    words = [w.upper() for w in re.findall(r"[A-Za-z_]+", text)[:8]]
+    if not words:
+        return "OTHER"
+    # Each is followed by a keyword naming the object kind, never a name (TRUNCATE may be).
+    ddl = ("CREATE", "ALTER", "DROP", "REINDEX", "REFRESH", "COMMENT")
+    if words[0] not in ddl:
+        return words[0]
+    skipped = {"OR", "REPLACE", "UNIQUE", "TEMP", "TEMPORARY", "UNLOGGED", "IF", "NOT", "EXISTS"}
+    rest = [w for w in words[1:] if w not in skipped]
+    kind = words[0]
+    if rest:
+        kind += " " + rest[0]
+        if rest[0] == "MATERIALIZED" and len(rest) > 1:
+            kind += " " + rest[1]
+    return kind + (" CONCURRENTLY" if "CONCURRENTLY" in words[:6] else "")
+
+
+def transaction_counts(sqls: list[str], execute: Any) -> list[list[Any]]:
+    """Run `sqls` in one transaction that is rolled back, each statement under a savepoint
+    (`execute` runs one statement on an autocommit connection and raises on an error, its
+    `sqlstate` set): an error is rolled back to the savepoint and recorded by SQLSTATE, and the
+    next statement runs. A statement that ends the transaction (the gold's own COMMIT) leaves
+    the next savepoint without one: a new transaction begins. Returns `[kind, sqlstate or None]`
+    per statement (`statement_kind`), never a statement. Runs in the probe container too
+    (`stats_probe`), so it needs nothing beyond `statement_kind`, `re` and `contextlib`."""
+    found: list[list[Any]] = []
+    execute("SET statement_timeout = '60s'")
+    execute("BEGIN")
+    for sql in sqls:
+        try:
+            execute("SAVEPOINT lsb_stats")
+        except Exception:
+            execute("BEGIN")
+            execute("SAVEPOINT lsb_stats")
+        try:
+            execute(sql)
+            found.append([statement_kind(sql), None])
+        except Exception as exc:
+            found.append([statement_kind(sql), getattr(exc, "sqlstate", None) or "unknown"])
+            try:
+                execute("ROLLBACK TO SAVEPOINT lsb_stats")
+            except Exception:
+                execute("ROLLBACK")
+                execute("BEGIN")
+    with contextlib.suppress(Exception):
+        execute("ROLLBACK")
+    return found
+
+
+STATS_DRIVER = r"""
+import json
+import os
+
+import psycopg
+from psycopg import sql as q
+
+
+def sql_list(value):
+    if not value:
+        return []
+    return [value] if isinstance(value, str) else [str(s) for s in value]
+
+
+payload = json.load(open("/tests/task_payload.json", encoding="utf-8"))
+base = payload["selected_database"]
+work = base + "_stats"
+settings = {
+    "host": os.environ["PGHOST"],
+    "port": os.environ["PGPORT"],
+    "user": os.environ["PGUSER"],
+    "password": os.environ["PGPASSWORD"],
+    "connect_timeout": 10,
+}
+terminate = (
+    "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
+    "WHERE datname = {} AND pid <> pg_backend_pid()"
+)
+
+
+def admin(*statements):
+    with psycopg.connect(dbname="postgres", autocommit=True, **settings) as conn:
+        for statement in statements:
+            conn.execute(statement)
+
+
+drop = q.SQL("DROP DATABASE IF EXISTS {}").format(q.Identifier(work))
+# A probe killed on its timeout may leave its backend on the copy: end it before the drop.
+admin(
+    q.SQL(terminate).format(q.Literal(work)),
+    drop,
+    q.SQL("CREATE DATABASE {} WITH TEMPLATE {}").format(
+        q.Identifier(work), q.Identifier(base + "_template")
+    ),
+)
+preprocess_errors = 0
+try:
+    with psycopg.connect(dbname=work, autocommit=True, **settings) as conn:
+        for statement in sql_list(payload.get("preprocess_sql")):
+            try:
+                conn.execute(statement)
+            except psycopg.Error:
+                preprocess_errors += 1
+        found = transaction_counts(sql_list(payload.get("sol_sql")), conn.execute)
+finally:
+    admin(q.SQL(terminate).format(q.Literal(work)), drop)
+print("LSB-STATS " + json.dumps({"preprocess_errors": preprocess_errors, "statements": found}))
+"""
+
+
+def stats_probe() -> str:
+    """The script the probe container runs on one task's `tests/` (psycopg, in the `main`
+    image): a throwaway `<db>_stats` from the template, the task's preprocess (committed, as
+    upstream runs it), then `transaction_counts` on its gold SQL; prints one line of counts."""
+    return "\n\n".join(
+        [
+            # What the two functions' bodies and annotations name (3.12 evaluates the latter).
+            "import contextlib\nimport re\nfrom typing import Any",
+            inspect.getsource(statement_kind),
+            inspect.getsource(transaction_counts),
+            STATS_DRIVER,
+        ]
+    )
+
+
+@dataclass
+class TaskStats:
+    """One management task's counts: its statements' `[kind, sqlstate]` (None: the probe
+    failed) and its test cases' text, which is read here and never printed."""
+
+    statements: list[list[Any]] | None
+    test_cases: list[str]
+    preprocess_errors: int = 0
+
+
+def stats_summary(tasks: Sequence[TaskStats]) -> dict[str, Any]:
+    """Counts only: statements and tasks by kind, with the 25001 (cannot run in a transaction)
+    among them; the other errors by SQLSTATE class; which upstream helpers and connection
+    methods the test cases use (tasks using each), how many name psycopg2 or call
+    `performance_compare_by_qep`, and how many have no test case."""
+    ran = [t for t in tasks if t.statements is not None]
+    by_kind: dict[str, dict[str, int]] = {}
+    other: dict[str, dict[str, int]] = {}
+    for task in ran:
+        statements = task.statements or []
+        for kind in {k for k, _ in statements}:
+            entry = by_kind.setdefault(kind, {"statements": 0, "25001": 0, "tasks": 0})
+            entry["tasks"] += 1
+        for kind, state in statements:
+            by_kind[kind]["statements"] += 1
+            by_kind[kind]["25001"] += state == "25001"
+        classes = [str(s)[:2] for _, s in statements if s is not None and s != "25001"]
+        for cls in set(classes):
+            other.setdefault(cls, {"statements": 0, "tasks": 0})["tasks"] += 1
+        for cls in classes:
+            other[cls]["statements"] += 1
+    helpers = Counter[str]()
+    methods = Counter[str]()
+    for task in tasks:
+        text = "\n".join(task.test_cases)
+        helpers.update(n for n in UPSTREAM_HELPERS if re.search(rf"\b{n}\b", text))
+        methods.update(set(re.findall(r"\bconn\.(\w+)", text)))
+    return {
+        "tasks": len(tasks),
+        "probe_failed": len(tasks) - len(ran),
+        "statements": sum(len(t.statements or []) for t in ran),
+        "in_transaction_25001": {
+            "statements": sum(e["25001"] for e in by_kind.values()),
+            "tasks": sum(any(s == "25001" for _, s in t.statements or []) for t in ran),
+        },
+        "by_kind": dict(sorted(by_kind.items())),
+        "other_errors_by_class": dict(sorted(other.items())),
+        "preprocess_errors": sum(t.preprocess_errors for t in ran),
+        "test_cases": {
+            "helpers": dict(sorted(helpers.items())),
+            "conn_methods": dict(sorted(methods.items())),
+            "psycopg2_tasks": sum("psycopg2" in "\n".join(t.test_cases) for t in tasks),
+            "performance_compare_by_qep_tasks": helpers["performance_compare_by_qep"],
+            "without_test_cases": sum(not t.test_cases for t in tasks),
+        },
+    }
+
+
+def stats_lines(summary: Mapping[str, Any]) -> list[str]:
+    tx, cases = summary["in_transaction_25001"], summary["test_cases"]
+    lines = [
+        f"management tasks with a gold answer: {summary['tasks']} "
+        f"({summary['probe_failed']} not measured: the probe failed)",
+        f"gold statements: {summary['statements']}; cannot run in a transaction (25001): "
+        f"{tx['statements']} statement(s) in {tx['tasks']} task(s)",
+    ]
+    for kind, e in summary["by_kind"].items():
+        lines.append(
+            f"  {kind}: {e['statements']} statement(s) in {e['tasks']} task(s), "
+            f"{e['25001']} with 25001"
+        )
+    for cls, e in summary["other_errors_by_class"].items():
+        lines.append(
+            f"  other errors, SQLSTATE class {cls}: {e['statements']} statement(s) in "
+            f"{e['tasks']} task(s)"
+        )
+    lines += [
+        f"preprocess statements that failed: {summary['preprocess_errors']}",
+        f"test cases: upstream helpers used (tasks): {cases['helpers']}",
+        f"test cases: conn methods used (tasks): {cases['conn_methods']}",
+        f"test cases naming psycopg2: {cases['psycopg2_tasks']} task(s); calling "
+        f"performance_compare_by_qep: {cases['performance_compare_by_qep_tasks']}; without a "
+        f"test case: {cases['without_test_cases']}",
+    ]
+    return lines
+
+
+@dataclass(frozen=True)
+class Host:
+    """What `docker` and `database_container` need: the command runner and the credential."""
+
+    run: Run
+    password: str
+
+
+def probe_task(h: Host, network: str, task_dir: Path) -> TaskStats:
+    """The stats probe on one task, in a `main` container beside its database; its stdout's
+    `LSB-STATS` line holds counts only."""
+    data = payload(task_dir)
+    cases = [str(t) for t in livesqlbench_verifier.sql_list(data.get("test_cases"))]
+    try:
+        done = h.run(
+            [
+                *("docker", "run", "-i", "--rm", "--network", network),
+                *verifier_env(),
+                *("-v", f"{(task_dir / 'tests').resolve()}:/tests:ro"),
+                *(livesqlbench.main_image(), "python3", "-"),
+            ],
+            input=stats_probe(),
+            capture_output=True,
+            text=True,
+            env=os.environ | {"PGPASSWORD": h.password},
+            timeout=CASE_TIMEOUT_SEC,
+        )
+    except subprocess.TimeoutExpired:
+        return TaskStats(statements=None, test_cases=cases)
+    line = next(
+        (x for x in done.stdout.splitlines() if x.startswith("LSB-STATS ")),
+        None,
+    )
+    if done.returncode != 0 or line is None:
+        return TaskStats(statements=None, test_cases=cases)
+    found = json.loads(line.removeprefix("LSB-STATS "))
+    return TaskStats(
+        statements=found["statements"],
+        test_cases=cases,
+        preprocess_errors=int(found["preprocess_errors"]),
+    )
+
+
+def stats(root: Path, answers: Path | None = None, run: Run = subprocess.run) -> dict[str, Any]:
+    """The `stats` step: every generated management task with a gold answer under ROOT/tasks,
+    one database container per database and `db_init`, the probe on each; prints counts only
+    (no statement, test case, task id or driver message). With `answers`, also how many of its
+    management answers (`_M_` ids with a `sol_sql`) have no such task, so none goes unmeasured."""
+    h = Host(run, write_password())
+    tasks = [
+        t
+        for t in sorted((root / "tasks").glob(f"{TASK_PREFIX}*"))
+        if t.is_dir()
+        and livesqlbench.has_gold_answer(t)
+        and payload(t).get("category") == livesqlbench.MANAGEMENT
+    ]
+    if not tasks:
+        raise SystemExit(f"livesqlbench-parity: no management task with a gold answer under {root}")
+    say(f"stats: {len(tasks)} management task(s)")
+    found: list[TaskStats] = []
+    cases = [Case(t.name, t, "gold", b"") for t in tasks]
+    for (database, _), group in sorted(groups(cases).items()):
+        with database_container(h, database, group[0].task_dir) as network:
+            found += [probe_task(h, network, c.task_dir) for c in group]
+    summary = stats_summary(found)
+    if answers is not None:
+        measured = {t.name for t in tasks}
+        given = {livesqlbench.task_id(i) for i in livesqlbench.answer_index(answers) if "_M_" in i}
+        summary["answers_without_task"] = len(given - measured)
+    for line in stats_lines(summary):
+        say(line)
+    if "answers_without_task" in summary:
+        say(
+            f"management answers in the answer file without a measured task: "
+            f"{summary['answers_without_task']}"
+        )
+    return summary
 
 
 # --- the gold SQL sentinel ---
@@ -728,6 +1139,9 @@ def run_step(args: argparse.Namespace) -> int:
         scratch = args.scratch or args.root / "parity-scratch"
         summary = parity(args.root, args.out, args.trials, scratch, args.task, args.jobs)
         return 0 if passed(summary) else 1
+    if args.step == "stats":
+        summary = stats(args.root, args.answers)
+        return 1 if summary["probe_failed"] or summary.get("answers_without_task") else 0
     found = count_gold(args.answers, args.dir)
     say(f"gold SQL: {found} occurrence(s) under {args.dir}")
     return 1 if found else 0
@@ -751,6 +1165,17 @@ def add_parser(commands: "argparse._SubParsersAction[argparse.ArgumentParser]") 
     p.add_argument("--scratch", type=Path, help="default ROOT/parity-scratch; never under runs/")
     p.add_argument("--task", action="append", default=[], help="only these task ids")
     p.add_argument("--jobs", type=int, default=3, help="databases scored at a time")
+    p = steps.add_parser(
+        "stats",
+        help="on the server: counts of the management tasks' gold SQL that cannot run in a "
+        "transaction, and of what their test cases use (ticket 168)",
+    )
+    p.add_argument("--root", type=Path, required=True, help="da-benchmarks/livesqlbench")
+    p.add_argument(
+        "--answers",
+        type=Path,
+        help="the answer file: also count its management answers without a measured task",
+    )
     p = steps.add_parser("leaks", help="how often a gold SQL statement occurs under a directory")
     p.add_argument("--answers", type=Path, required=True)
     p.add_argument("--dir", type=Path, required=True)

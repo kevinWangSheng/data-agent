@@ -158,6 +158,7 @@ def test_the_oracle_and_both_parity_checks_agree_and_leave_no_sql(
         "right": 2,
         "of": 2,
         "wrong_by_category": {},
+        "other_reason": 0,
         "dev_wrong": [],
         "holdout_wrong_by_category": {},
     }
@@ -196,7 +197,13 @@ def test_a_disagreement_names_the_dev_task_and_counts_the_holdout(
     assert not lp.passed(summary)
     assert summary["oracle"]["right"] == 0
     assert summary["oracle"]["dev_wrong"] == [
-        {"task": DEV, "category": "verifier_error", "error": "OperationalError"}
+        {
+            "task": DEV,
+            "category": "verifier_error",
+            "error": "OperationalError",
+            "upstream_flags": ["reward_written"],
+            "same_reason": False,
+        }
     ]
     assert summary["oracle"]["holdout_wrong_by_category"] == {"different_result": 1}
     gold = summary["parity_gold"]

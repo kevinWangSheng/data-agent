@@ -8,8 +8,11 @@ evals/livesqlbench_verifier.py, the evaluation script each task carries, and are
 
 Task ids (spec U2): `lsb-<instance_id>`, the instance id unchanged; that is the Harbor task's
 directory name, so it is the name Harbor gives the trial (`task_name` in `result.json`) and the
-name the manifest's top-level `dev` and `holdout` list. The ids' first 32 characters are distinct
-(`da-remote pull` judges a trial without `result.json` by `task[:32]`).
+name the manifest's top-level `dev` and `holdout` list. The dev ids' first 32 characters are
+distinct, and no holdout id shares its first 32 with a dev id (`da-remote pull` judges a dev
+trial without `result.json` by `task[:32]`, and takes a holdout run's summary only): two Full
+databases' names are too long for more (ticket 168 Context 6). A management task's id is
+`lsb-<db>_M_<n>` (the public ids of both Lite and Full).
 
 Records (upstream LiveSQLBench @ e15cd22; HF `birdsql/livesqlbench-base-lite` at `HF_REVISION`):
 a public record is one line of the Base-Lite JSONL with `instance_id`, `selected_database`,
@@ -94,6 +97,8 @@ WRITE_PASSWORD_ENV = "LSB_PG_WRITE_PASSWORD"
 HF_DATASET = "birdsql/livesqlbench-base-lite"
 HF_REVISION = "507d7d98f477b9d6a990628ea021bd2501cfd6e2"
 PUBLIC_FILE = "livesqlbench_data.jsonl"
+# A task's `[metadata] source`: Lite's unless given (evals.livesqlbench_server's Full variant).
+SOURCE = f"{HF_DATASET}@{HF_REVISION}"
 ASSET_SUFFIXES = ("_column_meaning_base.json", "_kb.jsonl", "_schema.txt")
 # What the image build files under IMAGES_DIR and the task share.
 IMAGES_DIR = REPO_ROOT / "evals" / "livesqlbench_images"
@@ -148,8 +153,22 @@ def read_jsonl(path: Path) -> list[dict[str, Any]]:
     return records
 
 
+QUERY = "Query"
+MANAGEMENT = "Management"
+CATEGORIES = (QUERY, MANAGEMENT)
+
+
 def query_records(records: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
-    return [r for r in records if r.get("category") == "Query"]
+    return category_records(records)
+
+
+def category_records(
+    records: Sequence[Mapping[str, Any]], categories: Sequence[str] = (QUERY,)
+) -> list[Mapping[str, Any]]:
+    """The records of the given categories (`Query`, `Management`), in their order."""
+    if unknown := set(categories) - set(CATEGORIES):
+        raise ValueError(f"unknown categories {sorted(unknown)}; known: {list(CATEGORIES)}")
+    return [r for r in records if r.get("category") in categories]
 
 
 def answer_index(answers: Path) -> dict[str, dict[str, Any]]:
@@ -192,19 +211,35 @@ def instruction(record: Mapping[str, Any], db_assets: Path | None = None) -> str
     format (README_TASK.md); nothing about how to solve it (spec U10), and no `conditions`,
     `external_knowledge` or credential. With `db_assets` (ticket 139, spec D3) the assets' content
     from there (`asset_sections`) also follows the files' list; without it the text is the one
-    before that ticket, byte for byte."""
+    before that ticket, byte for byte. A `Management` record's text asks for the statements that
+    make the asked change, in the same `pred.json` format (upstream evaluator.py reads
+    `predicted_sql` for both categories), and does not ask the agent to run them (ticket 168
+    Context 2: its tools are read-only)."""
     db, iid = record["selected_database"], record["instance_id"]
     example = json.dumps({"instance_id": iid, "predicted_sql": ["<SQL1>", "<SQL2>", "..."]})
-    return (
-        "# Write PostgreSQL to answer a question\n\n"
-        f"Database: `{db}` (PostgreSQL). Answer this question about it:\n\n"
-        f"{record['query']}\n\n"
+    files = (
         "Files describing the database:\n"
         f"- `/app/db_assets/{db}_schema.txt`: its schema and sample rows\n"
         f"- `/app/db_assets/{db}_column_meaning_base.json`: what its columns mean\n"
         f"- `/app/db_assets/{db}_kb.jsonl`: the knowledge base about the database\n\n"
         + ("" if db_assets is None else asset_sections(db_assets, db))
-        + "## Output format (mandatory)\n\n"
+    )
+    if record.get("category") == MANAGEMENT:
+        return (
+            "# Write PostgreSQL statements that make a change to a database\n\n"
+            f"Database: `{db}` (PostgreSQL). Make this change to it:\n\n"
+            f"{record['query']}\n\n" + files + "## Output format (mandatory)\n\n"
+            "Write the SQL statements that make the change to the file `/app/pred.json`, with "
+            "exactly this JSON:\n\n"
+            f"```json\n{example}\n```\n\n"
+            "- `predicted_sql` is always a JSON list, even with one statement; the statements "
+            "are run in order, as listed, on a fresh copy of the database.\n"
+            "- SQL strings only: no markdown fences or comments.\n"
+        )
+    return (
+        "# Write PostgreSQL to answer a question\n\n"
+        f"Database: `{db}` (PostgreSQL). Answer this question about it:\n\n"
+        f"{record['query']}\n\n" + files + "## Output format (mandatory)\n\n"
         "Write the SQL that answers the question to the file `/app/pred.json`, with exactly "
         "this JSON:\n\n"
         f"```json\n{example}\n```\n\n"
@@ -214,8 +249,9 @@ def instruction(record: Mapping[str, Any], db_assets: Path | None = None) -> str
     )
 
 
-def task_toml(record: Mapping[str, Any], gold: bool) -> str:
+def task_toml(record: Mapping[str, Any], gold: bool, source: str = SOURCE) -> str:
     db = record["selected_database"]
+    task_type = "management" if record.get("category") == MANAGEMENT else "query"
     url = f"postgresql://{READER_ROLE}:{READER_PASSWORD}@{DB_SERVICE}:5432/{db}"
     lines = [
         "# Generated by evals.livesqlbench (ticket 128); regenerate, do not edit.",
@@ -226,10 +262,10 @@ def task_toml(record: Mapping[str, Any], gold: bool) -> str:
         "",
         "[metadata]",
         f"benchmark = {toml_string(BENCHMARK)}",
-        'task_type = "query"',
+        f"task_type = {toml_string(task_type)}",
         f"instance_id = {toml_string(record['instance_id'])}",
         f"selected_database = {toml_string(db)}",
-        f"source = {toml_string(f'{HF_DATASET}@{HF_REVISION}')}",
+        f"source = {toml_string(source)}",
         # False: the answers are not in hand, the verifier scores 0 and says so; no score.
         f"gold_answer = {'true' if gold else 'false'}",
         "",
@@ -322,6 +358,7 @@ def write_task(
     db_assets: Path,
     *,
     inline_assets: bool = False,
+    source: str = SOURCE,
 ) -> Path:
     iid, db = str(record["instance_id"]), str(record["selected_database"])
     if not DATABASE_NAME.fullmatch(db):
@@ -348,7 +385,7 @@ def write_task(
     (task_dir / "instruction.md").write_text(
         instruction(record, db_assets if inline_assets else None)
     )
-    (task_dir / "task.toml").write_text(task_toml(record, answer is not None))
+    (task_dir / "task.toml").write_text(task_toml(record, answer is not None, source))
     tests = task_dir / "tests"
     tests.mkdir()
     given = answer or {}
@@ -369,9 +406,15 @@ def generate_tasks(
     *,
     write_password: str,
     inline_assets: bool = False,
+    categories: Sequence[str] = (QUERY,),
+    source: str = SOURCE,
 ) -> list[Path]:
     """Write one Harbor task directory `out/<task_id>` per `Query` record of the public JSONL
-    `public` and return their paths; a `Management` record gets none (spec Q2: no CRUD tasks).
+    `public` and return their paths; by default a `Management` record gets none (spec Q2).
+    `categories` (ticket 168) names the categories that get tasks: with `Management` in it, each
+    management record gets a task whose `task_type` is `"management"` and whose instruction asks
+    for the statements that make the change (`instruction`); the query tasks are the same bytes
+    either way. `source` is the tasks' `[metadata] source` (Lite's by default).
 
     The task is a `query` task on its database: `task.toml` has `task_type = "query"` under
     `[metadata]`, the instruction has the record's `query` and its `selected_database`, and the
@@ -405,8 +448,9 @@ def generate_tasks(
             hidden.get(str(record["instance_id"])),
             db_assets,
             inline_assets=inline_assets,
+            source=source,
         )
-        for record in query_records(read_jsonl(public))
+        for record in category_records(read_jsonl(public), categories)
     ]
     for task_dir in tasks:
         for path in task_dir.rglob("*"):

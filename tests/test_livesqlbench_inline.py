@@ -274,11 +274,11 @@ def test_prepare_writes_the_tasks_and_the_inline_tasks(
         json.dumps({"lsb-orchard_q1": "orchard_ledger", "lsb-tide_q1": "tide_gauges"})
     )
     monkeypatch.setattr(livesqlbench_server, "DATABASES", databases)
-    monkeypatch.setattr(livesqlbench_server, "fetch", lambda data: 0)
-    monkeypatch.setattr(livesqlbench_server, "images", lambda run, root, dbs: None)
+    monkeypatch.setattr(livesqlbench_server, "fetch", lambda data, **_: 0)
+    monkeypatch.setattr(livesqlbench_server, "images", lambda run, root, dbs, v=None: None)
     livesqlbench_server.prepare(tmp_path, tmp_path / "missing-answers.jsonl")
     printed = capsys.readouterr().out
-    assert f"tasks: 2 in {tmp_path / 'tasks'}" in printed
+    assert f"tasks: 3 in {tmp_path / 'tasks'}" in printed  # 2 query, 1 management (ticket 168)
     assert f"inline tasks: 2 in {tmp_path / 'tasks-inline'}" in printed
     plain = (tmp_path / "tasks" / "lsb-tide_q1" / "instruction.md").read_text()
     inline = (tmp_path / "tasks-inline" / "lsb-tide_q1" / "instruction.md").read_text()

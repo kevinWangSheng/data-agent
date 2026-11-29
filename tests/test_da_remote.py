@@ -1213,8 +1213,34 @@ def test_benchmarks_writes_the_livesqlbench_credential_and_prepares_its_tasks(be
     assert prepare in calls(bench, "uv")
     assert "LiveSQLBench answers: none at" in proc.stdout
     assert "tasks: 180 in tasks" in proc.stdout
-    assert "LiveSQLBench: --tasks-dir ../da-benchmarks/livesqlbench/tasks," in proc.stdout
-    assert "../da-benchmarks/livesqlbench/tasks-inline for its assets" in proc.stdout
+    assert "LiveSQLBench: --tasks-dir ../da-benchmarks/livesqlbench/tasks (query" in proc.stdout
+    assert "../da-benchmarks/livesqlbench/tasks-inline for its query tasks" in proc.stdout
+    assert "--tasks-dir ../da-benchmarks/livesqlbench-full/tasks" in proc.stdout
+
+
+def test_benchmarks_prepares_and_check_checks_livesqlbench_full_once_its_root_exists(bench: Env):
+    """Ticket 168: Full (a dump and 22 images) only after a human made its ROOT, having checked
+    the disk; until then neither `benchmarks` nor `check` touches it."""
+    (bench.repo / ".git").mkdir()
+    base = bench.server / "da-benchmarks"
+    proc = bench.run("benchmarks")
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "LiveSQLBench Full: not prepared" in proc.stdout
+    bench.run("check")
+    assert not any("--variant full" in c for c in calls(bench, "uv"))
+
+    (base / "livesqlbench-full").mkdir()
+    proc = bench.run("benchmarks")
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    full = (
+        "run --no-sync python -m evals livesqlbench prepare --variant full "
+        f"--root {base / 'livesqlbench-full'} --answers {base / 'livesqlbench-full-answers.jsonl'}"
+    )
+    assert full in calls(bench, "uv")
+    assert "LiveSQLBench Full answers: none at" in proc.stdout
+    bench.run("check")
+    check = f"check --variant full --root {base / 'livesqlbench-full'}"
+    assert any(check in c for c in calls(bench, "uv"))
 
 
 def test_benchmarks_keeps_the_livesqlbench_credential(bench: Env):
@@ -1233,7 +1259,7 @@ def test_benchmarks_names_the_livesqlbench_answers_a_human_put_there(bench: Env)
     proc = bench.run("benchmarks")
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert f"LiveSQLBench answers: {answers}" in proc.stdout
-    assert "none at" not in proc.stdout
+    assert "LiveSQLBench answers: none at" not in proc.stdout
 
 
 def test_benchmarks_mints_no_credential_for_existing_livesqlbench_images(bench: Env):
@@ -1259,7 +1285,7 @@ def test_check_reports_livesqlbench_readiness(bench: Env):
     assert "ok    LiveSQLBench data at 507d7d9" in proc.stdout
     assert "FAIL  LiveSQLBench tasks: 0 in tasks" in proc.stdout
     root = bench.server / "da-benchmarks" / "livesqlbench"
-    check = f"run -q --no-sync python -m evals livesqlbench check --root {root}"
+    check = f"run -q --no-sync python -m evals livesqlbench check --variant lite --root {root}"
     assert check in calls(bench, "uv")
 
     assert bench.run("benchmarks").returncode == 0

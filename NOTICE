@@ -116,6 +116,15 @@ MIT (repository root):
   ex_base's comparison as results_match; test_case_default's cleaning order as clean_sql); the MIT
   notice is kept at its top. Modified: remove_round logs nothing, the execution is written anew
   for psycopg, and nothing prints a query or a result (as noted at its top).
+- evals/livesqlbench_verifier.py <- evaluation/src/db_config.py (GLOBAL_CONFIG, get_db_config),
+  logger.py (NullLogger, PrintLogger, log_section_header, log_section_footer), db_utils.py
+  (_get_or_init_pool, perform_query_on_postgresql_databases, close_postgresql_connection,
+  close_postgresql_pool, get_connection_for_phase, execute_queries) and test_utils.py
+  (check_sql_function_usage, ex_base, performance_compare_by_qep), for ticket 168's management
+  tasks, on psycopg2 as upstream; evaluation.py run_test_case's exec of a test case and its
+  global_env as run_test_case and TEST_CASE_HELPERS. Modified as noted in its section: psycopg2
+  imported inside the functions, no set_global_db_config (it prints the password), the loggers
+  cut to the methods called, unused variables and commented-out code left out, annotations.
 - evals/lsb_baseline.py <- baseline/src/prompt.py (assistant_prompt), baseline/src/
   prompt_generator.py (load_db_data_if_needed and generate_prompts' filling of a record, as
   load_db_data) and baseline/src/post_process.py (parse_sql, extract_sql_from_response), for
@@ -147,6 +156,10 @@ upstream's logic, written anew, and say so where they do:
 - evals/livesqlbench_verifier.py: read_prediction's parse of pred.json (json.loads of json-repair's
   repair_json) <- template/tests/evaluator.py, written anew; json-repair itself (MIT) is installed
   in the task's image (Dockerfile.main), not copied
+- evals/livesqlbench_verifier.py: evaluate_management and PostgresManagement (ticket 168: the
+  management task's preprocess, prediction, test cases and cleanup) <- template/tests/evaluator.py
+  and evaluation/src/evaluation.py run_evaluation_phase (MIT), written anew; psycopg2-binary
+  (LGPL) is installed in the task's image (Dockerfile.main), not copied
 
 Run unmodified, not copied (ticket 136's parity check, evals/livesqlbench_parity.py): on the
 evaluation server, the check fetches upstream at the full commit

@@ -1,8 +1,9 @@
 """`python -m evals livesqlbench <step>`: LiveSQLBench's data, split, images and tasks (ticket 128).
 
     fetch      the public HF data at its pinned revision (evals.livesqlbench.HF_REVISION) into
-               ROOT/data/: the JSONL and each Query database's three public asset files; files
-               already there are kept (a pinned revision does not change)
+               ROOT/data/: the JSONL and each database's three public asset files (every
+               category's, ticket 168); files already there are kept (a pinned revision does not
+               change)
     split      the 60/120 split of the public JSONL with --seed: the manifest's top-level `dev` and
                `holdout` get the `lsb-` ids (replacing earlier ones, data-eng-bench's entries
                untouched) and `livesqlbench_seed` / `livesqlbench_source`; DATABASES gets the id ->
@@ -10,17 +11,22 @@
                (ADR-0004: holdout questions are not looked at)
     tasks      the Harbor tasks of the public JSONL into --out, the answers from --answers (an empty
                file: no task can be scored); the write credential comes from $LSB_PG_WRITE_PASSWORD;
-               --inline-assets also writes each database's assets into the instructions (ticket 139)
+               --inline-assets also writes each database's assets into the instructions (ticket
+               139); --management also writes the management tasks (ticket 168)
     prepare    on the server (`da-remote benchmarks`): fetch, the dump (downloaded once, its sha256
-               recorded then and compared on every later call; unpacked), the 18 database images
+               recorded then and compared on every later call; unpacked), the database images
                and the `main` image (`docker build`, the write credential as a build secret from
                $LSB_PG_WRITE_PASSWORD), each image's table and column counts summed against
-               upstream's, then the tasks (ROOT/tasks) and the same tasks with the assets in their
-               instructions (ROOT/tasks-inline, ticket 139); steps already done are skipped
+               upstream's, then the tasks of every category (ROOT/tasks: Lite's 270, ticket 168)
+               and, for Lite, its query tasks with the assets in their instructions
+               (ROOT/tasks-inline, ticket 139); steps already done are skipped
     check      on the server (`da-remote check`): readiness lines `ok`/`FAIL`
     readonly   on the server: the read-only checks of one database image (pass/fail lines only)
 
-Nothing printed names a credential or a server address.
+`fetch`, `tasks`, `prepare` and `check` take `--variant lite` (the default: Base-Lite, 18
+databases) or `--variant full` (Base-Full, 22 databases, 600 tasks, no tasks-inline; ticket 168
+Context 6), each with its own ROOT (`da-remote`'s `LSB`, `LSB_FULL`; `VARIANT_FILE` records which
+one a ROOT holds). Nothing printed names a credential or a server address.
 """
 
 import argparse
@@ -37,6 +43,7 @@ import urllib.request
 import zipfile
 from collections import Counter
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -65,8 +72,94 @@ NO_ANSWERS = "no gold answers: the tasks can only be smoke-tested, never scored"
 # (ticket 139, spec D3), for `ablate --tasks-dir`.
 TASKS_DIR = "tasks"
 INLINE_TASKS_DIR = "tasks-inline"
+# Lite's tasks: its 180 query and 90 management records (ticket 168 Context 2).
+LITE_TASKS = 270
+# Base-Full (ticket 168 Context 6; upstream README.md:41,88,172,208-213, HF API 2026-11-29): its
+# 600 records (411 query, 189 management) on 22 databases, none of them a Lite one.
+FULL_DATASET = "birdsql/livesqlbench-base-full-v1"
+FULL_REVISION = "e33469b1d1134dac377deda2643c0bda945cdfc9"
+FULL_DUMP_FILE_ID = "1V9SFIWebi27JtaDUAScG1xE9ELbYcWLR"
+FULL_TABLES = 244
+FULL_COLUMNS = 2011
+FULL_TASKS = 600
+# Which variant a ROOT holds, written by its first `prepare`: Lite and Full share file names
+# (the public JSONL, ROOT/dump/archive and its recorded sha256), so one ROOT never holds both.
+VARIANT_FILE = "variant.txt"
 
 type Run = Callable[..., subprocess.CompletedProcess[str]]
+
+
+@dataclass(frozen=True)
+class Variant:
+    """One LiveSQLBench data set as the server prepares it (ticket 168 Context 6): its pinned HF
+    data, its dump, the table and column counts upstream gives for it, and how many tasks it
+    has; its ROOT and answer file are `da-remote`'s (`LSB`, `LSB_FULL`). Lite's database list is
+    the committed DATABASES table; Full's is its public JSONL's. Only Lite also gets
+    `tasks-inline` (ticket 139)."""
+
+    name: str
+    dataset: str
+    revision: str
+    dump_file_id: str
+    tables: int
+    columns: int
+    tasks: int
+    inline: bool
+
+    @property
+    def source(self) -> str:
+        return f"{self.dataset}@{self.revision}"
+
+
+def variant(name: str = "lite") -> Variant:
+    """`lite` (from this module's Lite constants as they are now) or `full`."""
+    if name == "lite":
+        return Variant(
+            name="lite",
+            dataset=HF_DATASET,
+            revision=HF_REVISION,
+            dump_file_id=DUMP_FILE_ID,
+            tables=EXPECTED_TABLES,
+            columns=EXPECTED_COLUMNS,
+            tasks=LITE_TASKS,
+            inline=True,
+        )
+    if name == "full":
+        return Variant(
+            name="full",
+            dataset=FULL_DATASET,
+            revision=FULL_REVISION,
+            dump_file_id=FULL_DUMP_FILE_ID,
+            tables=FULL_TABLES,
+            columns=FULL_COLUMNS,
+            tasks=FULL_TASKS,
+            inline=False,
+        )
+    raise ValueError(f"unknown LiveSQLBench variant {name!r}; known: lite, full")
+
+
+VARIANTS = ("lite", "full")
+
+
+def check_variant(root: Path, v: Variant, write: bool = False) -> None:
+    """Refuse a ROOT another variant prepared (`VARIANT_FILE`; a ROOT without it that holds data
+    is Lite's, as every ROOT before ticket 168 was); `write` records `v` there."""
+    found = root_variant(root)
+    if found is not None and found != v.name:
+        raise SystemExit(f"livesqlbench: {root} holds the {found} data, not {v.name}")
+    if write:
+        root.mkdir(parents=True, exist_ok=True)
+        (root / VARIANT_FILE).write_text(f"{v.name}\n")
+
+
+def root_variant(root: Path) -> str | None:
+    """The variant a ROOT holds: its `VARIANT_FILE`'s, else `lite` when it holds data, dumps or
+    tasks (prepared before ticket 168), else None (nothing prepared there yet)."""
+    marker = root / VARIANT_FILE
+    if marker.is_file():
+        return marker.read_text().strip()
+    held = ("data", "dump", "dumps", TASKS_DIR, INLINE_TASKS_DIR)
+    return "lite" if any((root / name).exists() for name in held) else None
 
 
 def say(line: str) -> None:
@@ -84,8 +177,9 @@ def download(url: str, path: Path) -> None:
     Path(tmp.name).replace(path)
 
 
-def hf_url(path: str) -> str:
-    return HF_URL.format(dataset=HF_DATASET, revision=HF_REVISION, path=path)
+def hf_url(path: str, v: Variant | None = None) -> str:
+    v = v or variant()
+    return HF_URL.format(dataset=v.dataset, revision=v.revision, path=path)
 
 
 def query_databases(public: Path) -> list[str]:
@@ -94,23 +188,30 @@ def query_databases(public: Path) -> list[str]:
     )
 
 
+def all_databases(public: Path) -> list[str]:
+    """The databases of every record, query and management (ticket 168)."""
+    return sorted({str(r["selected_database"]) for r in read_public(public)})
+
+
 def read_public(public: Path) -> list[dict[str, Any]]:
     return livesqlbench.read_jsonl(public)
 
 
-def fetch(data: Path, get: Callable[[str, Path], None] = download) -> int:
-    """The public JSONL and the Query databases' assets into `data` (`data/<db>/...`, the layout
-    `generate_tasks` reads); returns how many files were fetched now."""
+def fetch(data: Path, get: Callable[[str, Path], None] = download, v: Variant | None = None) -> int:
+    """The public JSONL and its databases' assets (every category's, ticket 168) into `data`
+    (`data/<db>/...`, the layout `generate_tasks` reads); returns how many files were fetched
+    now."""
+    v = v or variant()
     fetched = 0
     public = data / PUBLIC_FILE
     if not public.is_file():
-        get(hf_url(PUBLIC_FILE), public)
+        get(hf_url(PUBLIC_FILE, v), public)
         fetched += 1
-    for db in query_databases(public):
+    for db in all_databases(public):
         for suffix in ASSET_SUFFIXES:
             path = data / db / f"{db}{suffix}"
             if not path.is_file():
-                get(hf_url(f"{db}/{db}{suffix}"), path)
+                get(hf_url(f"{db}/{db}{suffix}", v), path)
                 fetched += 1
     return fetched
 
@@ -151,7 +252,14 @@ def write_password() -> str:
 
 
 def generate(
-    public: Path, answers: Path, db_assets: Path, out: Path, *, inline_assets: bool = False
+    public: Path,
+    answers: Path,
+    db_assets: Path,
+    out: Path,
+    *,
+    inline_assets: bool = False,
+    categories: Sequence[str] = (livesqlbench.QUERY,),
+    source: str = livesqlbench.SOURCE,
 ) -> list[str]:
     tasks = livesqlbench.generate_tasks(
         public,
@@ -160,13 +268,37 @@ def generate(
         out,
         write_password=write_password(),
         inline_assets=inline_assets,
+        categories=categories,
+        source=source,
     )
     gold = sum(livesqlbench.has_gold_answer(t) for t in tasks)
     label = "inline tasks" if inline_assets else "tasks"
     lines = [f"{label}: {len(tasks)} in {out}, {gold} with a gold answer"]
+    if livesqlbench.MANAGEMENT in categories:
+        lines.append(f"{label}: {category_counts(tasks)}")
     if gold == 0:
         lines.append(f"{label}: {NO_ANSWERS}")
     return lines
+
+
+def task_type(task_dir: Path) -> str | None:
+    """A generated task's `[metadata] task_type` (`query`, `management`)."""
+    try:
+        config = tomllib.loads((task_dir / "task.toml").read_text())
+    except (OSError, tomllib.TOMLDecodeError):
+        return None
+    found = config.get("metadata", {}).get("task_type")
+    return found if isinstance(found, str) else None
+
+
+def category_counts(tasks: Sequence[Path]) -> str:
+    """`query N (G with a gold answer), management M (H with a gold answer)`."""
+    parts: list[str] = []
+    for kind in ("query", "management"):
+        of = [t for t in tasks if task_type(t) == kind]
+        gold = sum(livesqlbench.has_gold_answer(t) for t in of)
+        parts.append(f"{kind} {len(of)} ({gold} with a gold answer)")
+    return ", ".join(parts)
 
 
 # --- the server steps ---
@@ -180,15 +312,16 @@ def sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def fetch_dump(root: Path, run: Run) -> Path:
-    """The dump archive at ROOT/dump/archive, downloaded once with gdown (pinned) and checked
-    against the sha256 recorded at the first download; stops on a mismatch."""
+def fetch_dump(root: Path, run: Run, v: Variant | None = None) -> Path:
+    """The variant's dump archive at ROOT/dump/archive, downloaded once with gdown (pinned) and
+    checked against the sha256 recorded at the first download; stops on a mismatch."""
+    v = v or variant()
     archive = root / "dump" / "archive"
     recorded = root / "dump" / "archive.sha256"
     if not archive.is_file():
         archive.parent.mkdir(parents=True, exist_ok=True)
         partial = archive.with_suffix(".partial")
-        cmd = ["uv", "run", "--no-project", "--with", GDOWN, "gdown", DUMP_FILE_ID]
+        cmd = ["uv", "run", "--no-project", "--with", GDOWN, "gdown", v.dump_file_id]
         done = run([*cmd, "-O", str(partial)], capture_output=True, text=True)
         if done.returncode != 0 or not partial.is_file():
             tail = (done.stdout + done.stderr).strip().splitlines()[-3:]
@@ -342,12 +475,15 @@ def image_counts(run: Run, image: str) -> tuple[int, int]:
     return tables, columns
 
 
-def images(run: Run, root: Path, databases: Sequence[str]) -> None:
-    """The database images missing, from the dump, and the `main` image; then the counts."""
+def images(run: Run, root: Path, databases: Sequence[str], v: Variant | None = None) -> None:
+    """The database images missing, from the variant's dump, and the `main` image; then the
+    counts against the variant's."""
+    v = v or variant()
     need = [db for db in databases if not image_exists(run, livesqlbench.db_image(db))]
     archive = root / "dump" / "archive"
     if need or archive.is_file():
-        fetch_dump(root, run)  # downloads when missing; the recorded sha256 is compared each call
+        # Downloads when missing; the recorded sha256 is compared each call.
+        fetch_dump(root, run, v)
     if need:
         unpack(archive, root / "dumps")
         dirs = dump_dirs(root / "dumps", databases)
@@ -367,33 +503,62 @@ def images(run: Run, root: Path, databases: Sequence[str]) -> None:
     for db in databases:
         t, c = image_counts(run, livesqlbench.db_image(db))
         tables, columns = tables + t, columns + c
-    line = f"{tables} tables, {columns} columns (upstream: {EXPECTED_TABLES}, {EXPECTED_COLUMNS})"
-    if (tables, columns) != (EXPECTED_TABLES, EXPECTED_COLUMNS):
+    line = f"{tables} tables, {columns} columns (upstream: {v.tables}, {v.columns})"
+    if (tables, columns) != (v.tables, v.columns):
         raise SystemExit(f"livesqlbench: the databases hold {line}; stop for a human")
     say(f"databases: {line}")
 
 
-def prepare(root: Path, answers: Path, run: Run = subprocess.run) -> None:
-    write_password()  # before any step: the images and the tasks need it
-    data = root / "data"
-    say(f"data: {fetch(data)} file(s) fetched, {HF_DATASET}@{HF_REVISION[:7]}")
+def variant_databases(v: Variant, public: Path, strict: bool = True) -> list[str]:
+    """Lite's: the committed DATABASES table's, which (`strict`, as `prepare` asks) must name the
+    public data's query databases and hold its management ones (ticket 168); Full's: its public
+    JSONL's (all categories), none before it is there."""
+    if v.name != "lite":
+        return all_databases(public) if public.is_file() else []
     databases = sorted(set(json.loads(DATABASES.read_text()).values()))
-    if databases != query_databases(data / PUBLIC_FILE):
-        raise SystemExit(f"livesqlbench: {DATABASES} and the public data name other databases")
-    images(run, root, databases)
+    if strict:
+        if databases != query_databases(public):
+            raise SystemExit(f"livesqlbench: {DATABASES} and the public data name other databases")
+        if missing := sorted(set(all_databases(public)) - set(databases)):
+            raise SystemExit(
+                f"livesqlbench: the management records' databases {missing} are not in "
+                f"{DATABASES}; stop for a human"
+            )
+    return databases
+
+
+def prepare(root: Path, answers: Path, run: Run = subprocess.run, v: Variant | None = None) -> None:
+    """The variant's data, dump, images and tasks under `root` (module docstring); every
+    category gets tasks in ROOT/tasks, and Lite's query tasks also go to ROOT/tasks-inline."""
+    v = v or variant()
+    write_password()  # before any step: the images and the tasks need it
+    check_variant(root, v, write=True)
+    data = root / "data"
+    say(f"data: {fetch(data, v=v)} file(s) fetched, {v.dataset}@{v.revision[:7]}")
+    databases = variant_databases(v, data / PUBLIC_FILE)
+    images(run, root, databases, v)
     if not answers.is_file():
         answers = root / "no-answers.jsonl"
         answers.write_text("")
-    for line in generate(data / PUBLIC_FILE, answers, data, root / TASKS_DIR):
-        say(line)
     for line in generate(
-        data / PUBLIC_FILE, answers, data, root / INLINE_TASKS_DIR, inline_assets=True
+        data / PUBLIC_FILE,
+        answers,
+        data,
+        root / TASKS_DIR,
+        categories=livesqlbench.CATEGORIES,
+        source=v.source,
     ):
         say(line)
+    if v.inline:
+        for line in generate(
+            data / PUBLIC_FILE, answers, data, root / INLINE_TASKS_DIR, inline_assets=True
+        ):
+            say(line)
 
 
-def check(root: Path, run: Run = subprocess.run) -> int:
+def check(root: Path, run: Run = subprocess.run, v: Variant | None = None) -> int:
     """Readiness lines in `da-remote check`'s format; returns the failures."""
+    v = v or variant()
     fails = 0
 
     def line(ok: bool, text: str) -> None:
@@ -401,13 +566,18 @@ def check(root: Path, run: Run = subprocess.run) -> int:
         fails += not ok
         say(f"  {'ok  ' if ok else 'FAIL'}  {text}")
 
+    title = "LiveSQLBench" if v.name == "lite" else "LiveSQLBench Full"
+    found = root_variant(root)
+    if found is not None and found != v.name:
+        line(False, f"{title}: {root} holds the {found} data")
+        return fails
     public = root / "data" / PUBLIC_FILE
-    databases = sorted(set(json.loads(DATABASES.read_text()).values()))
+    databases = variant_databases(v, public, strict=False)
     assets = [root / "data" / db / f"{db}{s}" for db in databases for s in ASSET_SUFFIXES]
     present = public.is_file() and all(p.is_file() for p in assets)
     line(
         present,
-        f"LiveSQLBench data at {HF_REVISION[:7]}: {sum(p.is_file() for p in assets)} of "
+        f"{title} data at {v.revision[:7]}: {sum(p.is_file() for p in assets)} of "
         f"{len(assets)} asset files" + ("" if public.is_file() else ", no public JSONL"),
     )
     images_found = [
@@ -416,8 +586,8 @@ def check(root: Path, run: Run = subprocess.run) -> int:
         if image_exists(run, livesqlbench.db_image(db))
     ]
     line(
-        len(images_found) == len(databases),
-        f"LiveSQLBench database images: {len(images_found)} of {len(databases)}",
+        bool(databases) and len(images_found) == len(databases),
+        f"{title} database images: {len(images_found)} of {len(databases)}",
     )
     main = livesqlbench.main_image()
     main_found = image_exists(run, main)
@@ -427,27 +597,36 @@ def check(root: Path, run: Run = subprocess.run) -> int:
         probe = run(
             [
                 *("docker", "run", "--rm", "--network", "none", "--entrypoint", "python3", main),
-                *("-c", "import psycopg, json_repair"),
+                *("-c", "import psycopg, psycopg2, json_repair"),
             ],
             capture_output=True,
             text=True,
         )
-        line(probe.returncode == 0, f"LiveSQLBench image {main} imports psycopg and json_repair")
+        line(
+            probe.returncode == 0,
+            f"LiveSQLBench image {main} imports psycopg, psycopg2 and json_repair",
+        )
     # The inline tasks only once prepare has written them (ticket 139): a server prepared before
     # that has none, and that is no failure.
+    # Every category's tasks (ticket 168); the inline ones are the query tasks alone.
+    expected = {
+        TASKS_DIR: v.tasks,
+        INLINE_TASKS_DIR: livesqlbench.DEV_SIZE + livesqlbench.HOLDOUT_SIZE,
+    }
     for name, label in ((TASKS_DIR, "tasks"), (INLINE_TASKS_DIR, "inline tasks")):
-        if name == INLINE_TASKS_DIR and not (root / name).is_dir():
+        if name == INLINE_TASKS_DIR and (not v.inline or not (root / name).is_dir()):
             continue
         tasks = sorted(p for p in (root / name).glob(f"{livesqlbench.TASK_PREFIX}*") if p.is_dir())
         gold = sum(livesqlbench.has_gold_answer(t) for t in tasks)
         line(
-            len(tasks) == livesqlbench.DEV_SIZE + livesqlbench.HOLDOUT_SIZE,
-            f"LiveSQLBench {label}: {len(tasks)} in {root / name}, {gold} with a gold answer"
-            + ("" if gold else f" ({NO_ANSWERS})"),
+            len(tasks) == expected[name],
+            f"{title} {label}: {len(tasks)} in {root / name}, {gold} with a gold answer"
+            + ("" if gold else f" ({NO_ANSWERS})")
+            + (f"; {category_counts(tasks)}" if name == TASKS_DIR else ""),
         )
         # Tasks generated before the image files changed name images of the old tag.
         stale = sum(task_image(t) != main for t in tasks)
-        line(not stale, f"LiveSQLBench {label} naming another image than {main}: {stale}")
+        line(not stale, f"{title} {label} naming another image than {main}: {stale}")
     return fails
 
 
@@ -661,21 +840,28 @@ def count_credential(root: Path) -> int:
 
 def run_step(args: argparse.Namespace) -> int:
     if args.step == "fetch":
-        say(f"data: {fetch(args.data)} file(s) fetched into {args.data}")
+        say(f"data: {fetch(args.data, v=variant(args.variant))} file(s) fetched into {args.data}")
     elif args.step == "split":
         for line in split_counts(
             write_split(args.public, args.seed, args.manifest, args.databases)
         ):
             say(line)
     elif args.step == "tasks":
+        categories = livesqlbench.CATEGORIES if args.management else (livesqlbench.QUERY,)
         for line in generate(
-            args.public, args.answers, args.db_assets, args.out, inline_assets=args.inline_assets
+            args.public,
+            args.answers,
+            args.db_assets,
+            args.out,
+            inline_assets=args.inline_assets,
+            categories=categories,
+            source=variant(args.variant).source,
         ):
             say(line)
     elif args.step == "prepare":
-        prepare(args.root, args.answers)
+        prepare(args.root, args.answers, v=variant(args.variant))
     elif args.step == "check":
-        return 1 if check(args.root) else 0
+        return 1 if check(args.root, v=variant(args.variant)) else 0
     elif args.step == "readonly":
         return 1 if readonly(args.task) else 0
     elif args.step == "leaks":
@@ -688,8 +874,10 @@ def run_step(args: argparse.Namespace) -> int:
 def add_parser(commands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
     parser = commands.add_parser("livesqlbench", help="LiveSQLBench data, split, images, tasks")
     steps = parser.add_subparsers(dest="step", required=True)
+    variant_help = "lite (default) or full: the data set (ticket 168)"
     p = steps.add_parser("fetch", help="the public HF data at its pinned revision")
     p.add_argument("--data", type=Path, required=True)
+    p.add_argument("--variant", choices=VARIANTS, default="lite", help=variant_help)
     p = steps.add_parser("split", help="the 60/120 split into the manifest and DATABASES")
     p.add_argument("--public", type=Path, required=True, help=PUBLIC_FILE)
     p.add_argument("--seed", type=int, required=True)
@@ -708,11 +896,19 @@ def add_parser(commands: "argparse._SubParsersAction[argparse.ArgumentParser]") 
         help="also write each database's schema, column meanings and knowledge base into its "
         "tasks' instructions (ticket 139)",
     )
+    p.add_argument(
+        "--management",
+        action="store_true",
+        help="also a task per management record (ticket 168); off: query tasks only",
+    )
+    p.add_argument("--variant", choices=VARIANTS, default="lite", help=variant_help)
     p = steps.add_parser("prepare", help="on the server: data, dump, images, tasks")
     p.add_argument("--root", type=Path, required=True)
     p.add_argument("--answers", type=Path, required=True, help="used when it exists")
+    p.add_argument("--variant", choices=VARIANTS, default="lite", help=variant_help)
     p = steps.add_parser("check", help="on the server: readiness lines")
     p.add_argument("--root", type=Path, required=True)
+    p.add_argument("--variant", choices=VARIANTS, default="lite", help=variant_help)
     p = steps.add_parser("readonly", help="on the server: the read-only checks of one task")
     p.add_argument("--task", type=Path, required=True, help="a generated task's directory")
     p = steps.add_parser("leaks", help=f"how often ${WRITE_PASSWORD_ENV} occurs under a directory")
