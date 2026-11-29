@@ -25,7 +25,7 @@
 
 `fetch`, `tasks`, `prepare` and `check` take `--variant lite` (the default: Base-Lite, 18
 databases) or `--variant full` (Base-Full, 22 databases, 600 tasks, no tasks-inline; ticket 168
-Context 6), each with its own ROOT (`Variant.root` beside the repo; `VARIANT_FILE` records which
+Context 6), each with its own ROOT (`da-remote`'s `LSB`, `LSB_FULL`; `VARIANT_FILE` records which
 one a ROOT holds). Nothing printed names a credential or a server address.
 """
 
@@ -92,10 +92,10 @@ type Run = Callable[..., subprocess.CompletedProcess[str]]
 @dataclass(frozen=True)
 class Variant:
     """One LiveSQLBench data set as the server prepares it (ticket 168 Context 6): its pinned HF
-    data, its dump, the table and column counts upstream gives for it, the directory name of its
-    ROOT beside the repo (`da-remote`'s), its answer file's name there, and how many tasks it
-    has. Lite's database list is the committed DATABASES table; Full's is its public JSONL's.
-    Only Lite also gets `tasks-inline` (ticket 139)."""
+    data, its dump, the table and column counts upstream gives for it, and how many tasks it
+    has; its ROOT and answer file are `da-remote`'s (`LSB`, `LSB_FULL`). Lite's database list is
+    the committed DATABASES table; Full's is its public JSONL's. Only Lite also gets
+    `tasks-inline` (ticket 139)."""
 
     name: str
     dataset: str
@@ -103,8 +103,6 @@ class Variant:
     dump_file_id: str
     tables: int
     columns: int
-    root: str
-    answers: str
     tasks: int
     inline: bool
 
@@ -123,8 +121,6 @@ def variant(name: str = "lite") -> Variant:
             dump_file_id=DUMP_FILE_ID,
             tables=EXPECTED_TABLES,
             columns=EXPECTED_COLUMNS,
-            root="livesqlbench",
-            answers="livesqlbench-answers.jsonl",
             tasks=LITE_TASKS,
             inline=True,
         )
@@ -136,8 +132,6 @@ def variant(name: str = "lite") -> Variant:
             dump_file_id=FULL_DUMP_FILE_ID,
             tables=FULL_TABLES,
             columns=FULL_COLUMNS,
-            root="livesqlbench-full",
-            answers="livesqlbench-full-answers.jsonl",
             tasks=FULL_TASKS,
             inline=False,
         )
@@ -488,9 +482,8 @@ def images(run: Run, root: Path, databases: Sequence[str], v: Variant | None = N
     need = [db for db in databases if not image_exists(run, livesqlbench.db_image(db))]
     archive = root / "dump" / "archive"
     if need or archive.is_file():
-        fetch_dump(
-            root, run, v
-        )  # downloads when missing; the recorded sha256 is compared each call
+        # Downloads when missing; the recorded sha256 is compared each call.
+        fetch_dump(root, run, v)
     if need:
         unpack(archive, root / "dumps")
         dirs = dump_dirs(root / "dumps", databases)

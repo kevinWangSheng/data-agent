@@ -742,14 +742,13 @@ def evaluate(
 
 @dataclass(frozen=True)
 class Ran:
-    """What running a SQL list did, as upstream `execute_queries` tells it (its flags: an
-    execution error, a timeout), with the error's class and SQLSTATE (never its message): the
-    last statement's rows, or the first failure, after which nothing more ran."""
+    """What running a SQL list did, as upstream `execute_queries` tells it, with the error's
+    class and SQLSTATE (never its message): the last statement's rows, or the first failure
+    (an execution error, or a timeout: `QueryCanceled`), after which nothing more ran."""
 
     rows: Any
     error: str | None = None
     sqlstate: str | None = None
-    timed_out: bool = False
 
 
 class ManagementSession(Protocol):
@@ -1010,11 +1009,12 @@ class PostgresManagement:
         try:
             import psycopg
 
+            # Before the clone: a clone made but not reached is still dropped by `close`.
+            self.created = True
             try:
                 self.clone._connect().close()  # pyright: ignore[reportPrivateUsage]
             except psycopg.Error as exc:
                 raise SetupError(str(exc)) from exc
-            self.created = True
             self.conn = get_connection_for_phase(self.db_name, NullLogger())
         except SetupError:
             raise
@@ -1023,10 +1023,7 @@ class PostgresManagement:
 
     def execute(self, sqls: Sequence[str]) -> Ran:
         """Upstream `execute_queries` on the session's connection, the first failure's class and
-        SQLSTATE kept: a `QueryCanceled` is its timeout, any other exception its execution
-        error."""
-        import psycopg2
-
+        SQLSTATE kept (a timeout is `QueryCanceled`, SQLSTATE 57014)."""
         rows: Any = None
         for query in sqls:
             try:
@@ -1038,7 +1035,6 @@ class PostgresManagement:
                     rows=None,
                     error=type(exc).__name__,
                     sqlstate=getattr(exc, "pgcode", None),
-                    timed_out=isinstance(exc, psycopg2.errors.QueryCanceled),
                 )
         return Ran(rows=rows)
 
@@ -1094,7 +1090,10 @@ def main(
         reward = None
         out.mkdir(parents=True, exist_ok=True)
         (out / REWARD_FILE).unlink(missing_ok=True)
-        failed = {"reward": None, "outcome": "verifier_error", "error": kind(exc)}
+        failed: dict[str, Any] = {"reward": None, "outcome": "verifier_error", "error": kind(exc)}
+        if isinstance(exc, SetupError):
+            # No database setup: the parity check tells it from the script's own failure.
+            failed["setup_error"] = True
         (out / DIAGNOSTICS_FILE).write_text(json.dumps(failed))
     path = out / DIAGNOSTICS_FILE
     diagnostics = json.loads(path.read_text()) | {"pred_json": state}

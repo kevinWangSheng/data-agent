@@ -310,7 +310,10 @@ fi
 if [ -d "$DIR/.git" ]; then
   for lsb_variant in lite full; do
     lsb_root=$LSB
-    [ "$lsb_variant" = full ] && lsb_root=$LSB_FULL
+    if [ "$lsb_variant" = full ]; then
+      lsb_root=$LSB_FULL
+      [ -d "$lsb_root" ] || continue # Full is prepared only once its ROOT exists (benchmarks)
+    fi
     lsb=$(cd "$DIR" && uv run -q --no-sync python -m evals livesqlbench check --variant "$lsb_variant" --root "$lsb_root" 2>&1) && code=0 || code=$?
     if [ "$code" -le 1 ] && grep -qE '^  (ok|FAIL)  ' <<<"$lsb"; then
       printf '%s\n' "$lsb" | grep -E '^  (ok|FAIL)  '
@@ -536,16 +539,21 @@ code=0
   code=$?
 [ "$code" = 0 ] || { echo "benchmarks: LiveSQLBench prepare failed (exit $code)"; exit 1; }
 # Base-Full (ticket 168): its own ROOT, dump, 22 database images and 600 tasks; the same write
-# credential. Its answers, when a human has put them there, make its tasks scorable.
-[ -f "$LSB_FULL_ANSWERS" ] && echo "LiveSQLBench Full answers: $LSB_FULL_ANSWERS" ||
-  echo "LiveSQLBench Full answers: none at $LSB_FULL_ANSWERS (no gold answers: the tasks can only be smoke-tested)"
-mkdir -p "$LSB_FULL" || exit 1
-code=0
-(cd "$DIR" && set -a && . "$LSBENV" && set +a &&
-  uv run --no-sync python -m evals livesqlbench prepare --variant full --root "$LSB_FULL" \
-    --answers "$LSB_FULL_ANSWERS") ||
-  code=$?
-[ "$code" = 0 ] || { echo "benchmarks: LiveSQLBench Full prepare failed (exit $code)"; exit 1; }
+# credential. Prepared only once its ROOT exists (made by hand after checking the disk: about
+# 272 MB of data, its dump and images), so Lite never waits on it. Its answers, when a human has
+# put them there, make its tasks scorable.
+if [ -d "$LSB_FULL" ]; then
+  [ -f "$LSB_FULL_ANSWERS" ] && echo "LiveSQLBench Full answers: $LSB_FULL_ANSWERS" ||
+    echo "LiveSQLBench Full answers: none at $LSB_FULL_ANSWERS (no gold answers: the tasks can only be smoke-tested)"
+  code=0
+  (cd "$DIR" && set -a && . "$LSBENV" && set +a &&
+    uv run --no-sync python -m evals livesqlbench prepare --variant full --root "$LSB_FULL" \
+      --answers "$LSB_FULL_ANSWERS") ||
+    code=$?
+  [ "$code" = 0 ] || { echo "benchmarks: LiveSQLBench Full prepare failed (exit $code)"; exit 1; }
+else
+  echo "LiveSQLBench Full: not prepared ($LSB_FULL does not exist; mkdir it to prepare Full)"
+fi
 
 echo "benchmarks: ready. data-eng-bench: --tasks-dir ../da-benchmarks/data-eng-bench/tasks;" \
   "DAB: --dab-root ../da-benchmarks/DataAgentBench;" \

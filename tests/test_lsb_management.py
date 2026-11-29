@@ -287,11 +287,11 @@ def test_psycopg2_is_imported_on_the_management_path_only() -> None:
 
 
 @pytest.mark.parametrize(
-    ("sqlstate", "error", "timed_out"),
-    [("25001", "ActiveSqlTransaction", False), ("57014", "QueryCanceled", True)],
+    ("sqlstate", "error"),
+    [("25001", "ActiveSqlTransaction"), ("57014", "QueryCanceled")],
 )
 def test_the_real_session_classes_a_failure_by_psycopg2s_class_and_sqlstate(
-    monkeypatch: pytest.MonkeyPatch, sqlstate: str, error: str, timed_out: bool
+    monkeypatch: pytest.MonkeyPatch, sqlstate: str, error: str
 ) -> None:
     import psycopg2.errors
 
@@ -310,9 +310,7 @@ def test_the_real_session_classes_a_failure_by_psycopg2s_class_and_sqlstate(
     assert session.db_name == "orchard_ledger_process_1"
     assert session.execute(["SELECT 1"]) == livesqlbench_verifier.Ran(rows=[(1,)])
     found = session.execute(["SELECT 1", "FAIL", "SELECT 2"])
-    assert found == livesqlbench_verifier.Ran(
-        rows=None, error=error, sqlstate=sqlstate, timed_out=timed_out
-    )
+    assert found == livesqlbench_verifier.Ran(rows=None, error=error, sqlstate=sqlstate)
     assert ran == ["SELECT 1", "SELECT 1", "FAIL"]  # nothing after the failure
 
 
@@ -434,12 +432,63 @@ def test_a_setup_failure_on_both_sides_is_reported_apart_and_is_no_disagreement(
     (evaluator.py:191-219); ours writes no reward (`SetupError`)."""
     from evals.livesqlbench_parity import Side, compare
 
-    ours = Side(None, outcome="verifier_error", error="OperationalError")
+    ours = Side(None, outcome="verifier_error", error="OperationalError", setup_error=True)
     upstream = Side(1.0, flags=["reward_written", "unexpected_exception"])
     assert compare(ours, upstream) == "infra_failed"
     summary = summary_of([gold_case("lsb-a_M_1", ours, upstream)])
     assert summary["parity_gold"]["by_status"] == {"infra_failed": 1}
     assert summary["parity_gold"]["infra_failed"] == 1
+
+
+@pytest.mark.parametrize(
+    ("ours", "upstream"),
+    [
+        # Our script's own failure (no setup error) is ours, whatever upstream did.
+        (
+            {"outcome": "verifier_error", "error": "KeyError"},
+            ["reward_written", "unexpected_exception"],
+        ),
+        # A setup failure of ours beside another upstream failure is not the case exempted.
+        ({"outcome": "verifier_error", "setup_error": True}, ["evaluator_crashed"]),
+    ],
+)
+def test_only_our_setup_failure_beside_upstreams_swallowed_exception_is_infra_failed(
+    ours: dict[str, Any], upstream: list[str]
+) -> None:
+    from evals.livesqlbench_parity import Side, compare, parity_summary, passed
+
+    status = compare(Side(None, **ours), Side(1.0, flags=upstream))
+    assert status == "ours_no_reward"
+    case = gold_case("lsb-a_M_1", Side(None, **ours), Side(1.0, flags=upstream))
+    summary = summary_of([]) | {"parity_trials": parity_summary([case], set(), trials=True)}
+    assert not passed(summary)
+
+
+def test_a_gold_0_of_an_unmapped_category_is_not_the_same_reason() -> None:
+    from evals.livesqlbench_parity import Side, passed
+
+    case = gold_case(
+        "lsb-a_M_1", Side(0, category="Management"), Side(0.0, flags=["reward_written"])
+    )
+    assert not passed(summary_of([case]))
+
+
+def test_the_script_marks_a_database_setup_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import psycopg
+
+    def refused(self: object) -> None:
+        raise psycopg.OperationalError("refused")
+
+    monkeypatch.setattr(livesqlbench_verifier.PostgresExecute, "_connect", refused)
+    payload_path = tmp_path / "task_payload.json"
+    payload_path.write_text(json.dumps(management_payload(sol_sql=["UPDATE t SET v = 2"])))
+    (tmp_path / "pred.json").write_text(json.dumps({"predicted_sql": ["UPDATE t SET v = 1"]}))
+    out = tmp_path / "verifier"
+    assert livesqlbench_verifier.main(payload_path, tmp_path / "pred.json", out) == 1
+    found = diagnostics(out)
+    assert (found["outcome"], found["setup_error"]) == ("verifier_error", True)
 
 
 # --- the statistics step (`livesqlbench-parity stats`) ---
@@ -573,23 +622,43 @@ def test_the_stats_step_probes_each_management_task_and_prints_counts_only(
             return subprocess.CompletedProcess(cmd, 0, f"LSB-STATS {line}\n", "")
         return subprocess.CompletedProcess(cmd, 0, "", "")
 
-    summary = lp.stats(root, run)
+    # The answer file holds one more management answer than there are measured tasks.
+    given = answers(tmp_path)
+    ghost = {"instance_id": "ghost_M_1", "sol_sql": ["VACUUM"], "test_cases": []}
+    given.write_text(given.read_text() + json.dumps(ghost) + "\n")
+    summary = lp.stats(root, given, run)
     assert len(probes) == len(management_ids())
     assert summary["in_transaction_25001"] == {"statements": 1, "tasks": 1}
+    assert summary["answers_without_task"] == 1
     printed = capsys.readouterr().out
-    for iid in [r["instance_id"] for r in records()]:
+    for iid in [r["instance_id"] for r in records()] + ["ghost_M_1"]:
         assert iid not in printed
     assert "SOLSQL" not in printed and "TESTCASE" not in printed
+    assert "without a measured task: 1" in printed
+
+
+def test_statement_kinds_name_keywords_only() -> None:
+    from evals.livesqlbench_parity import statement_kind
+
+    assert statement_kind("TRUNCATE orders") == "TRUNCATE"  # never the table's name
+    assert statement_kind("-- note\nALTER SYSTEM SET work_mem = '8MB'") == "ALTER SYSTEM"
+    assert statement_kind("CREATE OR REPLACE MATERIALIZED VIEW v AS SELECT 1") == (
+        "CREATE MATERIALIZED VIEW"
+    )
+    assert statement_kind("DROP INDEX CONCURRENTLY i") == "DROP INDEX CONCURRENTLY"
+    assert statement_kind("  ") == "OTHER"
 
 
 # --- the data variants ---
 
 
-def test_lite_and_full_have_their_own_data_dump_counts_and_root() -> None:
+def test_lite_and_full_have_their_own_data_dump_and_counts() -> None:
+    """Their ROOTs are da-remote's (LSB, LSB_FULL; tests/test_da_remote.py), and one ROOT holds
+    one variant (`test_a_root_holds_one_variant`)."""
     from evals import livesqlbench_server as server
 
     lite, full = server.variant("lite"), server.variant("full")
-    for field in ("dataset", "revision", "dump_file_id", "root", "answers", "source"):
+    for field in ("dataset", "revision", "dump_file_id", "source"):
         assert getattr(lite, field) != getattr(full, field), field
     assert (lite.tables, lite.columns, lite.tasks) == (175, 2286, 270)
     assert (full.tables, full.columns, full.tasks) == (244, 2011, 600)

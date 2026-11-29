@@ -163,6 +163,7 @@ class Side:
     predicted_rows: int | None = None
     flags: list[str] = field(default_factory=lambda: [])
     category: str | None = None  # our diagnostics' `category` (ticket 168)
+    setup_error: bool = False  # our diagnostics' `setup_error`: no database setup (ticket 168)
 
 
 @dataclass
@@ -182,11 +183,11 @@ def compare(ours: Side, upstream: Side) -> str:
     reward (its own failure: rerun as infrastructure in a real run, so a case that always fails
     it is a verifier bug); `upstream_failed` when upstream's output says it did not score the
     prediction (a crash test.sh turned into 0.0, an exception evaluator.py swallowed into a 1);
-    `disagree` otherwise; `infra_failed` when both failed to score it (upstream's evaluator.py
-    turns an exception in its try, such as no database, into reward 1; ours writes none): an
-    infrastructure failure, reported apart and no disagreement (ticket 168)."""
+    `disagree` otherwise; `infra_failed` when our database setup failed (`SetupError`, no
+    reward) and upstream's evaluator.py swallowed an exception in its try into reward 1: an
+    infrastructure failure of both, reported apart and no disagreement (ticket 168 Context 4)."""
     if ours.reward is None:
-        if upstream.reward is None or UPSTREAM_FAILURES & set(upstream.flags):
+        if ours.setup_error and "unexpected_exception" in upstream.flags:
             return "infra_failed"
         return "ours_no_reward"
     if upstream.reward is None or UPSTREAM_FAILURES & set(upstream.flags):
@@ -235,6 +236,7 @@ def read_ours(out: Path) -> Side:
         pred_json=found.get("pred_json"),
         predicted_rows=rows if isinstance(rows, int) else None,
         category=found.get("category"),
+        setup_error=found.get("setup_error") is True,
     )
 
 
@@ -248,8 +250,7 @@ def same_reason(scored: "Scored") -> bool:
     flags = set(scored.upstream.flags)
     if scored.ours.error == OUR_IN_TRANSACTION and "active_sql_transaction" not in flags:
         return False
-    wanted = SAME_REASON.get(category)
-    return wanted is None or bool(wanted & flags)
+    return bool(SAME_REASON.get(category, frozenset()) & flags)
 
 
 def upstream_flags(text: str) -> list[str]:
@@ -800,7 +801,8 @@ def statement_kind(sql: str) -> str:
     words = [w.upper() for w in re.findall(r"[A-Za-z_]+", text)[:8]]
     if not words:
         return "OTHER"
-    ddl = ("CREATE", "ALTER", "DROP", "REINDEX", "REFRESH", "COMMENT", "TRUNCATE")
+    # Each is followed by a keyword naming the object kind, never a name (TRUNCATE may be).
+    ddl = ("CREATE", "ALTER", "DROP", "REINDEX", "REFRESH", "COMMENT")
     if words[0] not in ddl:
         return words[0]
     skipped = {"OR", "REPLACE", "UNIQUE", "TEMP", "TEMPORARY", "UNLOGGED", "IF", "NOT", "EXISTS"}
@@ -1047,10 +1049,11 @@ def probe_task(h: Host, network: str, task_dir: Path) -> TaskStats:
     )
 
 
-def stats(root: Path, run: Run = subprocess.run) -> dict[str, Any]:
+def stats(root: Path, answers: Path | None = None, run: Run = subprocess.run) -> dict[str, Any]:
     """The `stats` step: every generated management task with a gold answer under ROOT/tasks,
     one database container per database and `db_init`, the probe on each; prints counts only
-    (no statement, test case, task id or driver message)."""
+    (no statement, test case, task id or driver message). With `answers`, also how many of its
+    management answers (`_M_` ids with a `sol_sql`) have no such task, so none goes unmeasured."""
     h = Host(run, write_password())
     tasks = [
         t
@@ -1068,8 +1071,17 @@ def stats(root: Path, run: Run = subprocess.run) -> dict[str, Any]:
         with database_container(h, database, group[0].task_dir) as network:
             found += [probe_task(h, network, c.task_dir) for c in group]
     summary = stats_summary(found)
+    if answers is not None:
+        measured = {t.name for t in tasks}
+        given = {livesqlbench.task_id(i) for i in livesqlbench.answer_index(answers) if "_M_" in i}
+        summary["answers_without_task"] = len(given - measured)
     for line in stats_lines(summary):
         say(line)
+    if "answers_without_task" in summary:
+        say(
+            f"management answers in the answer file without a measured task: "
+            f"{summary['answers_without_task']}"
+        )
     return summary
 
 
@@ -1115,8 +1127,8 @@ def run_step(args: argparse.Namespace) -> int:
         summary = parity(args.root, args.out, args.trials, scratch, args.task, args.jobs)
         return 0 if passed(summary) else 1
     if args.step == "stats":
-        summary = stats(args.root)
-        return 1 if summary["probe_failed"] else 0
+        summary = stats(args.root, args.answers)
+        return 1 if summary["probe_failed"] or summary.get("answers_without_task") else 0
     found = count_gold(args.answers, args.dir)
     say(f"gold SQL: {found} occurrence(s) under {args.dir}")
     return 1 if found else 0
@@ -1146,6 +1158,11 @@ def add_parser(commands: "argparse._SubParsersAction[argparse.ArgumentParser]") 
         "transaction, and of what their test cases use (ticket 168)",
     )
     p.add_argument("--root", type=Path, required=True, help="da-benchmarks/livesqlbench")
+    p.add_argument(
+        "--answers",
+        type=Path,
+        help="the answer file: also count its management answers without a measured task",
+    )
     p = steps.add_parser("leaks", help="how often a gold SQL statement occurs under a directory")
     p.add_argument("--answers", type=Path, required=True)
     p.add_argument("--dir", type=Path, required=True)
