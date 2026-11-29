@@ -3,8 +3,8 @@
 Status: ready-for-agent
 Blocked by: product-config 143, product-config 144, 157
 Spec: ../spec.md（Implementation Decisions"设置的两类键（S7）""作用域与权限"的作用域部分"临时覆盖（S4）"的解析部分"存储与审计（S9）"）
-Claimed by: —
-Branch: —
+Claimed by: claude-code (opus 5.5), 2026-11-28
+Branch: worktree-158-settings-store
 
 ## Goal
 
@@ -99,11 +99,10 @@ Branch: —
 
 ## Ledger
 
-- Attempts: 0
-- Review rounds: 0
-- Model spend: $0 (data-agent model calls only, read from run event files; Claude Code / Codex subscription usage is not recorded)
-- Outcome: — (accepted | returned)
-- Human review minutes: — (filled by the human at merge, optional)
+- Attempts: 1
+- Review rounds: 2
+- Model spend: $0
+- Outcome: —
 
 ## Comments
 
@@ -115,3 +114,63 @@ Branch: —
 - 2026-11-28（主会话）：157 第 2 轮的契约后果：数据服务器的 `--config` 文件里也不能有 `chat.sources` 关掉的数据源。多数据源时 `cli.server_config` 今天写入全部 `[sources.*]`，要从交给运行的生效配置里去掉关掉的，只过滤 `sources_task` 不够（`test_settings_*.py` 的 `data_sources_of` 也读这个文件）。
 - 2026-11-28（主会话）：157 第 2 轮复核补：157 的重跑在 `with product(...)`/`served(...)` 退出后才读运行的 `--config` 和工作区文件，清理运行目录时保留到重跑之后；关掉的数据源除 `--source` 和 `[sources.*]` 外也不能从别处（如 `--source-dictionary`）进运行，由本工单 CLI `run` 路径的单元测试覆盖。
 - 2026-11-28（主会话）：165 交回：网页/IM 运行的配置文件现在只写"用户写的键"（`EffectiveConfig.written()`，来源不是代码默认）。本工单的每回合设置和覆盖要以非默认来源进生效配置（如数据库层、命令行覆盖），否则不会写进运行文件、157 的重跑断言会失败。
+- 2026-11-28 (claude-code opus 5.5) — **Implementation**
+  - The new `src/data_agent/settings/store.py`:
+    - one sqlite file, version kept in `PRAGMA user_version`, `SCHEMA_VERSION = 2`;
+    - v1 creates organizations, workspaces, overrides (each carrying its workspace id) and changes;
+    - v2 adds the session index (`sessions`, `session_runs`), which 161 will write.
+  - The new `src/data_agent/settings/resolve.py`:
+    - `Where` / `resolve` / `Settings` / `Pinned` / `Mismatch`, plus `opened()`, which drops closed sources and MCP servers from the config.
+  - Wiring:
+    - `config.py` gains the six keys (none has a default, so 141's snapshots are unchanged), plus `is_settings_key` / `is_behaviour_key` and `file_value`.
+    - `agent.py` appends `instructions.text` after the instructions files.
+    - `Launcher.settings` / `config_args` resolve once at the start of each web run.
+    - `create_app(store=None)`.
+    - `cli`: `web` opens and seeds the store before `uvicorn.run`; `run` reads it read-only; `config show` takes `--im-workspace` / `--channel` / `--user`.
+  - Rules I fixed myself (recorded here for the human to review afterwards):
+    1. **IM scope:** IM turns pass no scope and resolve at the org layer. Adding a keyword argument to the adapter's `send` call would break the stand-ins in `tests/acceptance/im_support.py`. There is no default workspace and no id to report; 161 brings the workspace id.
+    2. **Process values over the store:** values from the environment (`DATA_AGENT_MODEL`) and the command line stay above the store, just as they stay above the files. Web child processes reapply the environment anyway, so this keeps the two consistent.
+    3. **Store path:** `run` reads only an explicitly written `[server].db_path`. `config show` also falls back to `<server.runs_dir>/settings.sqlite`.
+    4. **Seeded change records:** the change records written by seeding have user `config:files`.
+    5. **Bad stored value at startup:** an org-layer value that breaks `[policy]` prints a warning at `web` startup instead of refusing to start; each run then returns 400, so it can still be fixed in 160's UI.
+    6. **Stored network:** a stored `sandbox.network` overrides the file's value, but never `--no-network` or `[policy]`.
+    7. **Overrides only narrow:** a message's `chat.sources` / `chat.mcp` override can only narrow what the scope opens.
+    8. **Registered models:** a stored `roles.*` must name a registered `[models.*]` entry.
+- **Evidence (step 3, $0, no model calls)**
+  - `make check` (final run): ruff and format pass, basedpyright reports 0 errors, pytest **3911 passed, 3 skipped, 81 deselected, 92 xfailed**, web 465 passed, exit 0. The baseline before this ticket was 3832 passed, 129 xfailed.
+  - `uv run pytest tests/acceptance/test_settings_resolve.py tests/acceptance/test_settings_seed.py tests/acceptance/test_settings_eval_isolation.py -v` → **43 passed, 1 xfailed**. The xfail is 160's `test_an_org_admin_takes_the_files_value…`.
+  - `git diff main...HEAD -- tests/acceptance tests/fixtures | grep '^[-+]' | grep -v '^[-+][-+]'` shows 0 added lines. The deletions are the `TICKET_158` decorators, the three marker definitions, and the blank lines left behind that ruff required removing.
+  - Real run: in a temp dir, `uv run data-agent web --config <dir>/config.toml` (config with `[server].runs_dir`, `effort = "high"`, `max_turns.query = 40`), `/api/options` returned 200, then I stopped it with SIGINT. `sqlite3 runs/settings.sqlite .schema` showed tables `organizations`, `workspaces`, `overrides(scope,key,parts,value,workspace,updated_at)`, `changes(id,at,user,scope,key,before,after,secret)`, `sessions`, `session_runs` and index `changes_by_scope`; `PRAGMA user_version` = 2. The seed rows were `org|limits.max_turns.query|40` and `org|limits.effort|"high"`, both by `config:files`.
+  - I then changed the file to `effort = "low"`. `data-agent config show` printed `limits.effort = "high"  # org`, followed by `# The files and the settings store's org layer (…/settings.sqlite) disagree:` and `#   limits.effort: the files give "low", the store "high"`.
+- **Reviews**
+  - **Round 1, `da-review main` (Codex), 4×P2, all real, all fixed in `a311d44`:**
+    - a message's source/MCP override could open what the scope closes;
+    - `run` checked the policy and the run config before applying the store;
+    - a stored network value could not override the file's `false`;
+    - seeding and `use_file` lost a file's `roles.main` hidden by `DATA_AGENT_MODEL`.
+  - **Round 2, `eng:code-review main` (Standards + Spec), fixed in `1316e2c`:**
+    - dead code removed (`SCOPE_KINDS`, `Store.scopes`), the one hard violation;
+    - settings resolved twice per web run, so the network decision and the config file could disagree;
+    - a stored model was not checked against the registered `[models.*]` (S7);
+    - the server refused to start on a stored value that breaks the policy;
+    - `file_value` moved to `config.py`;
+    - the store-path logic was duplicated;
+    - names: `run_config(apply_store=)`, `checked_value(label=)`.
+  - **Not fixed, with reasons:**
+    - **Deleted file keys:** a key removed from the file is not listed as a mismatch. The contract defines a mismatch as a key the files and the store give different values. Org values set later by an admin would otherwise all show up as mismatches.
+    - **Form lists closed sources:** `/api/options` still lists sources that `chat.sources` closes (submitting one returns 400). `app.py`'s Authority covers only which config a run gets; showing per-scope options is 160's.
+    - **No default IM workspace:** covered under rule 1 above.
+    - **`file_of` change:** `file_of` in 143's `config.py` now recognises the new source labels. Without that, `config show` treats `org` as a file path; it is not a change to 143's loading or merging.
+    - **Unwired `where` parameter:** `Conversations.send` / `Launcher.submit` take `where`, but nothing passes it yet. It is kept as the seam 159 and 161 call.
+    - **Scattered "opened" logic:** the meaning of "opened" is spread across `opened()`, `open_servers()`, `config_args` and `run_settings_of`. Each handles a different input (inline config, `[mcp].file`, the launcher's own sources, `--data-source-name`).
+- **Rebase:** main has moved (now `43cae0a`), and 147 / 153 / 165 touch `cli.py` and `agent.py` too. Whichever merges later rebases.
+- **For the main session (small paid run):** set the org layer's `limits.max_turns.query = 5`:
+  - `uv run python -c "from pathlib import Path; from data_agent.config import load_effective_config as l; from data_agent.settings.store import open_store as o; c=l([Path('<config>')],{},{}); o(Path('<runs_dir>/settings.sqlite'), c).set('org','limits.max_turns.query',5,by='slack:<id>')"`
+  - then ask one question in a web conversation;
+  - check that `<runs_dir>/<run_id>/config/<name>.toml` contains `max_turns.query = 5` (and no `db_path`), and that the run's `config` event shows the same limit.
+- 2026-11-28（主会话）：本工单自定的 1–8 条规则接受（`decisions.md`"主会话定"第 13 条）；IM 作用域归 161，表单按作用域列选项归 160（已写进 160）。
+- 2026-11-28（主会话）：合并前真实运行（服务器 `1316e2c`，约 $0.008）：存储组织层设 `limits.max_turns.query = 5` 后网页对话问"How many orders are there?"：运行的 `config/config.toml` 有 `query = 5`、没有 `db_path`；`config` 事件同；`turn_budget` `max_turns: 5`；答案 37 orders、`success`。`config show` 输出 `limits.max_turns.query = 5  # org` 和"files give 40, the store 5"的不一致提示。
+- 2026-11-28（主会话）：PR #162 Codex GitHub app 2 条 P2。**退回（第 1 轮）：在原分支 `worktree-158-settings-store` 上接着修**：
+  1. **选择列表没展开就校验**（`src/data_agent/settings/resolve.py:281` 附近）：`chat.sources = ["${SOURCE_NAME}"]`、`SOURCE_NAME=shop` 时加载器已展开成 `["shop"]`，这里却拿未展开的 `${SOURCE_NAME}` 去比登记的名字、拒绝运行；`resolve(config, None)` 就能复现，只用文件的合法配置起不来。`chat.mcp` 的内联选择同理。改成校验展开后的值；配修复前会失败的单元测试。
+  2. **设置改坏后连引导消息也被拒**（`src/data_agent/web/conversations.py:115` 附近）：回合运行中把设置改成解析失败的值（如存的预算高于 `policy.max_budget_usd`），之后的引导消息在到达"有回合在跑"的判断前就被拒，而在跑的回合仍用原来合法的配置。先判断是不是引导，再为新回合解析设置；联网请求的校验保留。配修复前会失败的单元测试。
+  - 先 merge origin/main（147、165、153 已合入）。

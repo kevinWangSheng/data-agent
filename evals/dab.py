@@ -60,6 +60,7 @@ from data_agent.agent import (
     ConfigError,
     Effort,
     ModelSettings,
+    Spend,
     Task,
     TurnBudget,
     answer_rule,
@@ -74,6 +75,7 @@ from data_agent.agent import (
     skill_version,
     spend_cap,
     tool_ledger,
+    unknown_cost,
     with_dialects,
 )
 from data_agent.config import load_effective_config
@@ -432,9 +434,9 @@ async def run_once(
     variables in `env`, the session is exported as `data-agent run` exports one, on the dev tier:
     DAB has no held-out split, and its trajectories may be read (ADR-0005).
     """
-    settings = ModelSettings.from_env(env)
+    settings = run_models(config, env)
     langfuse = LangfuseSettings.from_env(env) if trace else None
-    secrets = secrets_of(env)
+    secrets = secrets_of(env, settings)
     directory = run_dir(out, dab_query.dataset, dab_query.query_id, run)
     directory.mkdir(parents=True)  # FileExistsError: a finished run's trace is never overwritten
     workspace = directory / "workspace"
@@ -466,7 +468,7 @@ async def run_once(
     task = Task(text="", type="query", workspace=workspace, duckdb=dab_query.db_config)
     final: ResultMessage | None = None
     # The same price-table cap as `data-agent run`; the session's turns follow `budget`.
-    cap = spend_cap(settings.model, config.max_budget_usd)
+    cap = spend_cap(settings, config.max_budget_usd)
     exporting = nullcontext() if langfuse is None else RunExport(langfuse, "full", secrets)
     commit = git_commit()
     skills = skill_version(config.skills_dir) if config.skill else "none"
@@ -541,14 +543,14 @@ async def run_once(
         if export is not None:
             options = replace(options, env=options.env | export.context_env())
         try:
-            seconds = load_databases(dab_root, dab_query, tool_log, secrets_of(env))
+            seconds = load_databases(dab_root, dab_query, tool_log, secrets)
         except Exception as exc:
             # No session: without its databases the agent could only say the data is unreachable.
             log.emit("error", source="dab_load", error=f"loading DAB's databases failed: {exc}")
-            log.emit("result", **ended_by_sdk(None, settings.model, cap))
+            log.emit("result", **sdk_result(None, settings.model, cap))
             return "", "infra_error"
         finally:  # also when the load is interrupted
-            mask_dab_logs(directory, secrets_of(env))
+            mask_dab_logs(directory, secrets)
         log.emit("dab_load", seconds=round(seconds, 1))
         tools: dict[str, str] = {}
         server_up = True
@@ -578,18 +580,16 @@ async def run_once(
                                     error=f"DAB tool server {server_status}",
                                     # Relative to the trial directory, as this trace is.
                                     stderr_log=SERVER_STDERR,
-                                    stderr_tail=stderr_tail(
-                                        directory / SERVER_STDERR, secrets_of(env)
-                                    ),
+                                    stderr_tail=stderr_tail(directory / SERVER_STDERR, secrets),
                                 )
             except Exception as exc:
                 if final is None:
                     log.emit("error", source="sdk", error=str(exc), stderr_tail=stderr[-20:])
             finally:  # also when the run is interrupted
-                drop_databases(dab_root, dab_query, tool_log, secrets_of(env))
-                mask_dab_logs(directory, secrets_of(env))
+                drop_databases(dab_root, dab_query, tool_log, secrets)
+                mask_dab_logs(directory, secrets)
         stopped = cap.result_fields() if cap is not None and cap.stopped else None
-        fields = stopped or ended_by_sdk(final, settings.model, cap)
+        fields = stopped or sdk_result(final, settings.model, cap)
         # The run's end, before the export waits for the relay to drain (as in agent.py).
         ended_ts = datetime.now(UTC).isoformat()
         if export is not None:
@@ -613,17 +613,27 @@ async def run_once(
     return (final.result or "") if final else "", status
 
 
-def secrets_of(env: dict[str, str]) -> list[str]:
-    """What the trace, the submission and DAB's logs mask: the agent's own secrets plus the
-    database settings DAB's tools read from the environment (a driver error may quote them),
-    longest first so a URL is masked whole before its host. Loopback names are no server address
-    and stay readable."""
+def run_models(config: RunConfig, env: dict[str, str], require_key: bool = True) -> ModelSettings:
+    """The run's models: from the effective config, as `data-agent run`'s (dab.toml and the
+    layer file, `DATA_AGENT_MODEL` over them; ticket 165); the code defaults' and the
+    environment's for a run config built in code. `require_key` as `ModelSettings.from_config`."""
+    if config.effective is None:
+        return ModelSettings.from_env(env, require_key)
+    return ModelSettings.from_config(config.effective, env, require_key)
+
+
+def secrets_of(env: dict[str, str], models: ModelSettings) -> list[str]:
+    """What the trace, the submission and DAB's logs mask: the agent's own secrets (the run's
+    `models`' keys and endpoints among them) plus the database settings DAB's tools read from the
+    environment (a driver error may quote them), longest first so a URL is masked whole before
+    its host. Loopback names are no server address and stay readable."""
     values = [env.get(name, "") for name in DAB_SECRET_ENV]
     if host := urlsplit(env.get("MONGO_URI", "")).hostname:
         values.append(host)
     values = [v for v in values if v and v not in LOOPBACK]
     # The Langfuse keys too: a shell may hold them, traced or not (ticket 112).
     values += langfuse_keys(env)
+    values += models.secrets()
     return sorted(set(known_secrets(env)) | set(values), key=len, reverse=True)
 
 
@@ -709,6 +719,13 @@ def check_finished_run(directory: Path, expected: dict[str, Any]) -> None:
         )
 
 
+def sdk_result(final: ResultMessage | None, model: str, cap: Spend | None) -> dict[str, Any]:
+    """The result event of a run the SDK ended (`ended_by_sdk`); without a cap (a model of the
+    run has no price) its cost is unknown, as `data-agent run` records it (decisions.md Q8)."""
+    fields = ended_by_sdk(final, model, cap)
+    return fields if cap is not None else unknown_cost(fields)
+
+
 def spent(out: Path) -> Decimal:
     """What the runs under OUT were billed so far (evals.spend)."""
     files, unchecked = walk_files(out)
@@ -765,6 +782,8 @@ async def run_query(
     done = set()
     if submission.exists():
         done = {(e["dataset"], e["query"], e["run"]) for e in json.loads(submission.read_text())}
+    # The key is checked by each run (`run_once`), after the budget.
+    models = run_models(config, env, require_key=False)
     if done:  # every run in the submission, of any query: the file is one experiment
         commit = dab_commit(dab_root)
         if commit.endswith("-dirty"):
@@ -780,7 +799,7 @@ async def run_query(
             )
         expected = {
             "config": config.name,
-            "model": ModelSettings.from_env(env).model,
+            "model": models.model,
             "effort": effort,
             "hints": dab_query.hints,
             "DAB commit": commit,
@@ -789,7 +808,7 @@ async def run_query(
         }
         for dataset, query_id, run in sorted(done):
             check_finished_run(run_dir(out, dataset, query_id, int(run)), expected)
-    secrets = secrets_of(env)
+    secrets = secrets_of(env, models)
     infra_errors = 0
     for run in range(runs):
         if (dab_query.dataset, dab_query.query_id, str(run)) in done:

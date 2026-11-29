@@ -19,6 +19,7 @@ from claude_agent_sdk import AssistantMessage, ToolUseBlock
 from data_agent import agent, cli
 from data_agent.agent import Task
 from data_agent.config import ConfigFileError, load_effective_config
+from data_agent.events import EventLog
 from data_agent.external_mcp import (
     CLAUDE_CODE_SOURCE,
     McpConfigError,
@@ -241,6 +242,36 @@ def test_claude_code_servers_are_read_from_the_home_with_every_tool(tmp_path: Pa
     ]
 
 
+@pytest.mark.parametrize("form", ["referenced", "literal", "template"])
+def test_a_claude_code_url_value_has_its_password_and_host_masked_in_events(
+    tmp_path: Path, form: str
+) -> None:
+    # Ticket 166: a server's connection error may quote the password or host alone.
+    password = "pw-" + "Qz71"
+    dotted = "mongodb://reader:" + password + "@db.example:27017/x"
+    single = "postgres://reader:" + password + "@mongo-1:5432/x"
+    values = {"DOTTED": dotted, "SINGLE": single}
+    env = {"HOME": str(tmp_path)}
+    if form == "referenced":
+        server_env = {k: "${" + k + "}" for k in values}
+        env |= values
+    elif form == "literal":
+        server_env = values
+    else:
+        # The URL is written around a reference to its password.
+        server_env = {k: v.replace(password, "${PW}") for k, v in values.items()}
+        env["PW"] = password
+    servers = {"m": {"command": "m-mcp", "env": server_env}}
+    write_claude_json(tmp_path, servers)
+    external = with_claude_code(None, claude_code_config(env, {}))
+    path = tmp_path / "events.jsonl"
+    with EventLog(path, external.secrets(), external.names()) as log:
+        log.emit("error", stderr_tail=f"auth failed: {password} at db.example; mongo-1 refused")
+    text = path.read_text()
+    for part in (password, "db.example", "mongo-1"):
+        assert part not in text
+
+
 def test_claude_config_dir_moves_the_file_as_the_cli_reads_it(tmp_path: Path) -> None:
     env = {"HOME": str(tmp_path / "home"), "CLAUDE_CONFIG_DIR": str(tmp_path / "cfg")}
     assert claude_code_path(env) == tmp_path / "cfg" / ".claude.json"
@@ -394,28 +425,46 @@ def test_a_directory_with_a_comma_is_refused(tmp_path: Path) -> None:
         load_effective_config([path], {}, {})
 
 
-# --- The docker sandbox mounts the Skill directories where the Skills name them -------------
+# --- The docker sandbox copies the Skill directories where the Skills name them -------------
 
 
-def test_the_docker_sandbox_mounts_each_skill_directory_at_its_path(
+def test_the_docker_sandbox_copies_each_skill_directory_to_its_path(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """A copy since ticket 163 (a mount until then): no bind mount of a Skill directory, and each
+    one's files at its path in the container."""
+    import io
+    import tarfile
+
     from data_agent import sandbox
 
     calls: list[list[str]] = []
+    archives: list[bytes] = []
 
-    def run_docker(args: Any, timeout: float = 0) -> Any:
+    def run_docker(args: Any, timeout: float = 0, stdin: Any = None) -> Any:
         calls.append(list(args))
+        if stdin is not None:
+            archives.append(stdin.read())
         return sandbox.Execution(0, "container-1\n", "", False)
 
     monkeypatch.setattr(sandbox, "run_docker", run_docker)
-    pairs = [["/real/skills", "/given/skills"], ["/real/acme-sql", "/tmp/p/skills/acme-sql"]]
+    for name in ("skills", "acme-sql"):
+        (tmp_path / "real" / name).mkdir(parents=True)
+        (tmp_path / "real" / name / "SKILL.md").write_text(name)
+    pairs = [
+        [str(tmp_path / "real" / "skills"), "/given/skills"],
+        [str(tmp_path / "real" / "acme-sql"), "/tmp/p/skills/acme-sql"],
+    ]
     mounts = sandbox.skill_mounts({sandbox.SKILL_MOUNTS_ENV: json.dumps(pairs)})
     box = sandbox.DockerSandbox(tmp_path, agent.SKILLS_DIR, "r-1", skill_mounts=mounts)
     box.start()
     argv = calls[0]
-    for source, target in pairs:
-        assert f"type=bind,source={source},target={target},readonly" in argv
+    assert not any(arg.endswith(",readonly") for arg in argv)
+    [archive] = archives
+    with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
+        names = set(tar.getnames())
+    for _, target in pairs:
+        assert f"{target.lstrip('/')}/SKILL.md" in names
     assert "at the paths the Skills name them by" in sandbox.tool_description(box)
     plain = sandbox.DockerSandbox(tmp_path, agent.SKILLS_DIR, "r-2")
     assert "at the paths the Skills name them by" not in sandbox.tool_description(plain)

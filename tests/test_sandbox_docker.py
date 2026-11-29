@@ -28,6 +28,7 @@ from data_agent.sandbox import (
     execute_tool,
     labelled,
     remove_run_containers,
+    skill_text,
 )
 from data_agent.web.launcher import prepare_workspace
 from data_agent.web.sources import DataSource
@@ -203,6 +204,53 @@ def test_data_files_go_into_a_data_directory_the_sandbox_made(
     assert reply == "exit_code: 0\nstdout:\nx\n1\n"
     owner = (root / "workspace" / "data").stat().st_uid
     assert owner == os.getuid()
+
+
+def test_the_skills_are_a_read_only_copy_at_the_paths_the_skills_name(
+    root: Path, sandboxes: list[DockerSandbox]
+) -> None:
+    """Ticket 163: the Skills are copied in (a bind's source is on the daemon's host), at
+    /skills and at each path the Skill tool names a Skill by, whose parents the image does not
+    have; the copy is root's and nothing in it can be changed, while its scripts run."""
+    plugin = root / "plugins" / "acme"
+    shutil.copytree(skills_path("skills") / "dbt-workflow", plugin / "skills" / "dbt-workflow")
+    # Kept private on the host: still readable by the sandbox's user (da-review round 1).
+    subprocess.run(["chmod", "-R", "go-rwx", str(plugin)], check=True)
+    target = str(plugin)
+    sandbox = DockerSandbox(
+        root / "workspace",
+        skills_path("skills"),
+        f"test-{uuid.uuid4().hex[:8]}",
+        skill_mounts=((str(plugin), target),),
+    )
+    sandboxes.append(sandbox)
+    skill = f"{target}/skills/dbt-workflow"
+    read = run(sandbox, f"head -1 {skill}/SKILL.md && head -1 /skills/dbt-workflow/SKILL.md")
+    assert read.exit_code == 0 and read.stdout.count("---") == 2, read
+    owners = run(sandbox, f"stat -c '%u %g %A' {skill} {skill}/SKILL.md /skills")
+    assert owners.exit_code == 0 and len(owners.stdout.splitlines()) == 3, owners
+    for line in owners.stdout.splitlines():
+        uid, gid, mode = line.split()
+        assert (uid, gid) == ("0", "0") and "w" not in mode, owners.stdout
+    for write in (
+        f"echo x > {skill}/SKILL.md",
+        f"echo x >> {skill}/SKILL.md",
+        f"touch {skill}/new.txt",
+        f"rm -f {skill}/SKILL.md",
+        f"mv {skill} {target}/moved",
+        f"chmod u+w {skill}/SKILL.md",
+        "touch /skills/x",
+        "rm -rf /skills/dbt-workflow",
+    ):
+        done = run(sandbox, write)
+        assert done.exit_code != 0, f"{write}: {done}"
+    script = skill_text(
+        sandbox, "dbt-workflow", 'python3 "${CLAUDE_SKILL_DIR}/scan_project.py" /workspace'
+    )
+    ran = run(sandbox, script.replace("/skills/dbt-workflow", skill))
+    assert ran.exit_code == 0, ran.stdout + ran.stderr
+    builtin = run(sandbox, script)
+    assert builtin.exit_code == 0, builtin.stdout + builtin.stderr
 
 
 def test_the_runs_container_is_removed(root: Path, sandboxes: list[DockerSandbox]) -> None:

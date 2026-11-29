@@ -60,6 +60,7 @@ from data_agent.config import (
     BASE_URL_ENV,
     BUILTIN_PLUGIN,
     DEFAULT_MODELS,
+    DEFAULT_SOURCE,
     MODEL_ENV,
     PRICE_KEYS,
     ConfigFileError,
@@ -723,9 +724,12 @@ class Spend:
     when it stops, from the transcript the CLI wrote (`hooks`). The CLI's own subagents
     (activity summaries, compaction) are not counted here: a run the SDK ends prices them from
     `model_usage`, and its result says what this cap missed (`unmetered`). A transcript that
-    cannot be read is recorded as an error event and turns this cap off: what is left to count
-    would understate the spend, so the run ends through the SDK, under the SDK's cap, and its
-    result prices the SDK's `model_usage` (`result_fields`), as every run the SDK ends does.
+    cannot be read is recorded as an error event. With an SDK backstop (`backstop`) it turns this
+    cap off: what is left to count would understate the spend, so the run ends through the SDK,
+    under the SDK's cap, and its result prices the SDK's `model_usage` (`result_fields`), as
+    every run the SDK ends does. Without one (a free rate) no cap is left that counts that
+    verifier, so the run stops at its next message (`unread`, ticket 165): a priced run never
+    goes on without a cap.
 
     The cap is checked only between two main-thread calls, after a call that used tools or hit
     its output limit, and not while a subagent runs: a run may pass it by its last main call and
@@ -743,6 +747,8 @@ class Spend:
     main: dict[str, Tokens] = field(default_factory=dict)
     subagents: dict[str, Tokens] = field(default_factory=dict)  # from transcripts
     transcript_failed: bool = False
+    # The verifier whose transcript could not be read when there is no SDK backstop: the run stops.
+    unread: str | None = None
     running: set[str] = field(default_factory=set)  # subagents started and not yet stopped
     # After a main call that used tools or hit its output limit, until the next starts: the cap
     # may be checked then.
@@ -802,12 +808,15 @@ class Spend:
                 self.publish()
             except TranscriptError as exc:
                 self.transcript_failed = True
-                emit(
-                    "error",
-                    source="spend",
-                    error=f"{exc}; the price-table cap is off for the rest of the run, which "
-                    "ends through the SDK (its cap still on) and is priced from its model_usage",
-                )
+                if self.backstop() is None:
+                    self.unread = f"{fields.get('agent_type')} {fields.get('agent_id')}"
+                    error = f"{exc}; {self.unread_text()}, so the run stops"
+                else:
+                    error = (
+                        f"{exc}; the price-table cap is off for the rest of the run, which ends "
+                        "through the SDK (its cap still on) and is priced from its model_usage"
+                    )
+                emit("error", source="spend", error=error)
             finally:
                 self.running.discard(str(fields.get("agent_id")))
             return {}
@@ -871,12 +880,29 @@ class Spend:
             return fields
         return fields | tools | {"cost_usd": fields["cost_usd"] + tools["tool_cost_usd"]}
 
+    def backstop(self) -> float | None:
+        """The cap handed to the SDK (`backstop_usd`), None for none."""
+        return backstop_usd(self.budget, self.price)
+
+    def unread_text(self) -> str:
+        """Why a run without an SDK backstop stops after a verifier's transcript failed."""
+        return (
+            f"the spend of {self.unread} cannot be read and this run has no other cap (no SDK "
+            "cap: the model has a free rate)"
+        )
+
     def passed(self) -> bool:
-        """Whether spend is over the budget, the cap being on."""
+        """Whether spend is over the budget, the cap being on: it is off once a transcript
+        failed (with an SDK backstop the run ends under the SDK's cap; without one it stops,
+        `unread`)."""
         return not self.transcript_failed and self.cost_usd() > self.budget
 
     def check(self) -> bool:
-        """Whether the run is to stop now: the cap may be checked and spend is over it."""
+        """Whether the run is to stop now: a verifier's spend went uncounted with no SDK cap
+        (at once), or the cap may be checked and spend is over it."""
+        if self.unread is not None:
+            self.stopped = True
+            return True
         if self.running or not self.between_calls:
             return False
         self.stopped = self.passed()
@@ -899,6 +925,12 @@ class Spend:
 
     def result_fields(self) -> dict[str, Any]:
         """The result event of a run this cap stopped; the SDK never sent its own."""
+        if self.unread is not None:
+            return self.stopped_fields(
+                "error_during_execution",
+                "verifier_spend_unread",
+                f"{self.unread_text()}: the run was stopped",
+            )
         cost = self.cost_usd()
         return self.stopped_fields(
             "error_max_budget_usd",
@@ -1526,26 +1558,24 @@ class ModelSettings:
 
         # The CLI sends every call to one endpoint with one key: a `small` or `verifier` model
         # whose table gives another would be sent to main's, so it is refused, not ignored. Only
-        # what the user wrote counts: a code default (the default models' `base_url`) does not,
-        # nor the same value written out (the file a web run gets writes every key,
-        # `Launcher.config_args`).
+        # what the user wrote counts, by its source: a code default (the default models'
+        # `base_url`) does not, the same value written out does (ticket 165; the file a web run
+        # gets leaves the code defaults out, `Launcher.config_args`).
         base_url, api_key = endpoint(main)
+        mains = {"base_url": base_url, "api_key": api_key}
         for role in ("small", "verifier"):
             name = roles[role]
-            defaults = DEFAULT_MODELS.get(name, {})
-            written = {
-                key: tables[name].get(key)
+            other = [
+                key
                 for key in ("base_url", "api_key")
-                if config.source(Key(("models", name, key))) not in (None, "default")
-                and tables[name].get(key) != defaults.get(key)
-            }
-            if name != main and (
-                written.get("base_url") not in (None, base_url)
-                or written.get("api_key") not in (None, api_key)
-            ):
+                if config.source(Key(("models", name, key))) not in (None, DEFAULT_SOURCE)
+                and tables[name].get(key) != mains[key]
+            ]
+            if name != main and other:
                 raise ConfigError(
-                    f"[roles].{role} = {name!r}: [models.{name}] gives a base_url or api_key "
-                    f"other than the main model's ({main}); the Claude Code CLI sends every "
+                    f"[roles].{role} = {name!r}: "
+                    + ", ".join(f"[models.{name}].{key}" for key in other)
+                    + f" is not the main model's ({main}); the Claude Code CLI sends every "
                     "call to the main model's endpoint with its key, so give it the same ones "
                     "or leave them out"
                 )
@@ -2597,9 +2627,7 @@ def build_options(
         max_turns=max_turns,
         # Without a price there is no cap at all (decisions.md Q8): the SDK's own would price
         # the model at its fallback rates and stop the run at about 1/30 of the budget.
-        max_budget_usd=(
-            None if spend is None else backstop_usd(config.max_budget_usd, spend.price)
-        ),
+        max_budget_usd=None if spend is None else spend.backstop(),
         include_partial_messages=spend is not None,
         stderr=stderr.append,
     )

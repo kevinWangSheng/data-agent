@@ -246,6 +246,41 @@ def test_a_small_or_verifier_model_with_another_endpoint_is_refused(
     assert getattr(settings(tmp_path, same), role) == "acme-other"
 
 
+DEFAULT_TABLE = f'[models.deepseek-flash]\nbase_url = "{agent.DEFAULT_BASE_URL}"\n'
+
+
+@pytest.mark.parametrize("role", ["small", "verifier"])
+def test_a_written_default_endpoint_of_a_small_or_verifier_model_is_refused(
+    tmp_path: Path, role: str
+) -> None:
+    """With `main` on its own endpoint, a `small` or `verifier` table that writes the code
+    default's endpoint out is still another endpoint than main's: refused, naming the key
+    (decisions.md "145 实测后定" 3; ticket 165). What the user wrote counts, whatever its value."""
+    text = model("acme-large", PRICED) + DEFAULT_TABLE
+    text += f'[roles]\nmain = "acme-large"\n{role} = "deepseek-flash"\n'
+    with pytest.raises(ConfigError) as caught:
+        settings(tmp_path, text)
+    assert f"[roles].{role}" in str(caught.value)
+    assert "[models.deepseek-flash].base_url" in str(caught.value)
+    # A web run's file has it too (`Launcher.config_args`): refused there the same.
+    with pytest.raises(ConfigError):
+        launched_settings(tmp_path / "launched", text, {KEY_ENV: KEY})
+
+
+@pytest.mark.parametrize("role", ["small", "verifier"])
+def test_a_default_small_or_verifier_model_without_a_table_is_not_refused(
+    tmp_path: Path, role: str
+) -> None:
+    """The same roles with `[models.deepseek-flash]` left out: its code default does not count."""
+    text = (
+        model("acme-large", PRICED) + f'[roles]\nmain = "acme-large"\n{role} = "deepseek-flash"\n'
+    )
+    assert getattr(settings(tmp_path, text), role) == "deepseek-flash"
+    assert getattr(launched_settings(tmp_path / "launched", text, {KEY_ENV: KEY}), role) == (
+        "deepseek-flash"
+    )
+
+
 def test_a_code_default_endpoint_of_the_small_model_is_not_refused(tmp_path: Path) -> None:
     """Only a `base_url` or `api_key` the user wrote is compared: `DATA_AGENT_BASE_URL` moves the
     main model's endpoint, and the other default model's code-default one does not count."""
@@ -424,8 +459,8 @@ def launched_settings(tmp_path: Path, text: str, env: Mapping[str, str]) -> Mode
 def test_a_launched_run_keeps_a_default_models_code_default_endpoint_unwritten(
     tmp_path: Path,
 ) -> None:
-    """The run's file writes every key, code defaults too: a default model's own endpoint is
-    still not one the user wrote (da-review, 145 round 1)."""
+    """The run's file leaves the code defaults out (ticket 165): a default model's own endpoint
+    is still not one the user wrote there (da-review, 145 round 1)."""
     proxy = {"DATA_AGENT_BASE_URL": "https://proxy.example/anthropic", "DATA_AGENT_API_KEY": KEY}
     text = '[roles]\nmain = "deepseek-v4-pro"\nsmall = "deepseek-flash"\n'
     run = launched_settings(tmp_path / "proxy", text, proxy)
