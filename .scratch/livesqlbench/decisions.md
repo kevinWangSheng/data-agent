@@ -39,3 +39,11 @@
 - 开发集 53% 对留出集 35% 的差距：按库看两边互有高低（如 museum 开发 9/9、留出 6/21；cross_db 开发 3/12、留出 15/18），按难度看开发集的 Challenging 反而 64%（留出 24%）。推断：开发集 60 题太少，抽到的题偏容易；180 道查询题的真实水平约 41%。
 - 失败类别（233 个；括号里是 medium/high 置信度的条数）：题意歧义 43（5）、排序与并列 39（18）、知识库公式用错 29（17）、原因不明 23、ID 或标签列选错 19（18）、聚合粒度 18（8）、多加过滤或去重 13（4）、JSON 字段 10、多出或少输出列 8（5）、空值处理 8（3）、数值格式 6、执行出错 5（5，全是 `round(double precision, int)`）、连接 4、年龄按整年 4（4）、先过滤后排名 2（2）、知识库条目没找到 2。置信度：low 141、medium 72、high 20。
 - 子 agent 提的通用规则（交给 P2 的 Skill）：只按题目给的键排序、不加次排序键、不自行改排序方向；问"ID"取主键、问"关联的 X"取名称列；知识库定义的每个条件和公式照原样用、不缩放、不换成名字相近的列；按定义的粒度先算再汇总、排名在过滤前算；不加题目没要求的过滤、去重、`COALESCE`、`NULLS LAST`；只输出问到的列，日期类保持原生类型；两参数 `ROUND` 先转 `numeric`，交答案前把最终 SQL 原样执行一次；结果整列相同、几乎全表、或空结果时回头重读定义。
+
+## 第 2 项定（2026-11-29，人确认）：一份 LSB 配置的四层
+1. 基础配置 `evals/profiles/livesqlbench.toml`：模型、轮数上限、答案格式、不联网、`no-verifiers`。
+2. 每道题的项目级配置 `/app/.data-agent/config.toml`（题目生成器写）：`[sources.<库名>]` 的连接、一句话说明、`docs = "/app/db_assets"`。
+3. LSB 专用 Skill 放 `evals/profiles/livesqlbench/skills/`，用 `[skills].dirs` 引用，预加载；短（60 行内），交答案前再提醒。规则来自 P0 结果。
+4. 变体层 `evals/profiles/layers/lsb/*.toml`；`ablate` 接受任意层文件、可叠加（`--layer a.toml --layer b.toml`）。
+- 资料进提示词做成产品功能（如 `docs_in_prompt`，默认关，docs 目录总大小在上限内全文进系统提示词，默认上限 100 KB）；139 的 `--inline-assets` / `tasks-inline/` 之后删掉。
+- 只动 LSB 的配置和层；新配置项默认关，DEB、DAB 快照不变。
