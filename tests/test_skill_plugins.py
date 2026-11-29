@@ -19,6 +19,7 @@ from claude_agent_sdk import AssistantMessage, ToolUseBlock
 from data_agent import agent, cli
 from data_agent.agent import Task
 from data_agent.config import ConfigFileError, load_effective_config
+from data_agent.events import EventLog
 from data_agent.external_mcp import (
     CLAUDE_CODE_SOURCE,
     McpConfigError,
@@ -239,6 +240,36 @@ def test_claude_code_servers_are_read_from_the_home_with_every_tool(tmp_path: Pa
         {"name": "notes", "allowed_tools": ["*"], "source": CLAUDE_CODE_SOURCE},
         {"name": "gh", "allowed_tools": ["*"], "source": CLAUDE_CODE_SOURCE},
     ]
+
+
+@pytest.mark.parametrize("form", ["referenced", "literal", "template"])
+def test_a_claude_code_url_value_has_its_password_and_host_masked_in_events(
+    tmp_path: Path, form: str
+) -> None:
+    # Ticket 166: a server's connection error may quote the password or host alone.
+    password = "pw-" + "Qz71"
+    dotted = "mongodb://reader:" + password + "@db.example:27017/x"
+    single = "postgres://reader:" + password + "@mongo-1:5432/x"
+    values = {"DOTTED": dotted, "SINGLE": single}
+    env = {"HOME": str(tmp_path)}
+    if form == "referenced":
+        server_env = {k: "${" + k + "}" for k in values}
+        env |= values
+    elif form == "literal":
+        server_env = values
+    else:
+        # The URL is written around a reference to its password.
+        server_env = {k: v.replace(password, "${PW}") for k, v in values.items()}
+        env["PW"] = password
+    servers = {"m": {"command": "m-mcp", "env": server_env}}
+    write_claude_json(tmp_path, servers)
+    external = with_claude_code(None, claude_code_config(env, {}))
+    path = tmp_path / "events.jsonl"
+    with EventLog(path, external.secrets(), external.names()) as log:
+        log.emit("error", stderr_tail=f"auth failed: {password} at db.example; mongo-1 refused")
+    text = path.read_text()
+    for part in (password, "db.example", "mongo-1"):
+        assert part not in text
 
 
 def test_claude_config_dir_moves_the_file_as_the_cli_reads_it(tmp_path: Path) -> None:
