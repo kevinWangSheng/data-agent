@@ -44,6 +44,7 @@ from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
+from typing import Literal
 from urllib.parse import urlsplit
 
 log = logging.getLogger(__name__)
@@ -72,12 +73,12 @@ esac
 GIT_COMMANDS = ("init", "fetch", "checkout", "rev-parse")
 # What a clone's directory name keeps of the repository's name.
 SLUG = re.compile(r"[^A-Za-z0-9._-]+")
-# What a value's path must be in a pull, by its key (`expect`): `[skills].dirs` and
-# `[sources.*].docs` a directory, `[instructions].files` a file.
-DIRECTORY = "directory"
-FILE = "file"
+# What a value's path must be in a pull (`expect`; by key, `config.GIT_KEYS`).
+Kind = Literal["directory", "file"]
+DIRECTORY: Kind = "directory"
+FILE: Kind = "file"
 # A path in a pull, and what it must be (None: anything there).
-Need = tuple[str, str | None]
+Need = tuple[str, Kind | None]
 
 
 class GitValueError(ValueError):
@@ -176,7 +177,7 @@ class GitSources:
         # checked by its first pull.
         self.expected: dict[tuple[str, str | None], set[Need]] = {}
         # value -> what its path must be (`expect`), checked by every pull of it.
-        self.kinds: dict[str, set[str]] = {}
+        self.kinds: dict[str, set[Kind]] = {}
         # Every directory this instance pulled into (`discard`), and the commit it holds.
         self.pulled_dirs: list[Path] = []
         self.commits: dict[Path, str] = {}
@@ -186,11 +187,11 @@ class GitSources:
 
     # --- Resolving -----------------------------------------------------------------------
 
-    def expect(self, values: Iterable[str], kind: str | None = None) -> None:
+    def expect(self, values: Iterable[str], kind: Kind) -> None:
         """Names the values about to be resolved, so the first pull of a repository and ref
-        checks every one's path before it becomes the current pull (`resolve`); with `kind`
-        (`DIRECTORY` or `FILE`), every pull of them (first, refresh, an earlier server's taken
-        on a restart) checks their path is one too. A value that is no git value, or one
+        checks every one's path before it becomes the current pull (`resolve`), and every pull
+        of them (first, refresh, an earlier server's taken on a restart) checks their path is a
+        `kind`. A value that is no git value, or one
         written wrong, is left to `resolve`."""
         for value in values:
             try:
@@ -199,8 +200,7 @@ class GitSources:
                 continue
             with self.lock:
                 self.expected.setdefault(parsed.clone, set()).add((parsed.path, kind))
-                if kind is not None:
-                    self.kinds.setdefault(value, set()).add(kind)
+                self.kinds.setdefault(value, set()).add(kind)
 
     def resolve(self, value: str) -> str:
         """The absolute path `value` names in its current pull, pulled on the first call for
@@ -243,7 +243,7 @@ class GitSources:
         """`value`'s path and what it must be (`expect`)."""
         with self.lock:
             kinds = self.kinds.get(value) or {None}
-        return [(parsed.path, kind) for kind in kinds]
+        return [(parsed.path, kind) for kind in sorted(kinds, key=str)]
 
     def pulled(self, value: str) -> str | None:
         """The path `value` names in the pull its root's `current` file records (a server's,

@@ -51,7 +51,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from data_agent.git_sources import GitValueError, is_git_value, parse
+from data_agent.git_sources import DIRECTORY, FILE, GitValueError, Kind, is_git_value, parse
 
 # The choices of `dbt_execute.TARGETS`, `sandbox.BACKENDS` and `tracing.TRACE_TIERS`, written out:
 # those modules import `run_config`, which imports this one (tests/test_config.py keeps them equal).
@@ -112,8 +112,14 @@ UNEXPANDED = ("mcp", "servers")
 # `[server].refresh`: a whole number of seconds, minutes, hours or days (`duration_seconds`).
 DURATION = re.compile(r"([1-9][0-9]*)([smhd])")
 DURATION_UNITS = {"s": 1, "m": 60, "h": 3600, "d": 86400}
-# The keys whose values may be git values (ticket 154, `resolve_git`); `*` is a source's name.
-GIT_KEYS = (("skills", "dirs"), ("instructions", "files"), ("sources", "*", "docs"))
+# The keys whose values may be git values (ticket 154, `resolve_git`), each with what its path
+# must be in a pull (a run reads instructions as files); `*` is a source's name.
+GIT_KEY_KINDS: tuple[tuple[tuple[str, ...], Kind], ...] = (
+    (("skills", "dirs"), DIRECTORY),
+    (("instructions", "files"), FILE),
+    (("sources", "*", "docs"), DIRECTORY),
+)
+GIT_KEYS = tuple(pattern for pattern, _ in GIT_KEY_KINDS)
 
 
 class ConfigFileError(ValueError):
@@ -608,11 +614,21 @@ def path_value(key: str, value: Any, origin: Origin) -> str:
 
 
 def is_git_key(key: str) -> bool:
+    return git_kind(key) is not None
+
+
+def git_kind(key: str) -> Kind | None:
+    """What the path of a git value on `key` must be (`GIT_KEY_KINDS`), None when `key` takes
+    no git value."""
     parts = parts_of(key)
-    return any(
-        len(parts) == len(pattern)
-        and all(p in ("*", part) for p, part in zip(pattern, parts, strict=True))
-        for pattern in GIT_KEYS
+    return next(
+        (
+            kind
+            for pattern, kind in GIT_KEY_KINDS
+            if len(parts) == len(pattern)
+            and all(p in ("*", part) for p, part in zip(pattern, parts, strict=True))
+        ),
+        None,
     )
 
 

@@ -16,7 +16,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -570,7 +570,7 @@ def test_a_first_pull_whose_path_is_the_wrong_type_for_its_key_names_the_key(
     repo: Repo,
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
-    change: Any,
+    change: Callable[[Repo], None],
     key: str,
     words: str,
 ) -> None:
@@ -593,7 +593,7 @@ def test_a_web_refresh_whose_path_is_the_wrong_type_keeps_the_previous_pull(
     repo: Repo,
     tmp_path: Path,
     caplog: pytest.LogCaptureFixture,
-    change: Any,
+    change: Callable[[Repo], None],
     words: str,
 ) -> None:
     repo.commit({"docs/shop.md": "# shop v1"})
