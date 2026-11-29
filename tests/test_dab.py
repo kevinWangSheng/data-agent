@@ -743,8 +743,9 @@ async def test_the_server_runs_code_in_dabs_image_without_the_network(
     assert run[run.index("--network") + 1] == "none"
     assert run[run.index("--name") + 1] == f"data-agent-sandbox-{RUN_ID}"
     assert dab.EXEC_IMAGE in run
+    # The Skills are copied in once the container is up (ticket 163), not mounted.
     mounts = [run[i + 1] for i, arg in enumerate(run) if arg == "--mount"]
-    assert any(f"source={SKILLS.resolve()},target=/skills,readonly" in m for m in mounts)
+    assert [m for m in mounts if "target=/skills" in m] == []
 
 
 # --- the tool server's stderr file (ticket 107) -------------------------------------------------

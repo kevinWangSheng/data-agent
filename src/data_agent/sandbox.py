@@ -16,9 +16,12 @@ import os
 import re
 import shutil
 import signal
+import socket
 import stat
 import subprocess
 import sys
+import tarfile
+import tempfile
 import threading
 import time
 import uuid
@@ -38,11 +41,11 @@ BACKENDS: tuple[Backend, ...] = ("docker", "local")
 # The docker backend's image (sandbox-image/Dockerfile, `make sandbox-image`). Not `docker/`: a
 # directory of that name at the repo root would be imported as the Docker SDK (evals/dab.py).
 SANDBOX_IMAGE = "data-agent-sandbox"
-# Where the container sees the workspace and the run's Skill directory (read-only).
+# Where the container sees the workspace, and the run's Skill directory (a read-only copy).
 WORKDIR = "/workspace"
 SKILLS_MOUNT = "/skills"
 # With the Skill tool on (ticket 147) the Skills name their scripts by the host path the SDK
-# fills in `${CLAUDE_SKILL_DIR}`, so the docker backend also mounts each Skill directory there
+# fills in `${CLAUDE_SKILL_DIR}`, so the docker backend also copies each Skill directory there
 # (docs/research/2026-11-27-skill-tool-spike.md 3.3, plan A). The run hands the server the pairs
 # through its environment: a JSON list of `[source, target]`, source the real directory.
 SKILL_MOUNTS_ENV = "DATA_AGENT_SKILL_MOUNTS"
@@ -70,10 +73,19 @@ KILL_GRACE_S = 5
 CLIENT_MARGIN_S = 30
 # Any other docker call (start, list, remove).
 DOCKER_TIMEOUT_S = 120
-# Every sandbox container carries its run's id and the pid of the MCP server that started it.
+# Every sandbox container carries its run's id, the pid of the MCP server that started it, and
+# where that pid means something: the instance (this machine or container, by its hostname) and
+# its boot (`boot_id`). A daemon reached through a mounted socket serves other instances too
+# (ticket 163, docs/research/2026-11-27-sandbox-skill-mount-and-orphans.md, problem 2).
 RUN_LABEL = "data-agent.sandbox.run"
 OWNER_LABEL = "data-agent.sandbox.owner"
+INSTANCE_LABEL = "data-agent.sandbox.instance"
+BOOT_LABEL = "data-agent.sandbox.boot"
 NAME_PREFIX = "data-agent-sandbox-"
+# A container ends, and removes itself, this long after it started, whoever would have removed
+# it: the backstop for a sandbox no instance cleans up (one whose instance never runs again).
+# Longer than any run takes; a run's sandbox lives for that run only.
+LIFETIME_S = 24 * 3600
 
 # The variables a local command keeps from the server's environment. The rest (the model key, the
 # Postgres URL, every DATA_AGENT_* setting) stay out of reach of the sandbox.
@@ -146,18 +158,20 @@ def run_process(
     timeout: float,
     cwd: Path | None = None,
     env: Mapping[str, str] | None = None,
+    stdin: IO[bytes] | None = None,
 ) -> Execution:
     """Run `argv` to its end or for `timeout` seconds; past that its whole process group is killed
     and the output it wrote so far comes back with `timed_out`. The output is read until it
     closes, for KILL_GRACE_S at most once the process has ended: a process it left running may
     hold the output open (and `docker exec`, too, returns once its process ends). The kill
     reaches the process group only: the local backend's supervisor puts the command in a
-    session of its own, so a supervisor that hung would leave the command running."""
+    session of its own, so a supervisor that hung would leave the command running. `stdin` is a
+    file the process reads as its input (none without it)."""
     proc = subprocess.Popen(
         list(argv),
         cwd=cwd,
         env=None if env is None else dict(env),
-        stdin=subprocess.DEVNULL,
+        stdin=subprocess.DEVNULL if stdin is None else stdin,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         start_new_session=True,
@@ -241,10 +255,13 @@ class LocalSandbox:
         return timeout_past_limit(done, timeout)
 
 
-def run_docker(args: Sequence[str], timeout: float = DOCKER_TIMEOUT_S) -> Execution:
-    """One call of the docker CLI. Every docker call goes through here (tests replace it)."""
+def run_docker(
+    args: Sequence[str], timeout: float = DOCKER_TIMEOUT_S, stdin: IO[bytes] | None = None
+) -> Execution:
+    """One call of the docker CLI, `stdin` its input. Every docker call goes through here (tests
+    replace it)."""
     try:
-        return run_process(["docker", *args], timeout)
+        return run_process(["docker", *args], timeout, stdin=stdin)
     except FileNotFoundError as exc:
         raise SandboxError("docker is not installed here (no `docker` on PATH)") from exc
 
@@ -276,6 +293,47 @@ def is_docs_target(target: str) -> bool:
     return head == DOCS_MOUNT and bool(name.strip(".")) and not UNSAFE_NAME.search(name)
 
 
+def instance_id() -> str:
+    """This instance: the machine or container the run and its MCP server share (its hostname,
+    which a container has of its own)."""
+    return socket.gethostname()
+
+
+def boot_id() -> str:
+    """This boot of the pid namespace the run and its MCP server share: the same for every process
+    in it, and new when the machine or the container starts again (pids are then reused). On
+    Linux the kernel's boot id and when pid 1 started (its start time in `/proc/1/stat`, which a
+    container's own init has); `-` where there is no /proc (macOS), so only the pid tells."""
+    try:
+        kernel = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+        init = Path("/proc/1/stat").read_text().rpartition(")")[2].split()[19]
+    except (OSError, IndexError):
+        return "-"
+    return f"{kernel}-{init}"
+
+
+def read_only(member: tarfile.TarInfo) -> tarfile.TarInfo:
+    """A copied file as root's, with no write permission: the sandbox runs as data-agent's uid,
+    which the tar would otherwise give it, and an owner could make the file writable again."""
+    member.uid = member.gid = 0
+    member.uname = member.gname = "root"
+    member.mode &= ~0o222
+    return member
+
+
+def skill_archive(copies: Sequence[tuple[Path, str]], out: IO[bytes]) -> None:
+    """A tar of each `(directory, target)`: the directory's tree at `target` (an absolute path),
+    for the daemon to unpack at `/`. Links stay links, as a bind mount had them; the target's
+    parents get no header, so a directory the image has keeps its owner and mode (the daemon
+    makes a missing one, root's). SandboxError on a directory that is not there."""
+    with tarfile.open(fileobj=out, mode="w", format=tarfile.PAX_FORMAT) as tar:
+        for directory, target in copies:
+            real = directory.resolve()
+            if not real.is_dir():
+                raise SandboxError(f"no Skill directory {directory} to copy into the sandbox")
+            tar.add(real, arcname=target.lstrip("/"), filter=read_only)
+
+
 def container_name(run_id: str) -> str:
     """A container name allows only [a-zA-Z0-9_.-]; anything else in the run id becomes `-`."""
     return NAME_PREFIX + re.sub(r"[^a-zA-Z0-9_.-]", "-", run_id)
@@ -284,9 +342,11 @@ def container_name(run_id: str) -> str:
 @dataclass
 class DockerSandbox:
     """A container per run, started on the first command and kept for the rest (packages and
-    files stay); the run removes it (`docker_lifecycle`). The container gets the workspace as its
-    working directory and the Skill directory read-only, no environment variable of the server's,
-    and no network unless `network`."""
+    files stay); the run removes it (`docker_lifecycle`), or it removes itself past LIFETIME_S.
+    The container gets the workspace as its working directory, a read-only copy of the Skill
+    directories (ticket 163: a bind's source is on the daemon's host, which in cloud mode does
+    not have the Skills packaged in data-agent's image), no environment variable of the
+    server's, and no network unless `network`."""
 
     workspace: Path
     skills_dir: Path
@@ -297,7 +357,7 @@ class DockerSandbox:
     cpus: str = CPUS
     memory: str = MEMORY
     max_seconds: float = MAX_TIMEOUT_S
-    # `(source, target)`: a Skill directory mounted read-only at the path the Skills name it by
+    # `(source, target)`: a Skill directory copied read-only to the path the Skills name it by
     # (`skill_mounts`); none with the Skill tool off, every evaluation's runs.
     skill_mounts: tuple[tuple[str, str], ...] = ()
     # The data sources' docs directories, each mounted read-only: (mount point, host directory)
@@ -317,27 +377,47 @@ class DockerSandbox:
     def start(self) -> str:
         name = container_name(self.run_id)
         argv = [
-            *("run", "-d", "--init", "--pull", "never", "--name", name),
+            *("run", "-d", "--rm", "--init", "--pull", "never", "--name", name),
             *("--label", f"{RUN_LABEL}={self.run_id}", "--label", f"{OWNER_LABEL}={os.getpid()}"),
+            *("--label", f"{INSTANCE_LABEL}={instance_id()}"),
+            *("--label", f"{BOOT_LABEL}={boot_id()}"),
             # As the host's user, so the files it makes in the workspace stay the host's to change
             # (on a Linux host; Docker Desktop and colima map ownership anyway).
             *("--user", f"{os.getuid()}:{os.getgid()}"),
             *(() if self.network else ("--network", "none")),
             *("--cpus", self.cpus, "--memory", self.memory),
             *("--mount", f"type=bind,source={self.workspace.resolve()},target={WORKDIR}"),
-            *("--mount", f"type=bind,source={self.skills_dir},target={SKILLS_MOUNT},readonly"),
-            *(
-                arg
-                for source, target in self.skill_mounts
-                for arg in ("--mount", f"type=bind,source={source},target={target},readonly")
-            ),
             *(
                 arg
                 for target, source in self.docs
                 for arg in ("--mount", f"type=bind,source={source},target={target},readonly")
             ),
-            *("-w", WORKDIR, self.image, "sleep", "infinity"),
+            *("-w", WORKDIR, self.image, "sleep", str(LIFETIME_S)),
         ]
+        with tempfile.TemporaryFile() as archive:
+            # Before the container: a Skill directory that is not there starts none.
+            skill_archive(self.skill_copies(), archive)
+            archive.seek(0)
+            self.run_container(argv)
+            # A tar unpacked at `/`: `docker cp` into a directory fails when its parent is not
+            # there (the research note's local test).
+            done = run_docker(["cp", "-", f"{name}:/"], stdin=archive)
+        if done.exit_code != 0:
+            clean_up("removing the sandbox the Skills were not copied into", lambda: remove([name]))
+            raise SandboxError(
+                f"could not copy the Skills into the sandbox container: {done.stderr.strip()}"
+            )
+        return name
+
+    def skill_copies(self) -> list[tuple[Path, str]]:
+        """The Skill directories the container gets, each at its path there: the run's Skill
+        directory at SKILLS_MOUNT, then `skill_mounts`."""
+        return [
+            (self.skills_dir, SKILLS_MOUNT),
+            *((Path(source), target) for source, target in self.skill_mounts),
+        ]
+
+    def run_container(self, argv: Sequence[str]) -> None:
         done = run_docker(argv)
         if done.exit_code != 0:
             hint = (
@@ -348,7 +428,6 @@ class DockerSandbox:
             raise SandboxError(
                 f"could not start the sandbox container ({self.image}): {done.stderr.strip()}{hint}"
             )
-        return name
 
     def execute(self, command: str, timeout: float) -> Execution:
         with self.lock:
@@ -460,10 +539,36 @@ def remove_run_containers(run_id: str) -> None:
 
 
 def remove_orphaned_containers() -> None:
-    """Containers whose MCP server is gone: no call can reach them any more. The SDK kills the
-    server at a session's end, so a run removes its own container; this is for a run that was
-    killed before it could (the web UI's cancel signals the run's whole process group)."""
-    remove([name for name, owner in labelled(OWNER_LABEL) if not alive(owner)])
+    """This instance's containers whose MCP server is gone: no call can reach them any more. The
+    SDK kills the server at a session's end, so a run removes its own container; this is for a
+    run that was killed before it could (the web UI's cancel signals the run's whole process
+    group), and for every container of an earlier boot of this instance (its pids are reused).
+    Another instance's container, or one with no instance label, is never touched: its pid is
+    another namespace's."""
+    boot = boot_id()
+    done = run_docker(
+        [
+            "ps",
+            "-a",
+            "--filter",
+            f"label={INSTANCE_LABEL}={instance_id()}",
+            "--format",
+            "\t".join(
+                ["{{.Names}}", *('{{.Label "' + key + '"}}' for key in (BOOT_LABEL, OWNER_LABEL))]
+            ),
+        ]
+    )
+    if done.exit_code != 0:
+        raise SandboxError(f"could not list the sandbox containers: {done.stderr.strip()}")
+    orphans = [
+        name
+        for line in done.stdout.splitlines()
+        if line.strip()
+        # Three fields on every line: docker prints a label a container lacks as empty.
+        for name, started, owner in [line.split("\t", 2)]
+        if started != boot or not alive(owner)
+    ]
+    remove(orphans)
 
 
 def clean_up(step: str, clean: Callable[[], None]) -> None:

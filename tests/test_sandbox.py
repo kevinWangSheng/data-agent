@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 from fake_docker import FakeDocker, container_of, install
 
+from data_agent.run_config import skills_path
 from data_agent.sandbox import (
     KEEP_BYTES,
     KILL_GRACE_S,
@@ -24,7 +25,8 @@ from data_agent.sandbox import (
     supervised,
 )
 
-SKILLS = Path("/opt/skills")
+# A Skill directory that is there: the docker backend copies it into the container (ticket 163).
+SKILLS = skills_path("skills")
 
 
 def test_local_backend_runs_in_the_workspace(tmp_path: Path) -> None:
@@ -183,15 +185,16 @@ def flag_values(argv: list[str], flag: str) -> list[str]:
     return [argv[i + 1] for i, arg in enumerate(argv) if arg == flag]
 
 
-def test_docker_container_mounts_only_the_workspace_and_the_skills_read_only(
+def test_docker_container_mounts_only_the_workspace_and_gets_a_copy_of_the_skills(
     tmp_path: Path, docker: FakeDocker
 ) -> None:
+    """Ticket 163: the Skills are copied in (`test_sandbox_skill_copy.py`), not mounted."""
     DockerSandbox(tmp_path, SKILLS, "run-1").execute("true", timeout=30)
     [run] = docker.verb("run")
     assert flag_values(run, "--mount") == [
         f"type=bind,source={tmp_path.resolve()},target=/workspace",
-        f"type=bind,source={SKILLS},target=/skills,readonly",
     ]
+    assert len(docker.copies) == 1
     assert not {"-v", "--volume", "--volumes-from"} & set(run)
     assert flag_values(run, "-w") == ["/workspace"]
 

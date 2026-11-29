@@ -18,7 +18,14 @@ from run_configs import load_config
 from data_agent import agent
 from data_agent import sandbox as sandbox_module
 from data_agent.agent import Task
-from data_agent.sandbox import OWNER_LABEL, RUN_LABEL, Backend, DockerSandbox
+from data_agent.sandbox import (
+    BOOT_LABEL,
+    INSTANCE_LABEL,
+    OWNER_LABEL,
+    RUN_LABEL,
+    Backend,
+    DockerSandbox,
+)
 
 ENV = {"DATA_AGENT_API_KEY": "sk-test-secret", "DATA_AGENT_BASE_URL": "https://llm.example/x"}
 
@@ -78,7 +85,8 @@ def start_container_as_the_server(options: ClaudeAgentOptions) -> None:
     """What the MCP server does on the first sandbox_exec; then it is killed and removes nothing."""
     args = server_args(options)
     workspace = Path(flag(args, "--workspace"))
-    DockerSandbox(workspace, Path("/skills-dir"), flag(args, "--run-id")).execute("true", 30)
+    # A Skill directory that is there: the sandbox gets a copy of it (ticket 163).
+    DockerSandbox(workspace, agent.SKILLS_DIR, flag(args, "--run-id")).execute("true", 30)
 
 
 async def test_the_run_removes_its_container_after_its_server_is_gone(
@@ -121,9 +129,11 @@ def dead_pid() -> int:
 async def test_the_run_first_removes_containers_whose_server_is_gone(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, docker: FakeDocker
 ) -> None:
+    # This instance's, this boot's (ticket 163: only those does the pid tell about).
+    here = {INSTANCE_LABEL: sandbox_module.instance_id(), BOOT_LABEL: sandbox_module.boot_id()}
     docker.containers = {
-        "left-by-a-killed-run": {RUN_LABEL: "old", OWNER_LABEL: str(dead_pid())},
-        "of-a-live-run": {RUN_LABEL: "other", OWNER_LABEL: str(os.getpid())},
+        "left-by-a-killed-run": {RUN_LABEL: "old", OWNER_LABEL: str(dead_pid())} | here,
+        "of-a-live-run": {RUN_LABEL: "other", OWNER_LABEL: str(os.getpid())} | here,
     }
     at_start: list[set[str]] = []
     await run_with(
