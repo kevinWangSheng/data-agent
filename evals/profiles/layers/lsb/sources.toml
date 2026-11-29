@@ -1,0 +1,14 @@
+# LiveSQLBench leaderboard runs only (.scratch/lsb-leaderboard/spec.md "主会话已定" 2): the
+# task's database as a named data source, so the system prompt's data source section names its
+# docs. Stacked with `evals ablate --layer`; the base config and the named layers do not set it.
+# The name is fixed, whichever database a task is on: the other leaderboard layers need not know
+# it. `evals/harbor_agent.py` gives the run `--data-source-name database` when a stacked layer
+# names a source.
+[sources.database]
+kind = "postgres"
+# The task container's read-only connection (evals.livesqlbench DATABASE_URL_ENV).
+env = "LSB_DATABASE_URL"
+description = "The task's PostgreSQL database; its docs describe the schema and the domain."
+# The task's assets, mounted read-only outside the workspace /app (evals.livesqlbench `compose`):
+# a docs directory may not lie inside the workspace.
+docs = "/lsb_docs"

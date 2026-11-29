@@ -978,7 +978,10 @@ def test_a_request_file_from_before_agent_kwargs_is_still_reused(
     stays reusable."""
     out = tmp_path / "out"
     assert run(monkeypatch, FakeHarbor(), manifest, out, "--config", "full") == 0
-    assert set(json.loads((out / "request.json").read_text())) == {"model", "config_sha256"}
+    # The tests' manifest is no evals/manifest.json, so the request names it (ticket 167).
+    request = json.loads((out / "request.json").read_text())
+    assert set(request) == {"model", "config_sha256", "manifest"}
+    assert request["manifest"] == ablate.manifest_label(manifest)
 
 
 def test_the_request_holds_the_hash_of_the_benchmarks_config_files(

@@ -1,0 +1,8 @@
+# LiveSQLBench leaderboard runs only (.scratch/lsb-leaderboard/spec.md "主会话已定" 4, 15): the
+# LSB Skill directory in place of the built-in skills/, its Skills preloaded. The shared Skills
+# in it are real directories of file links to skills/<name>/<file> (a directory link would hide
+# their files from `skill_version`). The path counts from this file, as in full-old-skill.toml.
+[skills]
+dirs = ["../../livesqlbench/skills"]
+tool = false
+preload = ["sql-workflow", "postgres-sql", "livesqlbench"]

@@ -89,6 +89,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tomllib
 from collections.abc import Callable
 from contextlib import redirect_stderr, redirect_stdout
 from datetime import UTC, datetime
@@ -97,7 +98,15 @@ from pathlib import Path
 from typing import Any
 
 from data_agent.agent import git_commit, skill_version
-from data_agent.run_config import LAYER_NAMES, REPO_ROOT, load_config, profile_config
+from data_agent.config import EffectiveConfig, load_effective_config
+from data_agent.run_config import (
+    LAYER_NAMES,
+    PROFILES_DIR,
+    REPO_ROOT,
+    load_config,
+    profile_config,
+    profile_files,
+)
 from evals import balance, readiness, wheels
 from evals.harbor import Trial, event_files, events_in, load_trials
 from evals.livesqlbench import BENCHMARK as LSB_BENCHMARK
@@ -165,6 +174,8 @@ DEFAULT_MODEL = "the job config's default"
 # The machine's human-given label for the run record (`da-remote start` sets its host alias);
 # never a hostname or address, which scrub would remove (plan §7).
 MACHINE_ENV = "DATA_AGENT_MACHINE"
+# The manifest a request leaves unnamed (ticket 167): OUTs from before stay reusable.
+REPO_MANIFEST_PATH = "evals/manifest.json"
 
 
 type StopWhen = Callable[[], str | None]
@@ -186,7 +197,71 @@ def agent_kwarg(value: str) -> str:
         raise argparse.ArgumentTypeError(f"expected KEY=VALUE, got {value!r}")
     if key.strip() == "run_config":
         raise argparse.ArgumentTypeError("--config sets run_config; an agent kwarg cannot")
+    if key.strip() == "layers":
+        raise argparse.ArgumentTypeError("--layer sets layers; an agent kwarg cannot")
     return value
+
+
+def check_layers(values: list[Path], configs: list[str], benchmark: str) -> list[str]:
+    """The `--layer` files as Harbor's `layers` kwarg names them: their paths from
+    `PROFILES_DIR`, in the order given (ticket 167). Each is a `.toml` file under it whose name
+    is no ablation's (`LAYER_NAMES`) and no other `--layer`'s: a layered run's `version` event is
+    named after its last file. A `--layer` that sets `[skills].dirs` cannot go with a config
+    whose layer file does (`full-old-skill`): the later directory would silently replace the
+    other. ValueError naming the file otherwise."""
+    profiles = PROFILES_DIR.resolve()
+    found: list[str] = []
+    stems: set[str] = set()
+    for value in values:
+        path = value.resolve()
+        if not path.is_relative_to(profiles):
+            raise ValueError(f"--layer {value}: not under {PROFILES_DIR}")
+        if path.suffix != ".toml" or not path.is_file():
+            raise ValueError(f"--layer {value}: no .toml file")
+        if path.stem in LAYER_NAMES or path.stem in stems:
+            raise ValueError(
+                f"--layer {value}: its name {path.stem!r} is already a config's or another "
+                "--layer's, and a layered run is named after its last file"
+            )
+        stems.add(path.stem)
+        found.append(path.relative_to(profiles).as_posix())
+    with_dirs = [item for item in found if skill_dirs(PROFILES_DIR / item)]
+    clashing = [c for c in configs if skill_dirs(profile_files(benchmark, c)[1])]
+    if with_dirs and clashing:
+        raise ValueError(
+            f"--layer {with_dirs[0]} sets [skills].dirs, as --config {clashing[0]}'s layer file "
+            "does; run them in separate calls"
+        )
+    return found
+
+
+def skill_dirs(path: Path) -> list[Any]:
+    """The `[skills].dirs` a config file sets (empty when it sets none). ValueError when the
+    file is no TOML."""
+    try:
+        data = tomllib.loads(path.read_text())
+    except (OSError, tomllib.TOMLDecodeError) as exc:
+        raise ValueError(f"cannot read {path}: {exc}") from exc
+    return list((data.get("skills") or {}).get("dirs") or [])
+
+
+def layered_config(
+    benchmark: str, config: str, layers: list[str] | tuple[str, ...]
+) -> EffectiveConfig:
+    """The effective config of the benchmark's base config, the config's layer file and the
+    `layers` (paths from PROFILES_DIR) in that order, read as `run_config.profile_config` reads
+    the first two."""
+    if not layers:
+        return profile_config(benchmark, config)
+    files = [*profile_files(benchmark, config), *(PROFILES_DIR / item for item in layers)]
+    return load_effective_config(files, {}, {})
+
+
+def manifest_label(manifest: Path) -> str:
+    """The manifest as a request and a run record name it: its path from the repo root (as
+    `da-remote pull` finds it in the server checkout), else the absolute path."""
+    path = manifest.resolve()
+    return path.relative_to(REPO_ROOT).as_posix() if path.is_relative_to(REPO_ROOT) else str(path)
 
 
 def add_parser(commands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
@@ -215,6 +290,15 @@ def add_parser(commands: "argparse._SubParsersAction[argparse.ArgumentParser]") 
     parser.add_argument("--budget", required=True, help="stop before a job at 80%% of this (USD)")
     parser.add_argument(
         "--config", action="append", choices=CONFIGS, help="repeatable; default all six"
+    )
+    parser.add_argument(
+        "--layer",
+        action="append",
+        default=[],
+        type=Path,
+        metavar="FILE",
+        help="repeatable: a config file under evals/profiles/, merged after each --config's layer "
+        "file, in the order given (e.g. evals/profiles/layers/lsb/sources.toml)",
     )
     parser.add_argument("--trials", type=int, default=TRIALS_PER_TASK, help="trials per task")
     parser.add_argument("--n-concurrent", type=int, help="Harbor's concurrent trials")
@@ -371,19 +455,29 @@ def stop_reason(config: str, job: Path, before: set[str], streak: int) -> str | 
     return None
 
 
-def conditions(config: str) -> dict[str, str]:
-    """What this checkout would run the config with, as its trials' version headers record it.
-    The Skill directory is the layer file's, whatever the benchmark's base config."""
-    run_config = load_config(profile_config(DEFAULT_BENCHMARK, config))
+def conditions(
+    config: str, *, benchmark: str = DEFAULT_BENCHMARK, layers: list[str] | tuple[str, ...] = ()
+) -> dict[str, str]:
+    """What this checkout would run the config with, as its trials' version headers record it:
+    the benchmark's base config, the config's layer file and the `--layer` files (`layers`, paths
+    from evals/profiles), whose Skill directory (`layers/lsb/skill.toml`'s) is the run's."""
+    run_config = load_config(layered_config(benchmark, config, layers))
     return {
         "git_commit": git_commit(),
         "skill_version": skill_version(run_config.skills_dir) if run_config.skill else "none",
     }
 
 
-def check_conditions(config: str, job: Path, trials: list[Trial]) -> None:
+def check_conditions(
+    config: str,
+    job: Path,
+    trials: list[Trial],
+    *,
+    benchmark: str = DEFAULT_BENCHMARK,
+    layers: list[str] | tuple[str, ...] = (),
+) -> None:
     """A job is reused (skipped or resumed) only under the code and Skills it was made with."""
-    now = conditions(config)
+    now = conditions(config, benchmark=benchmark, layers=layers)
     if now["git_commit"].endswith("-dirty"):
         raise Stop(
             f"this checkout has uncommitted changes, so it cannot be matched to the existing "
@@ -419,6 +513,8 @@ def check_request(
     agent_kwargs: list[str],
     benchmark: str = DEFAULT_BENCHMARK,
     config_sha256: str | None = None,
+    layers: list[str] | tuple[str, ...] = (),
+    manifest: str = REPO_MANIFEST_PATH,
 ) -> None:
     """OUT holds one request: finished jobs are reused, so another --model would otherwise get
     the table of the model OUT was first run with, and other tasks would meet jobs that never
@@ -429,7 +525,10 @@ def check_request(
     `config_sha256`, the evaluation's config files' hash (`configs_sha256`; spec Q6), is part
     of it too: another hash on the same OUT is refused. An OUT whose request was written before
     the hash (ticket 146) stays reusable, as for the kwargs: its runs had the same parameters
-    (the migration's snapshot guard), and the hash is recorded from then on."""
+    (the migration's snapshot guard), and the hash is recorded from then on. The `--layer`s
+    (their contents are in the hash) and a manifest other than evals/manifest.json
+    (`manifest_label`) are part of it when given (ticket 167), so an OUT from before stays
+    reusable."""
     path = out / "request.json"
     now: dict[str, Any] = {"model": model or DEFAULT_MODEL}
     if split != "holdout":
@@ -440,6 +539,10 @@ def check_request(
         now |= {"benchmark": benchmark}
     if config_sha256 is not None:
         now |= {"config_sha256": config_sha256}
+    if layers:
+        now |= {"layers": list(layers)}
+    if manifest != REPO_MANIFEST_PATH:
+        now |= {"manifest": manifest}
     if not path.is_file():
         path.write_text(json.dumps(now) + "\n")
         return
@@ -459,16 +562,20 @@ def check_request(
         raise Stop(f"{out} was run for {before}, this call asks for {now}; use another --out")
 
 
-def configs_sha256(benchmark: str) -> str:
+def configs_sha256(benchmark: str, layers: list[str] | tuple[str, ...] = ()) -> str:
     """The hash of every config an OUT of `benchmark` may run: sha256 over each ablation's name
     and its effective config's sha256 (the base config and its layer file, read on this host;
     `run_config.profile_config`). One hash for the OUT, whichever `--config`s a call runs, so a
     call for fewer configs reuses it; an edit to the base config or any layer file refuses it.
     Not the trials' `config` event sha256, which folds in the trial's own environment
-    (`DATA_AGENT_BASE_URL`) and command line."""
+    (`DATA_AGENT_BASE_URL`) and command line. With `--layer`s (`layers`, ticket 167), each one's
+    path and contents in order too; without, the hash is as before."""
     digest = hashlib.sha256()
     for name in LAYER_NAMES:
         digest.update(f"{name}\0{profile_config(benchmark, name).sha256}\n".encode())
+    for item in layers:
+        contents = hashlib.sha256((PROFILES_DIR / item).read_bytes()).hexdigest()
+        digest.update(f"layer\0{item}\0{contents}\n".encode())
     return digest.hexdigest()
 
 
@@ -530,14 +637,22 @@ def fill_wheels(images: set[str]) -> None:
 
 
 def harbor_run_args(
-    args: argparse.Namespace, jobs: Path, config: str, tasks: list[str], trials: int
+    args: argparse.Namespace,
+    jobs: Path,
+    config: str,
+    tasks: list[str],
+    trials: int,
+    *,
+    layers: list[str] | tuple[str, ...] = (),
 ) -> list[str]:
     """`harbor run` of the config on `tasks`, `trials` each, as job `jobs/<config>`, with the
-    `--agent-kwarg`s after its run config."""
+    `--layer`s (`layers`, one JSON list: Harbor's `parse_kwargs`) and the `--agent-kwarg`s after
+    its run config."""
     return [
         *("run", "--config", str(JOB_CONFIGS[args.benchmark]), "--path", str(args.tasks_dir)),
         *("-o", str(jobs), "--job-name", config, "-k", str(trials)),
         *("--ak", f"run_config={config}"),
+        *(("--ak", f"layers={json.dumps(list(layers))}") if layers else ()),
         *(a for kwarg in args.agent_kwarg for a in ("--ak", kwarg)),
         *(("--ak", "trace=true") if args.trace else ()),
         *(("-m", args.model) if args.model else ()),
@@ -689,9 +804,13 @@ def tree_digest(tasks_dir: Path) -> str | None:
     return f"tree:{digest.hexdigest()}"
 
 
-def make_record(args: argparse.Namespace, configs: list[str]) -> dict[str, Any]:
+def make_record(
+    args: argparse.Namespace, configs: list[str], layers: list[str] | tuple[str, ...] = ()
+) -> dict[str, Any]:
     """What ADR-0008 compares before reusing results, beyond the version headers: the benchmark's
-    commit (LiveSQLBench's: `tree_digest`) and the machine, under a human-given label."""
+    commit (LiveSQLBench's: `tree_digest`) and the machine, under a human-given label. Also the
+    `--layer`s (paths from evals/profiles, in order) and the manifest (`manifest_label`), which
+    `da-remote pull` judges the run's tasks by (ticket 167)."""
     generated = args.benchmark == LSB_BENCHMARK
     return {
         "started_at": datetime.now(UTC).isoformat(),
@@ -702,6 +821,8 @@ def make_record(args: argparse.Namespace, configs: list[str]) -> dict[str, Any]:
         "git_commit": git_commit(),
         "model": args.model or DEFAULT_MODEL,
         "configs": configs,
+        "layers": list(layers),
+        "manifest": manifest_label(args.manifest),
         "smoke": not args.skip_smoke,
     }
 
@@ -757,10 +878,15 @@ def write_record(out: Path, record: dict[str, Any], stamp: str) -> Path:
 
 
 def ensure_job(
-    config: str, args: argparse.Namespace, tasks: list[str], prepare: Callable[[], None]
+    config: str,
+    args: argparse.Namespace,
+    tasks: list[str],
+    prepare: Callable[[], None],
+    *,
+    layers: list[str] | tuple[str, ...] = (),
 ) -> None:
     """Run the config's job, or resume it when it exists and is not ready to score; `prepare`
-    runs before Harbor does."""
+    runs before Harbor does. `layers`: the `--layer`s (`check_layers`)."""
     jobs, logs = args.out / "jobs", args.out / "logs"
     job = jobs / config
     dropped: list[Path] = []
@@ -768,7 +894,7 @@ def ensure_job(
     if (job / "config.json").is_file():
         trials = load_trials(job) if any(job.glob("*/result.json")) else []
         check_config_errors(config, job, trials)
-        check_conditions(config, job, trials)
+        check_conditions(config, job, trials, benchmark=args.benchmark, layers=layers)
         if problem(trials, tasks, args.split, args.trials) is None:
             return
         errored = [t for t in trials if is_infra_error(t)]
@@ -783,7 +909,7 @@ def ensure_job(
         harbor_args = ["job", "resume", "-p", str(job), *(a for e in infra for a in ("-f", e))]
     else:
         harbor_args = [
-            *harbor_run_args(args, jobs, config, tasks, args.trials),
+            *harbor_run_args(args, jobs, config, tasks, args.trials, layers=layers),
             *(("-n", str(args.n_concurrent)) if args.n_concurrent else ()),
         ]
     guard_spend(args.out, args.budget)
@@ -975,6 +1101,11 @@ def run(args: argparse.Namespace) -> int:
         )
         return 2
     try:
+        layers = check_layers(args.layer, configs, args.benchmark)
+    except ValueError as exc:
+        print(f"ablate: {exc}", file=sys.stderr)
+        return 2
+    try:
         manifest = json.loads(args.manifest.read_text())
         tasks = benchmark_tasks(manifest, args.split, args.benchmark)
         dev = of_benchmark(manifest.get("dev") or [], args.benchmark)
@@ -1025,7 +1156,7 @@ def run(args: argparse.Namespace) -> int:
     (args.out / "logs").mkdir(exist_ok=True)
     stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S.%fZ")
     try:
-        record = make_record(args, configs)
+        record = make_record(args, configs, layers)
         check_record(args.out, args.tasks_dir, record)
         record_path = write_record(args.out, record, stamp)
         check_request(
@@ -1035,7 +1166,9 @@ def run(args: argparse.Namespace) -> int:
             tasks,
             args.agent_kwarg,
             args.benchmark,
-            config_sha256=configs_sha256(args.benchmark),
+            config_sha256=configs_sha256(args.benchmark, layers),
+            layers=layers,
+            manifest=manifest_label(args.manifest),
         )
         print(f"record: {record_path}", flush=True)
         prepared: list[bool] = []
@@ -1062,12 +1195,18 @@ def run(args: argparse.Namespace) -> int:
             prepared.append(True)
             warnings: list[dict[str, str]] = []
             if smoke_tasks:
-                warnings = smoke(args, configs, smoke_tasks[0], stamp)
+
+                def run_args(
+                    a: argparse.Namespace, jobs: Path, config: str, tasks: list[str], k: int
+                ) -> list[str]:  # the smoke runs with the --layers too
+                    return harbor_run_args(a, jobs, config, tasks, k, layers=layers)
+
+                warnings = smoke(args, configs, smoke_tasks[0], stamp, run_args)
                 checked.extend(readiness.SMOKE_CHECKS)
             readiness.record(args.out, stamp, checked, warnings, resources)
 
         for config in configs:
-            ensure_job(config, args, tasks, prepare)
+            ensure_job(config, args, tasks, prepare, layers=layers)
         left = {}
         for config in configs:
             trials = load_trials(args.out / "jobs" / config)
