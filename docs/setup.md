@@ -257,7 +257,10 @@ allowedTools = ["search"]
   - docs 目录和工作区互相包含（含相同）时，任何沙箱后端都拒绝开跑：在工作区里的 docs 能被文件工具和沙箱改掉，就不再只读。CLI 在 dbt 项目里跑、docs 又是项目的 `docs/` 时，要把 docs 放到项目外。
   - 网页 dbt 运行复制 `dbt_project` 时跳过 docs 目录（和指向它的链接），agent 读原处的；`dbt_project` 就是 docs 目录或在它里面时，提交返回 400。
   - 开跑前检查它是一个目录，不是就退出码 2。
-  - 已知限制：小文件不自动放进提示词，要放进提示词的内容写进 `description` 或 `[instructions].files`。
+  - **全文进提示词**（工单 169）：`docs_in_prompt = true` 且目录里的文件合计不超过 `docs_in_prompt_max_bytes`（默认 102400 字节，至少 1）时，`Docs:` 行之后写一句"Its files follow in full (N files, M bytes)."，再按相对路径排序给出每个文件：标题 `` ### `<名字>` docs: `<相对路径>` ``，空一行，全文原样（只去掉末尾换行，不经 `str.format`）。计数和读取：递归，不进入指向目录的链接，指向目录外的文件链接跳过；凭据文件（和上一条同一套规则，看路径的每一段和链接目标）不读、不计、不写；不是 UTF-8 的文件计入总字节数但不写，列在一句 "Not in this prompt, not UTF-8 text: …" 里。超过上限时照旧只写路径，再加一句 "The directory holds N bytes, more than the M bytes of `docs_in_prompt_max_bytes`, so its files are not in this prompt."。关着（默认）时提示词和以前逐字相同。没有 `docs` 的数据源设了 `docs_in_prompt` 时忽略（不报错：层文件可以只写这个键，`docs` 由别的文件给）。
+  - 有文件全文进了提示词时，`data-agent run` 把系统提示词写进事件目录下的 `prompts/<事件文件名去掉 .jsonl>.md`，经 SDK 的 `SystemPromptFile`（CLI 的 `--system-prompt-file`）传，不走命令行参数（Linux 单个参数最多 131072 字节）；其他情况照旧传字符串，不写这个文件。这个文件不以 `.jsonl` 结尾、不在事件目录顶层，事件文件的读取（如 `evals/harbor.py` `events_in`）不会把它当事件文件。
+  - 两个键的默认值写在读它们的代码里（`agent.DOCS_IN_PROMPT_MAX_BYTES`），不写时 `config show` 不列它们；网页运行写进运行目录的配置文件照样带上它们（`Launcher.config_args`，表单、对话和 IM 的运行都经过这里）。
+  - LSB 冲榜层 `evals/profiles/layers/lsb/docs-in-prompt.toml`（E3）只写 `[sources.database] docs_in_prompt = true`，总是叠在 `lsb/sources.toml` 之后：配置按键合并，`database` 的 `kind`、`env`、`docs`、说明都留着。和 139 的内联不同，这里原样放三份文件，不把列含义的键转小写、不筛知识库的字段。
 
 ```toml
 [instructions]
@@ -289,6 +292,8 @@ docs = "docs/shop"                 # 字段说明、口径文档
 | `sources.<名字>.schemas.include` / `.exclude` | 无 | agent 的目录、`list_tables`、值字典只看 `include` 里的 schema、不看 `exclude` 里的（不分大小写）；本次运行自己的 `da_run_*` 照常可见 |
 | `sources.<名字>.query_timeout_seconds` | `150` | 每条语句的超时（> 0） |
 | `sources.<名字>.max_rows` | `10000` | `query_database` 一次最多返回的行数（1 到 10000）；截断时结果末尾写 `[ROW CAP]` |
+| `sources.<名字>.docs_in_prompt` | `false` | 开着且 docs 目录不超过上限时，文件全文进系统提示词（见上面 `docs` 一条） |
+| `sources.<名字>.docs_in_prompt_max_bytes` | `102400` | docs 全文进提示词的上限（字节，≥ 1）；超过时只写路径 |
 | `sources.<名字>.duckdb.memory_limit` / `.max_temp_directory_size` | `2GiB` / `4GiB` | 每个 DuckDB 连接的内存上限和溢写上限 |
 | `sources.<名字>.dbt_timeout_seconds` | `900` | 一条 dbt 命令的最长时间（> 0） |
 | `policy.network` | 无 | `false` 锁住不联网：`web --network`、请求里 `network=true`、`run --network` 都拒绝 |

@@ -52,7 +52,13 @@ from claude_agent_sdk import (
 
 # Not re-exported by the SDK; the pinned SDK version fixes where they live.
 from claude_agent_sdk._cli_version import __cli_version__
-from claude_agent_sdk.types import EffortLevel, HookEvent, McpStdioServerConfig, SdkPluginConfig
+from claude_agent_sdk.types import (
+    EffortLevel,
+    HookEvent,
+    McpStdioServerConfig,
+    SdkPluginConfig,
+    SystemPromptFile,
+)
 
 from data_agent import sandbox as sandboxes
 from data_agent import tracing, verifier_v2
@@ -123,6 +129,7 @@ from data_agent.web.sources import DataSource
 from data_agent.workspace_guard import (
     FILE_TOOLS,
     credential_files,
+    is_credential,
     is_duckdb_name,
     named_or_linked,
     workspace_guard,
@@ -355,6 +362,20 @@ SOURCES_INTRO = (
     "What the user says about the data sources. A docs directory is read-only: read it with the "
     "Read, Glob and Grep tools at the path given."
 )
+# Ticket 169: a source's docs directory in full, after its `Docs:` line, when the config turns it
+# on (`docs_in_prompt`) and its files hold no more than the limit (`docs_in_prompt_max_bytes`);
+# both are `[sources.<name>]` keys, these their defaults.
+DOCS_IN_PROMPT_MAX_BYTES = 102_400
+DOCS_FILES_NOTE = "  Its files follow in full ({count} {files}, {size} bytes)."
+DOCS_SKIPPED_NOTE = "  Not in this prompt, not UTF-8 text: {names}."
+DOCS_OVER_NOTE = (
+    "  The directory holds {size} bytes, more than the {limit} bytes of "
+    "`docs_in_prompt_max_bytes`, so its files are not in this prompt."
+)
+DOCS_FILE_HEADING = "### `{source}` docs: `{path}`"
+# Where a run writes its system prompt when the docs are in it (`prompt_option`): a directory of
+# the events directory's, named after the event file (as `DbtRun`'s `profiles/`).
+PROMPTS_DIR = "prompts"
 INSTRUCTIONS_HEADING = "## Instructions"
 INSTRUCTIONS_INTRO = "The user's instructions for this work. Follow them."
 
@@ -2165,6 +2186,21 @@ class SourceContext(NamedTuple):
     docs: Path | None
     # Where sandbox_exec sees `docs` in a docker sandbox (`sandbox.docs_mounts`).
     mount: str | None = None
+    # `docs_in_prompt` and `docs_in_prompt_max_bytes` (ticket 169, `docs_in_prompt`).
+    in_prompt: bool = False
+    max_bytes: int = DOCS_IN_PROMPT_MAX_BYTES
+
+
+class DocsFiles(NamedTuple):
+    """A docs directory's files as the system prompt takes them (`docs_files`): `size` counts
+    every file's bytes, `fits` when it is within the limit; `texts` (relative path, text) and
+    `skipped` (not UTF-8) are by relative path, both empty when it does not fit, since nothing is
+    read then."""
+
+    size: int
+    fits: bool
+    texts: list[tuple[str, str]]
+    skipped: list[str]
 
 
 def source_contexts(task: Task, config: RunConfig) -> list[SourceContext]:
@@ -2178,9 +2214,71 @@ def source_contexts(task: Task, config: RunConfig) -> list[SourceContext]:
         docs = entry.get("docs")
         if description or docs:
             resolved = None if docs is None else Path(docs).resolve()
-            found.append(SourceContext(source.name, description, resolved))
+            found.append(
+                SourceContext(
+                    source.name,
+                    description,
+                    resolved,
+                    in_prompt=entry.get("docs_in_prompt") is True,
+                    max_bytes=int(entry.get("docs_in_prompt_max_bytes", DOCS_IN_PROMPT_MAX_BYTES)),
+                )
+            )
     mounts = docs_mounts({c.name: c.docs for c in found if c.docs is not None})
     return [c._replace(mount=mounts.get(c.name)) for c in found]
+
+
+def docs_files(docs: Path, max_bytes: int) -> DocsFiles:
+    """The files below `docs` (resolved), symlinked directories not followed and links that lead
+    out of it skipped: none of a credential file (the workspace guard's names, `is_credential`,
+    on any part of its path or its target's) is read or counted. Read only when their bytes come
+    to `max_bytes` or less."""
+    found: list[tuple[str, Path, int]] = []
+    for root, _, names in os.walk(docs):
+        for name in names:
+            path = Path(root) / name
+            relative = path.relative_to(docs)
+            target = path.resolve()
+            if not target.is_relative_to(docs) or not target.is_file():
+                continue
+            parts = (*relative.parts, *target.relative_to(docs).parts)
+            if any(is_credential(part) for part in parts):
+                continue
+            found.append((relative.as_posix(), path, target.stat().st_size))
+    size = sum(bytes_ for _, _, bytes_ in found)
+    if size > max_bytes:
+        return DocsFiles(size, False, [], [])
+    texts: list[tuple[str, str]] = []
+    skipped: list[str] = []
+    for relative, path, _ in sorted(found):
+        try:
+            texts.append((relative, path.read_bytes().decode("utf-8")))
+        except UnicodeDecodeError:
+            skipped.append(relative)
+    return DocsFiles(size, True, texts, skipped)
+
+
+def docs_in_prompt(context: SourceContext) -> DocsFiles | None:
+    """What the system prompt holds of a source's docs directory beside its path (ticket 169):
+    None unless the config turns it on (a source without docs has nothing to put in)."""
+    if context.docs is None or not context.in_prompt:
+        return None
+    return docs_files(context.docs, context.max_bytes)
+
+
+def docs_lines(context: SourceContext, files: DocsFiles) -> list[str]:
+    """The lines after a source's `Docs:` line: its files in full, or why they are not."""
+    if not files.fits:
+        return [DOCS_OVER_NOTE.format(size=files.size, limit=context.max_bytes)]
+    count = len(files.texts)
+    noun = "file" if count == 1 else "files"
+    lines = [DOCS_FILES_NOTE.format(count=count, files=noun, size=files.size)] if count else []
+    if files.skipped:
+        lines.append(DOCS_SKIPPED_NOTE.format(names=", ".join(f"`{n}`" for n in files.skipped)))
+    for relative, text in files.texts:
+        # As `## Instructions` adds the user's text: as it is, never through `str.format`.
+        heading = DOCS_FILE_HEADING.format(source=context.name, path=relative)
+        lines += ["", heading, "", text.rstrip("\n")]
+    return lines
 
 
 def instruction_texts(config: RunConfig) -> list[str]:
@@ -2199,15 +2297,24 @@ def context_prompt(task: Task, config: RunConfig, docker: bool) -> str:
     contexts = source_contexts(task, config)
     if contexts:
         lines = [f"\n{SOURCES_HEADING}\n", SOURCES_INTRO, ""]
+        inlined = False
         for context in contexts:
+            if inlined:
+                # After a source's files, a blank line before the next source's.
+                lines.append("")
             lines.append(
                 f"- `{context.name}`" + (f": {context.description}" if context.description else "")
             )
+            inlined = False
             if context.docs is not None:
                 where = f"  Docs: {context.docs}"
                 if docker and context.mount:
                     where += f" (in `sandbox_exec`: {context.mount})"
                 lines.append(where)
+                files = docs_in_prompt(context)
+                if files is not None:
+                    lines += docs_lines(context, files)
+                    inlined = bool(files.texts)
         sections.append("\n".join(lines) + "\n")
     texts = [text for text in instruction_texts(config) if text]
     if texts:
@@ -2416,6 +2523,23 @@ def guard_recorder(guard: HookCallback, guarded: set[str] | None) -> HookCallbac
     return recorded
 
 
+def prompt_option(
+    prompt: str, task: Task, config: RunConfig, prompt_file: Path | None
+) -> str | SystemPromptFile:
+    """The system prompt as the SDK takes it: written to `prompt_file` and passed as that file
+    (`--system-prompt-file`) when a docs directory's text is in it (ticket 169; spec "主会话已定"
+    20: the CLI's `--system-prompt <text>` is one argument, at most 131072 bytes on Linux);
+    otherwise, or without a `prompt_file`, the text, as before."""
+    if prompt_file is None or not any(
+        files is not None and files.texts
+        for files in map(docs_in_prompt, source_contexts(task, config))
+    ):
+        return prompt
+    prompt_file.parent.mkdir(parents=True, exist_ok=True)
+    prompt_file.write_bytes(prompt.encode())
+    return SystemPromptFile(type="file", path=str(prompt_file))
+
+
 def build_options(
     task: Task,
     config: RunConfig,
@@ -2440,6 +2564,7 @@ def build_options(
     external_mcp: ExternalServers | None = None,
     charts: bool = False,
     plugins: RunPlugins | None = None,
+    prompt_file: Path | None = None,
 ) -> ClaudeAgentOptions:
     """`emit` records events from hooks (the verifiers' start and end). `guarded` collects the
     ids of the calls the workspace guard denies (`guard_recorder`). With `spend` (the
@@ -2479,7 +2604,10 @@ def build_options(
     `strict_mcp_config` is off only when the run mounts every one of the user's Claude Code MCP
     servers (`ExternalServers.mounts_every_claude_code_server`): the CLI then reads that config
     itself too, which adds none. When `chat.mcp` or a narrowing table leaves one out it is on,
-    or the CLI would start that one too."""
+    or the CLI would start that one too.
+    With `prompt_file` (`run` gives one in the events directory, ticket 169) the system prompt
+    goes to the SDK as that file when a docs directory's files are in it (`prompt_option`).
+    """
     if plugins is None:
         plugins = run_plugins(config, None)
     if task.type == "dbt":
@@ -2592,6 +2720,14 @@ def build_options(
     external_tools = [] if external_mcp is None else external_mcp.allowed_tools()
     # Last, so no variable above can redirect the CLI's export (`tracing.cli_env`).
     trace_env = tracing.cli_env(trace, os.environ)
+    prompt = system_prompt(
+        task,
+        config,
+        chat=turn is not None,
+        skills_root=SKILLS_MOUNT if docker and not tool else None,
+        charts=charts,
+        docker=docker,
+    )
     return ClaudeAgentOptions(
         model=settings.model,
         # A value of the main model's `efforts` (checked before the run), which the SDK passes to
@@ -2599,14 +2735,7 @@ def build_options(
         effort=cast(EffortLevel, effort),
         env=external_env | settings.sdk_env() | server_env | session_env | effort_env | trace_env,
         resume=None if turn is None else turn.resume,
-        system_prompt=system_prompt(
-            task,
-            config,
-            chat=turn is not None,
-            skills_root=SKILLS_MOUNT if docker and not tool else None,
-            charts=charts,
-            docker=docker,
-        ),
+        system_prompt=prompt_option(prompt, task, config, prompt_file),
         cwd=str(task.workspace.resolve()),
         tools=tools,
         allowed_tools=[*tools, f"mcp__{MCP_SERVER}", *external_tools],
@@ -3435,6 +3564,7 @@ async def run(
                 external_mcp=external_mcp,
                 charts=charts,
                 plugins=plugins,
+                prompt_file=path.parent / PROMPTS_DIR / f"{path.stem}.md",
             )
             if export is not None:
                 options = dataclasses.replace(options, env=options.env | export.context_env())

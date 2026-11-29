@@ -1,0 +1,7 @@
+# LiveSQLBench leaderboard runs only (.scratch/lsb-leaderboard/spec.md E3, ticket 169): the task's
+# docs in full in the system prompt (a database's three files come to at most about 83 KB on
+# Lite and 81 KB on Full, within the 100 KB default limit). Always stacked after
+# `layers/lsb/sources.toml`, whose fixed source name it uses; it sets that one key only, so the
+# source keeps the rest of its table (keys merge one by one).
+[sources.database]
+docs_in_prompt = true
