@@ -30,6 +30,11 @@ keeps them as written. The one exception is `[mcp.servers.*]`: its values stay a
 `value` too, because `data_agent.external_mcp` expands them by its own rules (only
 `DATA_AGENT_MCP_*` variables, only in `env` and `headers`; ticket 116).
 
+A `[skills].dirs`, `[instructions].files` or `[sources.*].docs` value may be a git value
+(`git+<url>[@<ref>][#<path>]`, ticket 154): checked here, kept as written (`EffectiveConfig.git`)
+until `resolve_git` replaces it with the local path of its pull (`data_agent.git_sources`), which
+the commands do before anything reads the config.
+
 Relative paths count from the directory of the file that sets them; the effective config holds
 them absolute, so its text means the same wherever it is written (a web run's directory).
 
@@ -37,13 +42,16 @@ The sections' types are defined here (keys, types, defaults); what each section 
 business of the code that reads it (tickets 144-148).
 """
 
+import dataclasses
 import hashlib
 import json
 import re
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+
+from data_agent.git_sources import DIRECTORY, FILE, GitValueError, Kind, is_git_value, parse
 
 # The choices of `dbt_execute.TARGETS`, `sandbox.BACKENDS` and `tracing.TRACE_TIERS`, written out:
 # those modules import `run_config`, which imports this one (tests/test_config.py keeps them equal).
@@ -104,6 +112,17 @@ VARIABLE_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 BARE_KEY = re.compile(r"[A-Za-z0-9_-]+")
 # Values kept as written in `value`, for the code reading them to expand (module docstring).
 UNEXPANDED = ("mcp", "servers")
+# `[server].refresh`: a whole number of seconds, minutes, hours or days (`duration_seconds`).
+DURATION = re.compile(r"([1-9][0-9]*)([smhd])")
+DURATION_UNITS = {"s": 1, "m": 60, "h": 3600, "d": 86400}
+# The keys whose values may be git values (ticket 154, `resolve_git`), each with what its path
+# must be in a pull (a run reads instructions as files); `*` is a source's name.
+GIT_KEY_KINDS: tuple[tuple[tuple[str, ...], Kind], ...] = (
+    (("skills", "dirs"), DIRECTORY),
+    (("instructions", "files"), FILE),
+    (("sources", "*", "docs"), DIRECTORY),
+)
+GIT_KEYS = tuple(pattern for pattern, _ in GIT_KEY_KINDS)
 
 
 class ConfigFileError(ValueError):
@@ -132,7 +151,7 @@ UNSET: Any = Unset()
 @dataclass(frozen=True)
 class Leaf:
     """A value. `kind`: bool, int, number, str, path, enum, list[str], list[path], users (IM
-    user ids: strings or integers)."""
+    user ids: strings or integers), duration (`DURATION`, kept as written)."""
 
     kind: str
     default: Any = UNSET
@@ -346,6 +365,10 @@ SCHEMA = Table(
                 "port": Leaf("int", 8765, minimum=1, maximum=65535),
                 "runs_dir": Leaf("path"),
                 "mode": Leaf("enum", "local", choices=MODES),
+                # How often a server pulls its git values again (ticket 154); unset, never.
+                "refresh": Leaf("duration"),
+                # The git token, a `${VAR}` reference, given to git through GIT_ASKPASS only.
+                "git_token": Leaf("str"),
                 # The settings store (ticket 158): `data-agent web` opens it, by default
                 # `<runs_dir>/settings.sqlite`; `data-agent run` only where a file writes it.
                 "db_path": Leaf("path"),
@@ -601,6 +624,10 @@ def leaf_value(leaf: Leaf, key: str, value: Any, origin: Origin, environ: Mappin
         return value
     if kind == "path":
         return path_value(key, value, origin)
+    if kind == "duration":
+        if not isinstance(value, str) or not DURATION.fullmatch(value):
+            raise origin.error(key, 'must be a whole number and a unit: s, m, h or d ("30m", "1h")')
+        return value
     if kind == "users":
         if not isinstance(value, list) or not all(
             isinstance(item, str | int) and not isinstance(item, bool) for item in value
@@ -641,6 +668,8 @@ def check_range(leaf: Leaf, key: str, value: float, origin: Origin) -> None:
 def path_value(key: str, value: Any, origin: Origin) -> str:
     if not isinstance(value, str) or not value:
         raise origin.error(key, "must be a non-empty path")
+    if is_git_value(value):
+        return git_value(key, value, origin)
     if "${" in value:
         raise origin.error(key, "a path may not hold a ${VAR} reference")
     path = Path(value).expanduser()
@@ -649,6 +678,52 @@ def path_value(key: str, value: Any, origin: Origin) -> str:
             raise origin.error(key, "must be an absolute path")
         path = origin.base / path
     return str(path)
+
+
+def is_git_key(key: str) -> bool:
+    return git_kind(key) is not None
+
+
+def holds_git_value(key: str, value: Any) -> bool:
+    """Whether `value` on `key` is, or lists, a git value of a key that takes them."""
+    return is_git_key(key) and any(map(is_git_value, as_list(value)))
+
+
+def git_kind(key: str) -> Kind | None:
+    """What the path of a git value on `key` must be (`GIT_KEY_KINDS`), None when `key` takes
+    no git value."""
+    parts = parts_of(key)
+    return next(
+        (
+            kind
+            for pattern, kind in GIT_KEY_KINDS
+            if len(parts) == len(pattern)
+            and all(p in ("*", part) for p, part in zip(pattern, parts, strict=True))
+        ),
+        None,
+    )
+
+
+def git_value(key: str, value: str, origin: Origin) -> str:
+    """A git value as written, checked (`git_sources.parse`), on one of `GIT_KEYS` only."""
+    if not is_git_key(key):
+        raise origin.error(
+            key,
+            "a git value is taken only in skills.dirs, instructions.files and sources.<name>.docs",
+        )
+    try:
+        parse(value)
+    except GitValueError as exc:
+        raise origin.error(key, f"not a git value git+<url>[@<ref>][#<path>]: {exc}") from None
+    return value
+
+
+def duration_seconds(value: str) -> float:
+    """A `duration` value (`"30m"`) in seconds."""
+    match = DURATION.fullmatch(value)
+    if match is None:
+        raise ValueError(f"not a duration: {value!r}")
+    return float(int(match.group(1)) * DURATION_UNITS[match.group(2)])
 
 
 def check_references(key: str, value: str, origin: Origin, environ: Mapping[str, str]) -> None:
@@ -669,10 +744,11 @@ def expand(key: str, value: Any, environ: Mapping[str, str]) -> Any:
         return value
     leaf = node_at(key)
     kind = leaf.kind if leaf is not None else ""
+    # A git value stays a string until `resolve_git` replaces it: `Path` would fold its `//`.
     if kind == "path":
-        return Path(value)
+        return value if is_git_value(value) else Path(value)
     if kind == "list[path]":
-        return [Path(item) for item in value]
+        return [item if is_git_value(item) else Path(item) for item in value]
     if isinstance(value, str):
         return REFERENCE.sub(lambda match: environ[match.group(1)], value)
     if isinstance(value, list):
@@ -699,6 +775,9 @@ class EffectiveConfig:
     # A file's value the environment replaced, as written, and the file: `roles.main` under
     # `DATA_AGENT_MODEL` (decisions.md "145 实测后定" 4: the run warns, `config show` marks it).
     overridden: Mapping[str, tuple[Any, str]] = field(default_factory=dict[str, tuple[Any, str]])
+    # The keys holding a git value, as written (ticket 154): `raw` and `values` hold the local
+    # paths once `resolve_git` has replaced them, the git values until then.
+    git: Mapping[str, Any] = field(default_factory=dict[str, Any])
     # A file's value under the environment's, as written, and the file, the environment's equal
     # one too: what the files give, for the settings store's seeding (ticket 158, `file_value`).
     under_env: Mapping[str, tuple[Any, str]] = field(default_factory=dict[str, tuple[Any, str]])
@@ -871,7 +950,70 @@ def load_effective_config(
         raw=raw,
         overridden=overridden,
         under_env=under_env,
+        git={
+            key: value
+            for key, value in raw.items()
+            if is_git_key(key) and any(map(is_git_value, as_list(value)))
+        },
     )
+
+
+def as_list(value: Any) -> list[Any]:
+    return list(value) if isinstance(value, list) else [value]
+
+
+def resolve_git(config: EffectiveConfig, resolve: Callable[[str], str | None]) -> EffectiveConfig:
+    """`config` with each git value (`config.git`, as written) replaced by the local path
+    `resolve` gives it (`git_sources.GitSources.resolve`; None leaves the value as written), in
+    `raw`, `values` and the text alike, so a run's config file holds the path (ticket 154).
+    Called again after a refresh, it starts from the values as written. The `[skills]`
+    directories are checked again (`check_skill_keys`)."""
+    if not config.git:
+        return config
+    raw = dict(config.raw)
+    values = dict(config.values)
+    for key, written in config.git.items():
+        resolved = [
+            (resolve(item) or item) if is_git_value(item) else item for item in as_list(written)
+        ]
+        raw[key] = resolved if isinstance(written, list) else resolved[0]
+        values[key] = expand(key, raw[key], {})
+    check_skill_keys(values, config.sources)
+    text = toml_text(raw)
+    return dataclasses.replace(
+        config,
+        text=text,
+        sha256=hashlib.sha256(text.encode()).hexdigest(),
+        values=values,
+        raw=raw,
+    )
+
+
+def with_pulls(config: EffectiveConfig, pulled: EffectiveConfig) -> EffectiveConfig:
+    """`config`, the settings store's layers over `pulled` (`settings.resolve`), with each git
+    value `pulled` has pulled replaced by that pull's path (`resolve_git`), and its git values
+    as written kept in `git` for `config show`. `resolve` ignores the store's git values (the
+    copies its org layer was seeded with, `file_value`; decisions.md "主会话定" 15), so a git key
+    holds the files' value: `pulled`'s paths, which keep their git values as written here. A
+    git value `pulled` has none of stays as written."""
+    paths = {
+        item: path
+        for key, written in pulled.git.items()
+        for item, path in zip(as_list(written), as_list(pulled.raw.get(key)), strict=False)
+        if is_git_value(item)
+    }
+    git: dict[str, Any] = {}
+    for key, value in config.raw.items():
+        if not is_git_key(key):
+            continue
+        if holds_git_value(key, value):
+            git[key] = value
+        elif key in pulled.git and value == pulled.raw.get(key):
+            # The files' value, which `pulled` already holds the paths of.
+            git[key] = pulled.git[key]
+    if not git:
+        return config
+    return resolve_git(dataclasses.replace(config, git=git), paths.get)
 
 
 def check_skill_keys(values: Mapping[str, Any], sources: Mapping[str, str]) -> None:
@@ -886,6 +1028,9 @@ def check_skill_keys(values: Mapping[str, Any], sources: Mapping[str, str]) -> N
 
     for key in ("skills.dirs", "plugins.dirs"):
         for item in values.get(key) or ():
+            if is_git_value(item):
+                # Checked once `resolve_git` has made it a directory.
+                continue
             if "," in str(item):
                 raise error(key, f"a directory's path may not hold a comma: {item}")
             if not Path(item).is_dir():
@@ -996,7 +1141,10 @@ def file_of(source: str | None) -> Path | None:
 def file_value(config: EffectiveConfig, key: str) -> Any:
     """The value the config's files give `key`, as written, even where the environment
     overrides it (`roles.main` under `DATA_AGENT_MODEL`); None when no file sets it. What the
-    settings store seeds from and takes back (ticket 158)."""
+    settings store seeds from and takes back (ticket 158); a key's git values as written, not
+    the paths a pull replaced them with (`resolve_git`)."""
+    if key in config.git:
+        return config.git[key]
     if key in config.under_env:
         return config.under_env[key][0]
     if file_of(config.source(key)) is not None:

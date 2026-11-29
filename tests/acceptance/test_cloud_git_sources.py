@@ -66,10 +66,6 @@ from cloud_support import (
 
 from data_agent.config import ConfigFileError, load_effective_config
 
-TICKET_154 = pytest.mark.xfail(
-    strict=True, raises=AssertionError, reason="ticket 154: git sources are not resolved yet"
-)
-
 pytestmark = pytest.mark.usefixtures(isolated.__name__)
 
 MODULE = "data_agent.git_sources"
@@ -194,7 +190,6 @@ def commit_count(path: str) -> str:
 # --- Pulling at startup ---------------------------------------------------------------------
 
 
-@TICKET_154
 def test_a_git_value_is_a_shallow_clone_under_the_cache(stand_in: Git) -> None:
     path = sources(stand_in).resolve(stand_in.repo.value())
     assert Path(path).is_absolute()
@@ -203,7 +198,6 @@ def test_a_git_value_is_a_shallow_clone_under_the_cache(stand_in: Git) -> None:
     assert commit_count(path) == "1"
 
 
-@TICKET_154
 def test_a_pinned_commit_gives_that_commit(stand_in: Git) -> None:
     first = stand_in.repo.commits[0]
     path = sources(stand_in).resolve(stand_in.repo.value(first))
@@ -213,7 +207,6 @@ def test_a_pinned_commit_gives_that_commit(stand_in: Git) -> None:
 # --- Refreshing -----------------------------------------------------------------------------
 
 
-@TICKET_154
 def test_a_refresh_switches_to_the_new_commit_and_leaves_the_old_path(stand_in: Git) -> None:
     pulled = sources(stand_in)
     value = stand_in.repo.value()
@@ -227,7 +220,6 @@ def test_a_refresh_switches_to_the_new_commit_and_leaves_the_old_path(stand_in: 
     assert skill_text(old) == "v2", "the refresh changed the directory a run may be reading"
 
 
-@TICKET_154
 def test_a_failed_pull_keeps_the_previous_content(
     stand_in: Git, tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -269,7 +261,6 @@ def files_holding(root: Path, text: str) -> list[Path]:
     return [p for p in root.rglob("*") if p.is_file() and needle in p.read_bytes()]
 
 
-@TICKET_154
 def test_the_token_is_never_written_logged_or_passed_as_an_argument(
     stand_in: Git,
     tmp_path: Path,
@@ -295,7 +286,6 @@ def test_the_token_is_never_written_logged_or_passed_as_an_argument(
 # --- A plain local path ---------------------------------------------------------------------
 
 
-@TICKET_154
 def test_resolve_gives_a_plain_value_back_and_clones_nothing(stand_in: Git, tmp_path: Path) -> None:
     plain = str(tmp_path / "config" / "skills")
     assert sources(stand_in).resolve(plain) == plain

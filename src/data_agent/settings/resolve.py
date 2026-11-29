@@ -39,6 +39,7 @@ from data_agent.config import (
     expand,
     file_of,
     file_value,
+    holds_git_value,
     is_behaviour_key,
     is_settings_key,
     parts_of,
@@ -204,11 +205,16 @@ def resolve(
     if store is not None:
         for key, value in store.overrides(ORG).items():
             written = file_value(config, key)
-            if written is not None and written != value:
+            if written is not None and written != value and not holds_git_value(key, value):
                 mismatches.append(Mismatch(str(key), written, value))
         for layer, scope in where.chain():
             for key, value in store.overrides(scope).items():
                 if not is_settings_key(key) or (layer == "user" and not is_behaviour_key(key)):
+                    continue
+                if holds_git_value(key, value):
+                    # A git value is the files' always (decisions.md "主会话定" 15): the store's is
+                    # the copy it was seeded with (`Store.set` takes none), stale once the files
+                    # change it, and the server pulls only the files'.
                     continue
                 take(dotted(key), value, layer, scope)
     if pinned is not None:

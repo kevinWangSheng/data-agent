@@ -41,6 +41,7 @@ from data_agent.config import (
     Origin,
     check_secret,
     file_value,
+    holds_git_value,
     is_secret_key,
     is_settings_key,
     key_name,
@@ -191,6 +192,19 @@ def check_settings_key(key: str) -> None:
         raise SettingsError(f"{key}: {reason}; only settings keys are stored", key)
 
 
+def check_no_git(key: str, value: Any) -> None:
+    """SettingsError naming `key` when `value` holds a git value (decisions.md "主会话定" 15):
+    the server pulls only the deployment's config files' git values (ticket 154), so a store
+    layer of any scope sets none. The files' own, which the org layer is seeded with and
+    `use_file` takes back, are not set through here."""
+    if holds_git_value(key, value):
+        raise SettingsError(
+            f"{key}: a git source is set only in the deployment's config files, which the "
+            "server pulls; the settings store takes a local path",
+            key,
+        )
+
+
 def dotted(key: str) -> Key:
     return key if isinstance(key, Key) else Key(parts_of(key))
 
@@ -254,10 +268,10 @@ class Store:
         the schema, recorded as a change by `by`."""
         where = parse_scope(scope)
         key = dotted(key)
+        check_settings_key(key)
         if value is not None:
+            check_no_git(key, value)
             value = checked_value(key, value, self.environ, f"settings store {scope}")
-        else:
-            check_settings_key(key)
         with self.writing() as con:
             self.write(con, where, scope, key, value, by)
 
