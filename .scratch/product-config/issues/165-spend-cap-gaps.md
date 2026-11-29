@@ -1,6 +1,6 @@
 # 165 — 花费上限的两个缺口与模型设置的遗留（145 之后）
 
-Status: in-review
+Status: done
 Blocked by: 145
 Spec: ../spec.md
 Claimed by: claude (opus 5.5, ticket agent)
@@ -118,3 +118,4 @@ Branch: worktree-165-spend-cap-gaps
     - The item-3 note sits in `setup.md` under "评测配置文件". That was round 1, and item 3 required writing the choice down.
   - **Final:** `make check` exit 0 (3917 passed, 3 skipped, 101 xfailed; basedpyright 0 errors; web 465 passed). Output is in `runs/165/check-r2b.txt`.
 - 2026-11-28（主会话）：退回第 1 轮核查：Codex 当前 head 无新意见（P1 是已接受的 Authority 例外）。147 合入后 `tests/test_dab.py` 一处 import 冲突，主会话合并 origin/main 解掉（合成 `layer_path, load_config, tool_off_config`）；ruff、format、basedpyright 通过，`test_dab.py`、`test_skill_plugins.py`、`test_model_settings.py`、`test_config_models.py`、`test_config_skills.py`、`test_config_snapshot.py` 247 passed；全量交 CI。
+- 2026-11-28（主会话）：CI 绿（`592e471`）。PR #161 squash 合并（`e64ca7e935662f63ce64d6faca343c032546d29d`）。Status done。
