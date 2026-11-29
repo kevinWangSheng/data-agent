@@ -2,6 +2,8 @@
 
 开工前一次性准备。依据：ADR-0001 Update、ADR-0006、ADR-0007。2026-10-07 本机检查结果见末尾。
 
+用 Docker Compose 在一台机器上部署（cloud 模式）见 [docs/deploy.md](deploy.md)。
+
 ## 现在就要（开工前）
 
 | # | 资源 | 说明 | 状态 |

@@ -1,0 +1,217 @@
+# 部署（Docker Compose）
+
+在一台机器上用 Docker Compose 部署 data-agent：一个产品镜像（`Dockerfile`）跑 `data-agent web`（网页、API、IM 机器人），每次运行的代码在另一个沙箱镜像（`sandbox-image/Dockerfile`）起的容器里执行。示例文件：`deploy/docker-compose.yml`、`deploy/config.example.toml`。依据：`.scratch/cloud-deploy/spec.md`、ADR-0011、路径方案的实测 `docs/research/2026-11-27-sandbox-in-container-spike.md`（工单 152）。
+
+部署模式是 `cloud`（Compose 里设 `DATA_AGENT_MODE=cloud`）。cloud 下的收紧见下面"cloud 下的收紧"。
+
+## 要什么
+
+- 一台 Linux 机器（x86_64 或 arm64），至少 2 个 vCPU：沙箱容器固定 `--cpus 2 --memory 4g`（`memory` 只是上限），1 个 vCPU 时 Docker 会拒绝 `--cpus 2`（未实测）。可在配置的 `[sandbox]` 里改 `cpus`、`memory`。
+- Docker Engine 和 Compose v2（`env_file` 的 `required: false` 要 Compose 2.24 以上）。
+- 构建要联网：拉基础镜像（`node:22-bookworm-slim`、`python:3.12-slim`、`ghcr.io/astral-sh/uv`、`docker:29-cli`）和 Python、npm 依赖。
+- 模型的 API key（`DATA_AGENT_API_KEY`），要接 IM 时再加 IM 平台的令牌。
+
+Mac 上用 colima 也能跑，差别见"Docker 套接字"和"持久目录"两节。
+
+## 步骤
+
+下面用默认的宿主机目录 `/srv/data-agent`。换目录就设 `DATA_AGENT_DIR`，并把 `config.toml` 里的路径一起改掉（配置里的路径不能写 `${VAR}`）。
+
+1. 建宿主机目录，交给镜像里的用户（uid 10001）：
+
+   ```bash
+   sudo mkdir -p /srv/data-agent/runs
+   sudo cp deploy/config.example.toml /srv/data-agent/config.toml   # 再按需改数据源
+   sudo chown -R 10001:10001 /srv/data-agent
+   ```
+
+   不先建好，Docker 会以 root 建出这个目录，data-agent 写不进去。
+
+2. 查 Docker 套接字的组，写进 `deploy/.env`（Compose 自动读，里面不放密钥）：
+
+   ```bash
+   echo "DOCKER_GID=$(stat -c %g /var/run/docker.sock)" >> deploy/.env
+   ```
+
+3. 建密钥文件 `deploy/data-agent.env`（`chmod 600`，不进 git；变量见"环境变量"）：
+
+   ```bash
+   umask 077
+   cat > deploy/data-agent.env <<EOF
+   DATA_AGENT_API_KEY=<模型的 API key>
+   DATA_AGENT_ADMIN_TOKEN=$(openssl rand -hex 32)
+   DATA_AGENT_WAREHOUSE_URL=postgresql://<用户>:<密码>@db.example:5432/<库>
+   EOF
+   ```
+
+4. 构建两个镜像，再起服务：
+
+   ```bash
+   docker compose -f deploy/docker-compose.yml build   # 产品镜像 data-agent 和沙箱镜像 data-agent-sandbox
+   docker compose -f deploy/docker-compose.yml up -d
+   docker compose -f deploy/docker-compose.yml ps      # data-agent 变成 healthy；sandbox-image 构建完就退出（Exited (0)）
+   curl http://127.0.0.1:8765/healthz                  # {"ready":true}
+   ```
+
+   `sandbox-image` 这个服务只负责构建 `data-agent-sandbox`，起来就退出；data-agent 等它成功退出才启动。沙箱容器用 `--pull never` 起，所以这个镜像必须在本机的 Docker 里。
+
+5. 用管理令牌试一次 API：
+
+   ```bash
+   curl -H "Authorization: Bearer $DATA_AGENT_ADMIN_TOKEN" http://127.0.0.1:8765/api/runs
+   ```
+
+公网访问时在前面放一个带 TLS 的反向代理（data-agent 自己不做 TLS），只把代理的端口开出去。
+
+## 环境变量
+
+### Compose 读的（`deploy/.env` 或 shell，都不是密钥）
+
+| 变量 | 默认 | 作用 |
+| --- | --- | --- |
+| `DATA_AGENT_DIR` | `/srv/data-agent` | 宿主机目录，以同一路径挂进容器；放 `config.toml`、`runs/`、`cache/` |
+| `DOCKER_GID` | `0` | 宿主机 `/var/run/docker.sock` 的组 id；不设时多半没有权限，起沙箱报 `permission denied` |
+| `DATA_AGENT_HOSTNAME` | `data-agent-1` | 容器的 hostname；每个实例必须不同（见"沙箱"） |
+| `DATA_AGENT_PORT` | `8765` | 宿主机上发布的端口 |
+| `DATA_AGENT_IMAGE` | `data-agent` | 产品镜像的名字 |
+| `DATA_AGENT_ENV_FILE` | `deploy/data-agent.env` | 密钥文件；文件不存在时 Compose 照常起，缺的变量由 data-agent 自己报 |
+
+### Compose 写死的（`environment:`）
+
+| 变量 | 值 | 作用 |
+| --- | --- | --- |
+| `DATA_AGENT_MODE` | `cloud` | 部署模式；配置文件写了 `[server].mode` 时以文件为准 |
+| `DATA_AGENT_CONFIG` | `$DATA_AGENT_DIR/config.toml` | 只读这一个配置文件（不再读 `~/.data-agent/config.toml` 和项目级文件） |
+| `XDG_CACHE_HOME` | `$DATA_AGENT_DIR/cache` | 值字典缓存，放在持久目录里，重启后复用 |
+
+### 密钥文件里的（`deploy/data-agent.env`）
+
+| 变量 | 必须 | 作用 |
+| --- | --- | --- |
+| `DATA_AGENT_API_KEY` | 是 | 模型的 API key（没在 `[models.<名字>].api_key` 里另写 `${VAR}` 时用它） |
+| `DATA_AGENT_BASE_URL` | 否 | 模型端点，盖过 `[models.<名字>].base_url`；cloud 照样认（部署层的键）。单次运行（网页表单、命令行）改不了端点 |
+| `DATA_AGENT_MODEL` | 否 | 主模型，盖过文件的 `[roles].main`；盖过时运行打一条警告 |
+| `DATA_AGENT_ADMIN_TOKEN` | 监听非本机地址时是 | 见"管理令牌"。示例配置监听 `0.0.0.0`，所以必须设 |
+| 数据源的连接串，如 `DATA_AGENT_WAREHOUSE_URL` | 用 Postgres 数据源时 | 变量名由 `[sources.<名字>].env` 指定，任意名字；连接串只在环境里 |
+| `DATA_AGENT_SLACK_BOT_TOKEN`、`DATA_AGENT_SLACK_APP_TOKEN` | 配了 `[im.slack]` 时 | Slack 的 bot token（`xoxb-`）和 Socket Mode 的 app token（`xapp-`）；名字由 `bot_token_env`、`app_token_env` 指定，必须以 `DATA_AGENT_SLACK_` 开头 |
+| `DATA_AGENT_TELEGRAM_BOT_TOKEN` | 配了 `[im.telegram]` 时 | 名字必须以 `DATA_AGENT_TELEGRAM_` 开头 |
+| `DATA_AGENT_DISCORD_BOT_TOKEN` | 配了 `[im.discord]` 时 | 名字必须以 `DATA_AGENT_DISCORD_` 开头 |
+| `DATA_AGENT_MCP_*` | 外部 MCP 的 `env`、`headers` 引用时 | 只有这个前缀的变量能在 MCP 的配置里展开 |
+| `DATA_AGENT_LANGFUSE_PUBLIC_KEY`、`DATA_AGENT_LANGFUSE_SECRET_KEY`、`DATA_AGENT_LANGFUSE_BASE_URL` | 否 | 三个都设才导出追踪到 Langfuse；地址也可写 `[trace].base_url` |
+
+规则：
+
+- 配置文件里只写变量名或 `${VAR}` 引用，不写值；配置引用的 `${VAR}` 缺一个，data-agent 拒绝启动并点名缺哪个。
+- 运行的子进程拿不到 `DATA_AGENT_ADMIN_TOKEN`，也拿不到 IM 令牌；沙箱容器拿不到 data-agent 容器的任何环境变量。
+
+**见后续**（对应工单合入后补进本文，现在的版本不认这些键，写进配置会被当作未知键拒绝启动）：
+
+- Sign in with Slack（settings 159）：`DATA_AGENT_SLACK_OIDC_CLIENT_ID`、`DATA_AGENT_SLACK_OIDC_CLIENT_SECRET`、`DATA_AGENT_SESSION_KEY`、`[server].public_url`、`[server].org_admins`。
+- 设置库 `[server].db_path`（settings 158）。
+- 上下文从 git 拉（cloud-deploy 154）：git 地址的写法、令牌变量、`[server].refresh`。
+- 多个 Slack 工作区 `[im.slack.workspaces.<名字>]`（settings 161）。
+
+## 管理令牌
+
+`DATA_AGENT_ADMIN_TOKEN` 是脚本调 API 的 bearer 令牌，权限等于组织管理员。没有单独的网页令牌。任何模式下，`[server].host` 不是本机回环地址（`127.0.0.1`、`::1`、`localhost`）时都要设它，否则退出码 2：
+
+```text
+data-agent web: error: [server].host 0.0.0.0: listening on an address other than the loopback one (127.0.0.1, ::1, localhost) needs DATA_AGENT_ADMIN_TOKEN set; every /api request then carries it as a bearer token
+```
+
+- 生成：`openssl rand -hex 32`，写进密钥文件。只含空白也算没设。
+- 每个 `/api` 请求带 `Authorization: Bearer <令牌>`。不带或带错得到 401，响应头 `WWW-Authenticate: Bearer`，正文：
+
+  ```json
+  {"detail":"this server needs Authorization: Bearer <DATA_AGENT_ADMIN_TOKEN> on every /api request"}
+  ```
+
+  401 在处理请求体之前返回，带错令牌的 `POST /api/runs` 不会起运行。
+- 换令牌：改密钥文件，再 `docker compose -f deploy/docker-compose.yml up -d`（重建容器）。
+- 不要令牌的：`GET /healthz`（只返回 `{"ready":true}`）、页面本身（`/`），以及 FastAPI 自带的 `/openapi.json`、`/docs`、`/redoc`（只有路由的形状，没有数据；要不要关由 settings 159 定）。
+- 浏览器：页面的接口和事件流也在 `/api` 下，而浏览器发不了 bearer 请求头，所以在 settings 159（Sign in with Slack，没接 Slack 时用管理令牌登录、会话 Cookie）合入之前，受令牌保护的服务器只能用 curl 等带请求头的客户端调用。登录的配置**见后续**。
+
+## Docker 套接字
+
+Compose 把宿主机的 `/var/run/docker.sock` 挂进 data-agent 容器，data-agent 经它给每次运行起一个沙箱容器（ADR-0011）。
+
+**挂套接字等于把宿主机的 Docker 交给 data-agent 容器，也就等于宿主机的 root 权限**：容器里的进程能起任意容器、挂宿主机的任意路径。所以：
+
+- 只在专门跑 data-agent 的机器上这样部署，不和别的服务共用。
+- data-agent 容器以非 root 用户（uid 10001）运行，用 `group_add`（`DOCKER_GID`）拿到套接字的组权限，不用 root。
+- 沙箱容器本身不挂套接字、不带凭据、默认没有网络（`--network none`，连 DNS 都没有）。
+
+组 id 按宿主机取：
+
+- **Linux**：`stat -c %g /var/run/docker.sock`，通常是 `docker` 组的 gid，各机器不同。
+- **colima（Mac）**：套接字在 colima 的 VM 里，要在 VM 里看：`docker run --rm -v /var/run/docker.sock:/s python:3.12-slim stat -c %g /s`（152 实测是 991）。
+- rootless Docker 的套接字在 `$XDG_RUNTIME_DIR/docker.sock`，没有实测。
+
+## 持久目录
+
+data-agent 容器把宿主机目录 `DATA_AGENT_DIR` 以**同一路径**挂进来（`/srv/data-agent:/srv/data-agent`），不用命名卷。原因（152 实测）：data-agent 经套接字发出的 `docker run --mount type=bind,source=<路径>` 由宿主机的 Docker 解析，所以沙箱要挂的目录必须在宿主机上就是这个路径。容器里的路径和宿主机不同、或者放在命名卷里，起沙箱都会失败（`bind source path does not exist`）。
+
+目录里放：
+
+| 路径 | 内容 |
+| --- | --- |
+| `config.toml` | 配置文件（从 `deploy/config.example.toml` 复制） |
+| `runs/` | `[server].runs_dir`：每次运行的事件记录和工作区 `runs/<id>/workspace/`（沙箱挂的就是它）、对话；设置库（settings 158 合入后）也放这个目录下，同一个挂载 |
+| `cache/` | 值字典缓存 |
+| 数据源的文件 | DuckDB 文件、`dbt_project`、`[sources.*].docs`（沙箱只读挂 docs，所以 docs 也必须在这个目录下） |
+
+规则：
+
+- `runs_dir` 不能是 `DATA_AGENT_DIR` 本身，也不能和任何 `dbt_project`、docs 目录互相包含（启动时拒绝；复制 dbt 项目时会把运行目录复制进自己）。数据源的目录和 `runs/` 并列。
+- 只在 data-agent 一侧读的文件（DuckDB 文件、模型配置）不受同路径的限制，放在这里只是为了一起持久保存。
+- **Linux**：目录要让 uid 10001 可写（`chown -R 10001:10001 /srv/data-agent`）。沙箱以同一个 uid 运行，它在工作区里写的文件也属于 10001。
+- **colima（Mac）**：colima 只把 `$HOME` 以同一路径共享进 VM，`DATA_AGENT_DIR` 要放在 `$HOME` 下（如 `$HOME/data-agent`），配置里的路径跟着改。virtiofs 会映射所有权，不用 `chown`。
+
+备份：停服务后复制整个目录，`docker compose -f deploy/docker-compose.yml stop`，`cp -a /srv/data-agent <备份位置>`，再 `start`。设置库的备份（复制库文件）、启动时的自动迁移、首次启动用 `config.toml` 播种：**见后续**（settings 158）。
+
+## 沙箱
+
+- 沙箱镜像 `data-agent-sandbox` 由 Compose 构建（`sandbox-image/Dockerfile`），`docker compose build` 时一起构建。也可以单独 `make sandbox-image`。
+- 每次运行一个沙箱容器，名字以 `data-agent-sandbox-` 开头，运行结束时删掉；最多活 24 小时，到时自己退出删除（兜底没人清的容器）。
+- Skill 在起容器时用 tar 复制进沙箱、只读；宿主机上不需要 Skill 目录。沙箱以 data-agent 的用户（10001）运行。data-agent 以 root 运行时沙箱也是 root，能改它那份 Skill 副本（只是这次运行自己的），所以镜像以非 root 运行；不要用 `user: root` 覆盖。
+- **每个实例一个 hostname**：沙箱容器带起它的实例的 hostname（标签 `data-agent.sandbox.instance`）和开机 id，每个实例只清理自己留下的孤儿沙箱。同一个 Docker 上跑两个 hostname 相同的实例，会互相删掉对方正在用的沙箱。Compose 固定了 `hostname`；第二个实例要设不同的 `DATA_AGENT_HOSTNAME`（以及不同的 `DATA_AGENT_DIR`、`DATA_AGENT_PORT` 和 `-p` 项目名）。
+- **163 之前的旧沙箱容器**要手动删一次：它们没有 instance 标签，现在的版本不会清理它们。先列出来，确认 instance 一栏为空的就是：
+
+  ```bash
+  docker ps -a --filter label=data-agent.sandbox.run \
+    --format '{{.ID}}  {{.Names}}  instance={{.Label "data-agent.sandbox.instance"}}  {{.Status}}'
+  docker rm -f <上面 instance 为空的 ID>
+  ```
+
+- 联网时沙箱走 Docker 默认的 bridge 网络，不在 Compose 的网络里，连不到 Compose 里的其他服务（未实测）。
+
+## cloud 下的收紧
+
+照 cloud-deploy 153 合入的行为（括号里是真实的报错或响应）：
+
+- **联网默认关**：网页、对话、IM 的运行都没有 WebSearch、WebFetch，沙箱没有网络。配置文件写 `[sandbox].network = true` 可以打开；`data-agent web --network` 和 `run --network` 在 cloud 下都拒绝，只能在文件里开（`server.mode = "cloud" holds sandbox.network at false: a single run cannot change it on the command line; set it in a config file`）。
+- **单次运行不能超过配置**：联网关着时，网页或 API 请求 `network: true` 得到 409（`this server's runs have no network (no WebSearch or WebFetch, no network in the sandbox): it was started with --no-network or its config turns the network off ([sandbox].network; off in cloud mode unless a config file sets it true); send the request without it`）。不会悄悄改成不联网。网页的联网勾选框现在默认勾上，要先取消再提交（表单默认值跟随服务器配置归 settings 160）。
+- **dbt 只写临时 schema**：`policy.dbt_target` 锁成 `scratch`，每次运行写自己的 `da_run_<run id>`；命令行 `--dbt-target task` 拒绝。配置文件写 `[policy].dbt_target = "task"` 会解开这把锁（只给评测用，部署不要写）。
+- **沙箱只能是 Docker**：`[sandbox].backend = "local"`、`run --sandbox local`、`mcp-server --sandbox local` 都拒绝（`sandbox.backend = "local" is refused in cloud mode ...: cloud runs the sandbox backend in docker only`）。
+- **启动检查**：监听非本机地址没设 `DATA_AGENT_ADMIN_TOKEN`、配置引用的 `${VAR}` 缺一个、IM 的 `allowed_users` 为空，都拒绝启动并说明原因。`DATA_AGENT_MODE` 取值不对：`environment: DATA_AGENT_MODE: must be one of local, cloud`。
+- **模型端点**：单次运行（表单、命令行）改不了端点，只用配置文件和 `DATA_AGENT_BASE_URL`。
+
+## 升级
+
+```bash
+git pull                                              # 或换到要部署的提交
+docker compose -f deploy/docker-compose.yml build     # 两个镜像都重建
+docker compose -f deploy/docker-compose.yml up -d     # 重建并重启 data-agent；持久目录不动
+docker image prune                                    # 可选：删掉旧镜像留下的无标签层
+```
+
+- 持久目录（运行记录、缓存、配置）留在宿主机上，升级不碰它。升级前先按"持久目录"的办法备份。
+- 正在跑的运行会随旧容器停掉；升级前在页面或 `/api/runs` 确认没有在跑的运行。
+- 设置库的自动迁移、升级前复制库文件备份：**见后续**（settings 158）。
+
+## 已知限制
+
+- 镜像里的 `BUILD_COMMIT` 是 `unknown`：构建上下文不带 `.git`，运行的 `version` 事件里没有提交号。
+- 镜像里没有 `git`：上下文从 git 拉（cloud-deploy 154）合入时要加上。
+- data-agent 不做 TLS，公网访问要自己放反向代理。
+- 没有多机部署、Kubernetes / Helm、托管 secret 管理器（spec Out of Scope）；密钥只从环境变量来。

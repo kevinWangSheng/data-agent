@@ -1,0 +1,46 @@
+# data-agent's config file in the Compose example (ticket 155; docs/deploy.md). Copy it to
+# $DATA_AGENT_DIR/config.toml (default /srv/data-agent/config.toml). The container reads this file
+# only (DATA_AGENT_CONFIG). Paths are absolute and under DATA_AGENT_DIR, the directory bound at
+# the same path inside the container; a path may not hold a ${VAR} reference. Secrets are never
+# written here: a key that holds one is a ${VAR} reference, and a source or an IM token names
+# its variable. The variables' values go in the env file (deploy/data-agent.env).
+#
+# The mode is cloud from the Compose file (DATA_AGENT_MODE); `mode = "cloud"` here does the same.
+
+[server]
+# Every address, so the published port reaches it; this needs DATA_AGENT_ADMIN_TOKEN set.
+host = "0.0.0.0"
+port = 8765
+# Not DATA_AGENT_DIR itself: a source's dbt_project or docs goes beside runs/, never inside it.
+# The settings database (when that lands) sits in this same directory, on the same bind.
+runs_dir = "/srv/data-agent/runs"
+
+# A Postgres source: `env` names the variable holding its connection string.
+[sources.warehouse]
+kind = "postgres"
+env = "DATA_AGENT_WAREHOUSE_URL"
+description = "The warehouse"
+
+# A DuckDB source, with a dbt project for dbt tasks and docs the agent may read. Each directory
+# must exist, under DATA_AGENT_DIR and outside runs_dir (the sandbox mounts the docs from the
+# host).
+# [sources.shop]
+# kind = "duckdb"
+# path = "/srv/data-agent/data/shop_dbt/shop.duckdb"
+# dbt_project = "/srv/data-agent/data/shop_dbt"
+# docs = "/srv/data-agent/docs/shop"
+
+# Cloud runs have no network unless a config file turns it on.
+# [sandbox]
+# network = true
+
+# A Slack bot in the same process (Socket Mode: no public address). Each variable's name starts
+# with DATA_AGENT_SLACK_; an empty allowed_users list stops the server from starting.
+# [im.slack]
+# bot_token_env = "DATA_AGENT_SLACK_BOT_TOKEN"
+# app_token_env = "DATA_AGENT_SLACK_APP_TOKEN"
+# allowed_users = ["U012ABCDEF"]
+
+# Traces to Langfuse; the keys come from DATA_AGENT_LANGFUSE_PUBLIC_KEY / _SECRET_KEY.
+# [trace]
+# base_url = "https://langfuse.example"

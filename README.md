@@ -126,6 +126,9 @@ leave the machine through its code or a web request. Runs from the page always u
 sandbox, and a dbt run writes only to a schema of its own (`da_run_<run id>`), never the project's
 production schemas.
 
+To run it on a server with Docker Compose (cloud mode: an admin token, no network by default), see
+[docs/deploy.md](docs/deploy.md).
+
 ### Slack
 
 An `[im.slack]` table in the config file also starts a Slack bot in the `data-agent web` process. The bot uses Socket Mode,
