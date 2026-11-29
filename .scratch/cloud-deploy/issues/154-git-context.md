@@ -1,6 +1,6 @@
 # 154 — 上下文从 git：git 地址 → 本地路径（浅克隆、`[server].refresh`、原子切换、失败回退）
 
-Status: in-review
+Status: in-progress
 Blocked by: product-config 143, product-config 147, product-config 148, 151, 152
 Spec: ../spec.md（Implementation Decisions"上下文从 git"）；决定：`.scratch/product-config/decisions.md` Q8"git 来源"
 Claimed by: claude-code (opus 5.5), 2026-11-28
@@ -219,3 +219,5 @@ Branch: worktree-154-git-context
     5. `data-agent run`，第二个键的路径不存在：`<R>/c1.toml: instructions.files: git pull of …: no missing.md in it`，点名对的键。
     6. `data-agent run` 拉取后，在"没有数据源"那一步退出，`~/.data-agent/cache/git` 是空的。另用一个包装脚本打出了运行中的拉取目录：`pulled into: <R>/.data-agent/cache/git/repo-main-…/20261129T022907-d6be5384 exists: True`；退出后为空：`cache at exit (after discard): []`。
 - 2026-11-28（主会话）：仓库内的悬空链接放行（指到检出目录外的照旧拒绝），接受。
+- 2026-11-28（主会话）：退回第 1 轮核查：CI 绿（`0c413ba`）；Codex 1 条新 P2（P1 是已修的旧意见）。**退回（第 2 轮，最后一轮）：在原分支 `worktree-154-git-context` 上接着修**：
+  1. **刷新不查路径的类型**（`src/data_agent/web/app.py:118` 附近、`git_sources.check_paths`）：仓库更新把 `docs` 目录换成普通文件、或把 `instructions.files` 的文件换成目录时，`check_paths()` 只查存在、`resolve_git()`/`config_sources()` 都不查类型，刷新被接受；服务器空闲时 `git.prune()` 删掉上一次能用的检出，之后的运行在 `check_context()` 失败，没有照"拉失败时继续用上一次"。按键查类型（`skills.dirs`、`sources.*.docs` 要目录，`instructions.files` 要文件），首次拉取、刷新、重启沿用旧拉取三条路径都查；刷新时不合格就不发布、保留上一次的检出、记 ERROR。配修复前会失败的单元测试（docs 变文件、说明文件变目录）。
