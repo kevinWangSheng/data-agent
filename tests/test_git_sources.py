@@ -864,6 +864,32 @@ def test_the_layers_over_a_pulled_config_get_its_paths(repo: Repo, tmp_path: Pat
     assert layered.git["skills.dirs"] == [repo.value()]
 
 
+def test_the_files_git_values_win_over_the_seeded_copies_in_the_store(
+    repo: Repo, tmp_path: Path
+) -> None:
+    """decisions.md "主会话定" 15: a git value is the files' always. The store was seeded with
+    `@main`; the files now name another ref, and the run gets that ref's pull, with no
+    mismatch noted (the seeded copy is ignored, not set against the files)."""
+    first = write_config(tmp_path, f'[skills]\ndirs = ["{repo.value()}"]\n')
+    (tmp_path / "runs").mkdir()
+    store = seeded_store(repo, tmp_path, load_effective_config([first], {}, {}))
+    git("checkout", "-q", "-b", "next", cwd=repo.path)
+    repo.commit({"skills/demo/SKILL.md": "v-next"})
+    git("checkout", "-q", "main", cwd=repo.path)
+    changed = write_config(tmp_path, f'[skills]\ndirs = ["{repo.value(ref="next")}"]\n')
+    git_sources = sources(tmp_path)
+    pulled = resolve_git(load_effective_config([changed], {}, {}), git_sources.resolve)
+    settings = resolve(pulled, store)
+    assert settings.mismatches == ()
+    layered = with_pulls(settings.config, pulled)
+    [path] = layered.raw["skills.dirs"]
+    assert path == git_sources.resolve(repo.value(ref="next"))
+    assert (Path(path) / "demo" / "SKILL.md").read_text() == "v-next"
+    assert layered.git["skills.dirs"] == [repo.value(ref="next")]
+    # The store keeps its seed as it is.
+    assert store.overrides("org")["skills.dirs"] == [repo.value()]
+
+
 @pytest.mark.parametrize(
     ("key", "value"),
     [
@@ -995,7 +1021,8 @@ def test_config_show_with_a_store_gives_the_servers_pull(
     seeded_store(repo, tmp_path, load_effective_config([path], {}, {}))
     local = GitSources(server_root(runs), dict(os.environ)).resolve(value)
     shown = support.run_cli(capsys, ["config", "show", "--config", str(path)])
-    assert f'skills.dirs = ["{local}"]  # org (git: ["{value}"], pulled by the server)' in (
+    # The files' value, not the org layer's seeded copy (decisions.md "主会话定" 15).
+    assert f'skills.dirs = ["{local}"]  # {path} (git: ["{value}"], pulled by the server)' in (
         shown.stdout
     )
     assert "disagree" not in shown.stdout
@@ -1067,6 +1094,37 @@ def test_a_run_whose_store_was_seeded_from_its_git_values_reads_their_pull(
     assert isinstance(texts, list), f"the probe failed: {texts!r}"
     assert (USER_SKILLS / "acme-sql" / "SKILL.md").read_text() in texts
     assert "GIT-NOTE" in support.system_prompt_of(session.options)
+
+
+def test_a_run_reads_the_pull_of_the_files_git_ref_changed_after_the_seed(
+    run_repo: Repo,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """decisions.md "主会话定" 15: the files changed a git value's ref after the store was
+    seeded; the run reads the new ref's pull, without `use_file`."""
+    home = support.fake_home(tmp_path)
+    capture = support.stop_sessions(monkeypatch, home)
+    capture.probe = skill_texts
+    monkeypatch.setattr(cli.atexit, "register", lambda function: None)
+    db = tmp_path / "settings.sqlite"
+
+    def config_at(ref: str) -> Path:
+        return write_config(
+            tmp_path,
+            f'[instructions]\nfiles = ["{run_repo.value(ref=ref, path="team/notes.md")}"]\n\n'
+            f'[server]\ndb_path = "{db}"\n',
+        )
+
+    open_store(db, load_effective_config([config_at("main")], {}, {}))
+    git("checkout", "-q", "-b", "next", cwd=run_repo.path)
+    run_repo.commit({"team/notes.md": "NEXT-NOTE"})
+    git("checkout", "-q", "main", cwd=run_repo.path)
+    argv, _ = support.query_args(tmp_path / "run", "--config", str(config_at("next")))
+    session = support.assert_session(support.run_cli(capsys, argv), capture)
+    prompt = support.system_prompt_of(session.options)
+    assert "NEXT-NOTE" in prompt and "GIT-NOTE" not in prompt
 
 
 def test_the_app_pulls_again_at_the_refresh_interval_while_it_serves(

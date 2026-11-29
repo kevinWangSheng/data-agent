@@ -992,10 +992,10 @@ def resolve_git(config: EffectiveConfig, resolve: Callable[[str], str | None]) -
 def with_pulls(config: EffectiveConfig, pulled: EffectiveConfig) -> EffectiveConfig:
     """`config`, the settings store's layers over `pulled` (`settings.resolve`), with each git
     value `pulled` has pulled replaced by that pull's path (`resolve_git`), and its git values
-    as written kept in `git` for `config show`. The store holds git values as written (its org
-    layer is seeded from the files, `file_value`), never a pull's path, which a refresh
-    replaces; so a layer's git value gets the path of the latest pull here. A git value
-    `pulled` has none of stays as written; a key still holding `pulled`'s paths keeps them."""
+    as written kept in `git` for `config show`. `resolve` ignores the store's git values (the
+    copies its org layer was seeded with, `file_value`; decisions.md "主会话定" 15), so a git key
+    holds the files' value: `pulled`'s paths, which keep their git values as written here. A
+    git value `pulled` has none of stays as written."""
     paths = {
         item: path
         for key, written in pulled.git.items()
