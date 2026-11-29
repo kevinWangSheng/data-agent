@@ -195,3 +195,9 @@ Branch: worktree-160-settings-page
   2. After 161 merges: in Slack, `@bot !configure`; the link should open that channel's settings directly.
   3. On cloud with the network not turned on, the form's network box starts unticked and is disabled. To see the 409, use the chat page: tick the network toggle and send a message. Screenshot both into Comments.
 - 2026-11-28（主会话）：实现者自定 1–10 接受（`decisions.md`"主会话定"第 19 条）；"162 之前"比第 16 条写的更严（cloud 配了 `[im.slack]` 就强制 Slack 登录，162 前 cloud 部署整个不能跑 Slack bot），第 16 条已改、删那段写进 162 验收标准。前端部分另派上下文干净的 Opus 审。
+- 2026-11-28（主会话）：前端由上下文干净的 Opus 子 agent 审（`cf2cdc8`）：无 must-fix；字段、401/返回地址、层切换竞态、Reset 与空列表、锁定与部署标签、网络框默认、安全（无 token 存储、无 innerHTML）都对。退回第 1 轮要修的前端项（等 Codex 一起）：
+  1. **should-fix**：`web/src/settings-page/SettingsPage.tsx:248` 的 `useEffect(() => setText(editText(row.value)), [row.value])`：每次保存的回应都是新 JSON，列表值每次是新数组，保存任何键都会冲掉列表行（如 `chat.sources`）未保存的编辑。依赖改成 `editText(row.value)`（字符串）；配测试。
+  2. **should-fix**：`web/src/local/NewRun.tsx:123-137` 网络框现在跟随生效设置，标签还写 "(off on this server)"、`askedNetwork`/`NetworkBox` 注释还说"服务器的开关"；改成如 "(off in the settings here)"，注释同改。
+  3. 可访问性（顺手）：每行的 Save/Reset 加 `aria-label`（含键名）；只读原因不只放 `title`（屏幕阅读器读不到），在行内给可见或 `sr-only` 文字；锁图标加 `role="img"`。
+  4. 历史时间标 UTC（`SettingsPage.tsx:362` 截掉了 `+00:00`）。
+  5. 可选：放弃的 Slack 登录留下的返回地址，在 `/api/me` 成功时清掉（`LoginPage.tsx:73`、`App.tsx:71-75`）；`Conversation.dom.test.ts` 那条 `act(...)` 警告包进 `await act(async …)`。
