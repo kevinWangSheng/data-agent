@@ -50,12 +50,14 @@ from data_agent.config import (
     parts_of,
 )
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 ORG = "org"
 # The writer of the org layer's seed: the config files, not a person.
 SEED_USER = "config:files"
 # How long a write waits for another's lock before it gives up (sqlite's busy timeout).
 LOCK_TIMEOUT_SECONDS = 30.0
+# Run ids per statement of `Store.run_entries`, below sqlite's parameter limit (999 before 3.32).
+RUN_IDS_PER_QUERY = 500
 
 # Version n's statements, run in order to bring a file from n - 1 to n.
 MIGRATIONS: dict[int, tuple[str, ...]] = {
@@ -85,6 +87,10 @@ MIGRATIONS: dict[int, tuple[str, ...]] = {
         # A thread's overrides from its messages (S4: they hold for the thread until changed;
         # ticket 161), as a JSON object of dotted keys.
         "ALTER TABLE sessions ADD COLUMN overrides TEXT",
+    ),
+    4: (
+        # A thread's runs found without reading the whole table (`Store.session`; ticket 162).
+        "CREATE INDEX session_runs_by_thread ON session_runs (thread)",
     ),
 }
 assert sorted(MIGRATIONS) == list(range(1, SCHEMA_VERSION + 1))
@@ -530,6 +536,25 @@ class Store:
             return None
         in_channel = session.scope is not None and parse_scope(session.scope).kind == "channel"
         return RunEntry(session.thread, session.scope if in_channel else None, session.owner)
+
+    def run_entries(self, run_ids: Sequence[str]) -> dict[str, RunEntry | None]:
+        """Each run's entry (`run_entry`), read in one go: a join of each run with its thread,
+        `RUN_IDS_PER_QUERY` ids a statement, no thread's other runs read (ticket 162's lists)."""
+        ids = list(dict.fromkeys(run_ids))
+        entries: dict[str, RunEntry | None] = dict.fromkeys(ids)
+        with self.reading() as con:
+            for start in range(0, len(ids), RUN_IDS_PER_QUERY):
+                chunk = ids[start : start + RUN_IDS_PER_QUERY]
+                rows = con.execute(
+                    "SELECT r.run_id, s.thread, s.scope, s.owner FROM session_runs AS r "
+                    "JOIN sessions AS s ON s.thread = r.thread "
+                    f"WHERE r.run_id IN ({', '.join('?' * len(chunk))})",
+                    chunk,
+                ).fetchall()
+                for run_id, thread, scope, owner in rows:
+                    in_channel = scope is not None and parse_scope(scope).kind == "channel"
+                    entries[run_id] = RunEntry(thread, scope if in_channel else None, owner)
+        return entries
 
     # --- The change records, in order (ticket 161 announces a channel's) ---
 

@@ -313,7 +313,7 @@ def test_version_3_adds_a_thread_s_overrides_and_keeps_its_sessions(tmp_path: Pa
     old.record_session("slack:C1:1.0", scope=CHANNEL, workspace=WORKSPACE)
     old.add_session_run("slack:C1:1.0", "run-1")
     upgraded = open_store(db, config)
-    assert user_version(db) == SCHEMA_VERSION == 3
+    assert user_version(db) == SCHEMA_VERSION >= 3
     session = upgraded.session("slack:C1:1.0")
     assert session is not None
     assert (session.runs, dict(session.overrides)) == (("run-1",), {})
@@ -381,3 +381,61 @@ def test_the_changes_after_one_are_read_in_order_by_scope_prefix(tmp_path: Path)
     assert [(change.before, change.after) for _, change in mine] == [(None, "A"), ("A", None)]
     assert store.changes_after(mine[-1][0], "channel:slack:T1:") == []
     assert store.last_change() == every[-1][0]
+
+
+def indexes(path: Path, table: str) -> dict[str, list[str]]:
+    with sqlite3.connect(path) as con:
+        names = [row[1] for row in con.execute(f"PRAGMA index_list({table})")]
+        return {
+            name: [row[2] for row in con.execute(f"PRAGMA index_info({name})")] for name in names
+        }
+
+
+def test_version_4_indexes_a_thread_s_runs_and_keeps_them(tmp_path: Path) -> None:
+    db = tmp_path / "settings.sqlite"
+    config = config_of(tmp_path)
+    old = open_store(db, config, version=3)
+    old.record_run("run-1", thread="slack:C1:1.0", channel=CHANNEL, owner=None)
+    assert ["thread"] not in indexes(db, "session_runs").values()
+    upgraded = open_store(db, config)
+    assert user_version(db) == SCHEMA_VERSION >= 4
+    assert ["thread"] in indexes(db, "session_runs").values()
+    session = upgraded.session("slack:C1:1.0")
+    assert session is not None and session.runs == ("run-1",)
+    assert upgraded.run_entries(["run-1"]) == {"run-1": upgraded.run_entry("run-1")}
+
+
+def test_the_entries_of_many_runs_are_each_run_s_entry(tmp_path: Path) -> None:
+    store = open_store(tmp_path / "s.sqlite", config_of(tmp_path))
+    store.record_run("run-1", thread="slack:C1:1.0", channel=CHANNEL, owner=None)
+    store.record_run("run-2", thread="slack:C1:1.0", channel=CHANNEL, owner=None)
+    store.record_run("run-3", thread="slack:D1:", channel=None, owner=USER, workspace=WORKSPACE)
+    store.record_run("run-4", thread="web:run-4:", channel=None, owner=None)
+    # More ids than one statement takes parameters (sqlite's limit), unknown ones among them.
+    ids = ["run-1", "run-2", "run-3", "run-4", "run-9"] + [f"old-{n}" for n in range(40_000)]
+    entries = store.run_entries(ids)
+    assert entries == {run_id: store.run_entry(run_id) for run_id in ids}
+    assert entries["run-3"] is not None and entries["run-3"].owner == USER
+    assert entries["run-9"] is None
+    assert store.run_entries([]) == {}
+
+
+def test_the_entries_of_many_runs_take_one_read_and_no_thread_history(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = open_store(tmp_path / "s.sqlite", config_of(tmp_path))
+    for n in range(50):
+        store.record_run(f"run-{n}", thread=f"slack:C1:{n}.0", channel=CHANNEL, owner=None)
+    statements: list[str] = []
+    connect = store.connect
+
+    def traced() -> sqlite3.Connection:
+        con = connect()
+        con.set_trace_callback(statements.append)
+        return con
+
+    monkeypatch.setattr(store, "connect", traced)
+    store.run_entries([f"run-{n}" for n in range(50)])
+    selects = [s for s in statements if s.lstrip().upper().startswith("SELECT")]
+    assert len(selects) == 1, selects
+    assert "ORDER BY rowid" not in selects[0]

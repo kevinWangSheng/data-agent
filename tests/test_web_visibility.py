@@ -309,3 +309,25 @@ def test_an_unknown_id_is_still_404(world: World) -> None:
     assert alice.get("/api/runs/nope/events").status_code == 404
     assert alice.get("/api/conversations/nope").status_code == 404
     assert alice.post("/api/conversations/nope/messages", json={"text": "x"}).status_code == 404
+
+
+def test_the_run_list_reads_the_index_once_not_run_by_run(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[list[str]] = []
+    run_entries = world.store.run_entries
+
+    def counted(run_ids: Sequence[str]) -> dict[str, RunEntry | None]:
+        calls.append(list(run_ids))
+        return run_entries(run_ids)
+
+    def one_by_one(run_id: str) -> RunEntry | None:
+        raise AssertionError(f"run_entry({run_id!r}) called for the list")
+
+    monkeypatch.setattr(world.store, "run_entries", counted)
+    monkeypatch.setattr(world.store, "run_entry", one_by_one)
+    listed = world.client(person(ALICE)).get("/api/runs")
+    assert listed.status_code == 200
+    assert {row["id"] for row in listed.json()} == {CHANNEL_RUN, DIRECT_RUN}
+    assert len(calls) == 1
+    assert set(calls[0]) == {CHANNEL_RUN, DIRECT_RUN, TELEGRAM_RUN, UNKNOWN_RUN}

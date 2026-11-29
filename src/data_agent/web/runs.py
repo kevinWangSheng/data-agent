@@ -10,7 +10,7 @@ without a `result` event. It lists the run before the event file exists and ends
 writes its `result`.
 
 Who may look at a run (`Viewing`, settings ticket 162, decisions.md S8 and details 4, 5, 15, 18)
-is read from the session index of the settings store (`Store.run_entry`): a chat platform's turn
+is read from the session index of the settings store (`Store.run_entries`): a chat platform's turn
 there is written by the IM adapter (ticket 161), a web run and a web conversation by the launcher
 and `Conversations` as they start (`web_thread`).
 """
@@ -71,9 +71,10 @@ class Viewing:
         self.access = access
 
     def entries(self, run_ids: Iterable[str]) -> dict[str, RunEntry | None]:
-        """Each run's entry in the session index; None for a run it does not know."""
-        store = self.store
-        return {run_id: None if store is None else store.run_entry(run_id) for run_id in run_ids}
+        """Each run's entry in the session index, read in one go (`Store.run_entries`); None for a
+        run it does not know."""
+        ids = list(run_ids)
+        return dict.fromkeys(ids) if self.store is None else self.store.run_entries(ids)
 
     def conversation_entry(self, conversation: str) -> RunEntry | None:
         """The entry the web conversation `conversation` got when it was made (before any turn);
