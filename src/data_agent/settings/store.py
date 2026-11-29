@@ -50,12 +50,15 @@ from data_agent.config import (
     parts_of,
 )
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 ORG = "org"
 # The writer of the org layer's seed: the config files, not a person.
 SEED_USER = "config:files"
 # How long a write waits for another's lock before it gives up (sqlite's busy timeout).
 LOCK_TIMEOUT_SECONDS = 30.0
+# Ids per statement of `Store.run_entries` and `Store.thread_entries`, below sqlite's parameter
+# limit (999 before 3.32).
+RUN_IDS_PER_QUERY = 500
 
 # Version n's statements, run in order to bring a file from n - 1 to n.
 MIGRATIONS: dict[int, tuple[str, ...]] = {
@@ -85,6 +88,10 @@ MIGRATIONS: dict[int, tuple[str, ...]] = {
         # A thread's overrides from its messages (S4: they hold for the thread until changed;
         # ticket 161), as a JSON object of dotted keys.
         "ALTER TABLE sessions ADD COLUMN overrides TEXT",
+    ),
+    4: (
+        # A thread's runs found without reading the whole table (`Store.session`; ticket 162).
+        "CREATE INDEX session_runs_by_thread ON session_runs (thread)",
     ),
 }
 assert sorted(MIGRATIONS) == list(range(1, SCHEMA_VERSION + 1))
@@ -183,6 +190,12 @@ def parse_scope(scope: str) -> Scope:
 
 
 # --- Values -------------------------------------------------------------------------------------
+
+
+def entry_of(thread: str, scope: str | None, owner: str | None) -> RunEntry:
+    """A run's entry from its thread's row: the scope is the channel when it is a channel's."""
+    in_channel = scope is not None and parse_scope(scope).kind == "channel"
+    return RunEntry(thread, scope if in_channel else None, owner)
 
 
 def is_secret(key: str) -> bool:
@@ -528,8 +541,42 @@ class Store:
         session = self.session_of_run(run_id)
         if session is None:
             return None
-        in_channel = session.scope is not None and parse_scope(session.scope).kind == "channel"
-        return RunEntry(session.thread, session.scope if in_channel else None, session.owner)
+        return entry_of(session.thread, session.scope, session.owner)
+
+    def run_entries(self, run_ids: Sequence[str]) -> dict[str, RunEntry | None]:
+        """Each run's entry (`run_entry`), read in one go: a join of each run with its thread,
+        `RUN_IDS_PER_QUERY` ids a statement, no thread's other runs read (ticket 162's lists)."""
+        ids = list(dict.fromkeys(run_ids))
+        entries: dict[str, RunEntry | None] = dict.fromkeys(ids)
+        with self.reading() as con:
+            for start in range(0, len(ids), RUN_IDS_PER_QUERY):
+                chunk = ids[start : start + RUN_IDS_PER_QUERY]
+                rows = con.execute(
+                    "SELECT r.run_id, s.thread, s.scope, s.owner FROM session_runs AS r "
+                    "JOIN sessions AS s ON s.thread = r.thread "
+                    f"WHERE r.run_id IN ({', '.join('?' * len(chunk))})",
+                    chunk,
+                ).fetchall()
+                for run_id, thread, scope, owner in rows:
+                    entries[run_id] = entry_of(thread, scope, owner)
+        return entries
+
+    def thread_entries(self, threads: Sequence[str]) -> dict[str, RunEntry | None]:
+        """Each thread's entry as its runs would have it (`run_entries`), read in one go from the
+        threads alone, none of their runs read; None for a thread the index does not have."""
+        names = list(dict.fromkeys(threads))
+        entries: dict[str, RunEntry | None] = dict.fromkeys(names)
+        with self.reading() as con:
+            for start in range(0, len(names), RUN_IDS_PER_QUERY):
+                chunk = names[start : start + RUN_IDS_PER_QUERY]
+                rows = con.execute(
+                    "SELECT thread, scope, owner FROM sessions "
+                    f"WHERE thread IN ({', '.join('?' * len(chunk))})",
+                    chunk,
+                ).fetchall()
+                for thread, scope, owner in rows:
+                    entries[thread] = entry_of(thread, scope, owner)
+        return entries
 
     # --- The change records, in order (ticket 161 announces a channel's) ---
 

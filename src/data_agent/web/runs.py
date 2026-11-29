@@ -8,15 +8,26 @@ A run this server started also has `web-run.json` (data_agent.web.launcher): its
 with `status` "running" until the process exits, then "cancelled" or "failure" when it exits
 without a `result` event. It lists the run before the event file exists and ends a run that never
 writes its `result`.
+
+Who may look at a run (`Viewing`, settings ticket 162, decisions.md S8 and details 4, 5, 15, 18)
+is read from the session index of the settings store (`Store.run_entries`): a chat platform's turn
+there is written by the IM adapter (ticket 161), a web run and a web conversation by the launcher
+and `Conversations` as they start (`web_thread`).
 """
 
 import json
 import logging
 import os
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any
+
+from anyio import to_thread
+
+from data_agent.settings.access import ROLE_PLATFORMS, Access, Identity
+from data_agent.settings.store import RunEntry, SettingsError, Store, parse_scope
 
 # The header events (`version`, `task`, `status`, ...) come first; a summary reads this many lines.
 HEAD_LINES = 8
@@ -26,7 +37,97 @@ RECORD = "web-run.json"
 # The conversations' directory (data_agent.web.conversations), not a run.
 CONVERSATIONS = "conversations"
 
+# A web run's and a web conversation's thread in the session index: `web:<id>:` (`web_thread`).
+WEB_THREAD = "web:"
+
 log = logging.getLogger(__name__)
+
+
+def web_thread(name: str) -> str:
+    """The session index's thread of the web run or web conversation `name` (settings detail
+    15), in the shape of a chat platform's (`<platform>:<chat>:<thread or ''>`)."""
+    return f"{WEB_THREAD}{name}:"
+
+
+def is_chat_platform(entry: RunEntry | None) -> bool:
+    """Whether the index has the run as a chat platform's turn (read only on the web, S8)."""
+    return entry is not None and not entry.thread.startswith(WEB_THREAD)
+
+
+class Viewing:
+    """Who may look at a run (S8), one rule for its events, the run list and the conversation
+    list (detail 4):
+
+    - an organisation admin (`Access.is_org_admin`): every run;
+    - a Slack channel's run: someone signed in from that channel's workspace who is one of its
+      members (`Access.is_member`, `conversations.members` kept 5 minutes; a Slack error is a
+      no);
+    - a direct chat's run, a web run: its owner (the user scope the index records);
+    - a Telegram or Discord channel's run, and a run the index does not know (the command line's,
+      one from before the index, every run without a store; detail 18): no one else."""
+
+    def __init__(self, store: Store | None, access: Access) -> None:
+        self.store = store
+        self.access = access
+
+    def entries(self, run_ids: Iterable[str]) -> dict[str, RunEntry | None]:
+        """Each run's entry in the session index, read in one go (`Store.run_entries`); None for a
+        run it does not know."""
+        ids = list(run_ids)
+        return dict.fromkeys(ids) if self.store is None else self.store.run_entries(ids)
+
+    def conversation_entries(self, conversations: Iterable[str]) -> dict[str, RunEntry | None]:
+        """The entry each web conversation got when it was made (before any turn), read in one go
+        (`Store.thread_entries`); None for any other conversation."""
+        names = list(conversations)
+        if self.store is None:
+            return dict.fromkeys(names)
+        entries = self.store.thread_entries([web_thread(name) for name in names])
+        return {name: entries[web_thread(name)] for name in names}
+
+    async def allows(self, person: Identity, entry: RunEntry | None) -> bool:
+        if self.access.is_org_admin(person):
+            return True
+        if entry is None or person.user is None:
+            return False
+        if entry.channel is None:
+            return entry.owner is not None and entry.owner == person.personal_scope()
+        try:
+            where = parse_scope(entry.channel)
+        except SettingsError:
+            return False
+        workspace = where.workspace_scope()
+        if where.platform not in ROLE_PLATFORMS or workspace is None:
+            return False
+        platform, _, user = person.user.partition(":")
+        if person.workspace != workspace or platform != where.platform or not user:
+            return False
+        return await self.access.is_member(workspace, where, user)
+
+    def made_on_web(self, conversation: str) -> bool:
+        """Whether the conversation was made on the web (its `web_thread` entry is there)."""
+        return self.conversation_entries([conversation])[conversation] is not None
+
+    async def visible(self, person: Identity, run_ids: Iterable[str]) -> set[str]:
+        """The ids among `run_ids` `person` may see; the index is read only for someone who is no
+        organisation admin."""
+        ids = list(run_ids)
+        if self.access.is_org_admin(person):
+            return set(ids)
+        entries = await to_thread.run_sync(self.entries, ids)
+        # One answer per channel or owner for the request: a Slack error is not kept by
+        # `Access.is_member`, so without this each of a channel's runs would ask again.
+        decided: dict[tuple[str | None, str | None], bool] = {}
+        seen: set[str] = set()
+        for run_id, entry in entries.items():
+            if entry is None:
+                continue
+            key = (entry.channel, entry.owner)
+            if key not in decided:
+                decided[key] = await self.allows(person, entry)
+            if decided[key]:
+                seen.add(run_id)
+        return seen
 
 
 @dataclass(frozen=True)

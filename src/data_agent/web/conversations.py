@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any, cast
 
 from data_agent.config import EffectiveConfig
+from data_agent.settings.access import Identity
 from data_agent.settings.resolve import Pinned, Where
 from data_agent.web.launcher import (
     SANDBOX,
@@ -35,7 +36,7 @@ from data_agent.web.launcher import (
     check_source,
     new_run_id,
 )
-from data_agent.web.runs import CONVERSATIONS, RunsDir, is_plain_name
+from data_agent.web.runs import CONVERSATIONS, RunsDir, is_plain_name, web_thread
 from data_agent.web.sources import DataSource
 
 INDEX = "conversation.json"
@@ -61,8 +62,10 @@ class Conversations:
         self.sources = list(sources)
         self.root = runs.path / CONVERSATIONS
 
-    def create(self) -> str:
-        """A new conversation with no turns; returns its id."""
+    def create(self, owner: Identity | None = None) -> str:
+        """A new conversation with no turns; returns its id. With `owner` (made on the web) and
+        a store, it is that person's in the session index from now on (`web_thread`), its turns
+        too (`send`); a chat platform's adapter passes none."""
         created_at = datetime.now(UTC)
         conversation = new_run_id(created_at)
         directory = self.root / conversation
@@ -71,6 +74,12 @@ class Conversations:
         write_index(
             directory, {"id": conversation, "created_at": created_at.isoformat(), "turns": []}
         )
+        store = self.launcher.store
+        if owner is not None and store is not None:
+            scope = owner.personal_scope()
+            store.record_session(
+                web_thread(conversation), scope=scope, workspace=owner.workspace, owner=scope
+            )
         return conversation
 
     def rows(self) -> list[dict[str, Any]]:
@@ -110,6 +119,7 @@ class Conversations:
         *,
         overrides: Mapping[str, Any] | None = None,
         pinned: Pinned | None = None,
+        owner: Identity | None = None,
     ) -> dict[str, Any]:
         """A message: a new turn when the conversation has none running, else a steer into the
         running one. Refused (409) while a run of another conversation or of the run form is
@@ -122,7 +132,10 @@ class Conversations:
         organisation's, ticket 158), resolved once for its network and its config, and only for
         a new turn: a stored value the policy refuses (400) never refuses a steer. An IM
         thread's `overrides` and what it `pinned` when it started (ticket 161) go over them
-        (`Launcher.settings`), so the turn's config file, and its `config` event, hold them."""
+        (`Launcher.settings`), so the turn's config file, and its `config` event, hold them. With
+        `owner` (a message on the web) a new turn goes into the session index under the
+        conversation's thread (`Launcher.launch`; a conversation made on the web keeps the owner
+        it was made by)."""
         if not text.strip():
             raise Refused(400, "the message is empty")
         with self.launcher.lock:
@@ -134,7 +147,7 @@ class Conversations:
                 return self.steer(index, live, text)
             settings = self.launcher.settings(where, overrides, pinned)
             online = self.launcher.network_for(network, settings)
-            return self.start_turn(index, text, online, settings)
+            return self.start_turn(index, text, online, settings, owner)
 
     def cancel(self, conversation: str) -> dict[str, Any]:
         """Stops the conversation's running turn (as the run form's cancel stops a run); returns
@@ -153,6 +166,7 @@ class Conversations:
         text: str,
         network: bool,
         settings: EffectiveConfig | None = None,
+        owner: Identity | None = None,
     ) -> dict[str, Any]:
         self.launcher.check_configured()
         settings = self.launcher.settings() if settings is None else settings
@@ -182,7 +196,7 @@ class Conversations:
                 args += ["--resume", resume]
             return args, workspace
 
-        running = self.launcher.launch(text, TASK_TYPE, prepare, index["id"])
+        running = self.launcher.launch(text, TASK_TYPE, prepare, index["id"], owner)
         running.network = network
         index["turns"].append(
             {"turn": number, "run_id": running.run_id, "message": text, "steers": []}
