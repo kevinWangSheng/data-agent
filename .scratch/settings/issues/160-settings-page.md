@@ -1,6 +1,6 @@
 # 160 — 设置页（前端为主）：分层编辑、来源标注、锁定灰显、不一致提示与覆盖、改动历史；登录页；联网勾选跟随生效设置
 
-Status: in-review
+Status: done
 Blocked by: 158, 159
 Spec: ../spec.md（Implementation Decisions"设置的两类键（S7）""作用域与权限""网页登录"；"存储与审计"的改动记录）；cloud-deploy 156 的联网默认值部分（156 已作废，并入本工单）
 Claimed by: claude-code (Opus 5.5) 2026-11-28
@@ -318,3 +318,4 @@ Branch: worktree-160-settings-page
   - Sighted users no longer get a tooltip with the read-only reason. The return allowed removing the `title`; using `aria-describedby` would have kept the tooltip.
 - 2026-11-29（主会话）：第 2 轮前端由上下文干净的 Opus 子 agent 复审（`34d1812..7540029`）：无 must-fix/should-fix；列表各情形往返成立，新测试修复前会失败；`chat.sources` 和内联 `chat.mcp` 里的空名被 422 拒绝、不存。nit：用 `mcp.file` 时空名到运行时才报错、报错里名字显示为空，进后续清单（"主会话定"第 22 条）。
 - 2026-11-29（主会话）：第 2 轮核查：CI 绿（`7540029`）；Codex 1 条新 P2（`docs/deploy.md:168` 说换管理令牌后"旧会话全部失效"，实际只让管理令牌登录的会话失效，Slack 会话要换 `DATA_AGENT_SESSION_KEY`；对照 `settings/login.py` `sign`/`verify` 属实）。本工单已用完 2 轮，文档一句由主会话在本分支直接改。
+- 2026-11-29（主会话）：CI 绿（`978959a`）。PR #169 squash 合并（`5fbaf873aa651783c97e160e74456f4430ca9876`）。Status done。部署后的真实检查见上。`docs/deploy.md` 的"162 合入前"一段由 162 合并时删。
