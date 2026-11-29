@@ -14,7 +14,7 @@ from typing import Any
 import pytest
 from harbor.models.task.task import Task
 
-from evals import livesqlbench, livesqlbench_verifier
+from evals import livesqlbench, livesqlbench_parity, livesqlbench_verifier, report
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = REPO_ROOT / "tests" / "fixtures" / "livesqlbench"
@@ -943,10 +943,15 @@ def test_the_main_image_pins_psycopg2_as_upstream_does() -> None:
 
 
 def test_parity_takes_its_dev_set_from_the_leaderboard_manifest() -> None:
-    from evals import livesqlbench_parity
-
-    leaderboard = json.loads((REPO_ROOT / "evals" / "lsb-leaderboard.json").read_text())
+    leaderboard = json.loads(report.LEADERBOARD_MANIFEST.read_text())
     dev = livesqlbench_parity.dev_set()
     assert dev == set(leaderboard["dev"])
     assert "lsb-alien_M_1" in dev  # a Lite management task is dev, not holdout
-    assert not dev & set(leaderboard["holdout"])
+
+
+def test_no_full_task_shares_its_first_32_characters_with_a_dev_task() -> None:
+    # da-remote pull judges a dev trial without result.json by `task[:32]` (evals/livesqlbench.py
+    # module docstring); two Full ids may share a prefix, a Full id and a dev id may not.
+    leaderboard = json.loads(report.LEADERBOARD_MANIFEST.read_text())
+    dev = {task[:32] for task in leaderboard["dev"]}
+    assert not {task[:32] for task in leaderboard["holdout"]} & dev

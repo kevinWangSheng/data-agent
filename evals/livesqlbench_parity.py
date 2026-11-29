@@ -67,6 +67,7 @@ from evals.livesqlbench_verifier import (
     clean_sql,
     statements,
 )
+from evals.report import LEADERBOARD_MANIFEST
 
 UPSTREAM_REPO = "https://github.com/bird-bench/livesqlbench.git"
 UPSTREAM_COMMIT = "e15cd221267e06fabfaf6a3d4a69308280ce9a7c"
@@ -403,8 +404,9 @@ def scored_tasks(root: Path, only: Sequence[str]) -> list[Path]:
 
 
 def dev_set() -> set[str]:
-    """The LSB leaderboard manifest's dev list (ticket 167): all 270 Lite tasks; Full held out."""
-    return set(json.loads((REPO_ROOT / "evals" / "lsb-leaderboard.json").read_text())["dev"])
+    """The LSB leaderboard manifest's dev list: all of Lite (query and management); Full is held
+    out."""
+    return set(json.loads(LEADERBOARD_MANIFEST.read_text())["dev"])
 
 
 @dataclass

@@ -455,14 +455,6 @@ def test_the_leaderboard_dev_list_holds_every_lite_query_task_once():
     assert len({task[:32] for task in dev}) == len(dev)
 
 
-def test_no_full_task_shares_its_first_32_characters_with_a_dev_task():
-    # da-remote pull judges a dev trial without result.json by `task[:32]` (evals/livesqlbench.py
-    # module docstring); two Full ids may share a prefix, a Full id and a dev id may not.
-    leaderboard = json.loads(LEADERBOARD.read_text())
-    dev = {task[:32] for task in leaderboard["dev"]}
-    assert not {task[:32] for task in leaderboard["holdout"]} & dev
-
-
 def test_check_dev_list_lets_old_lite_holdout_tasks_through(tmp_path: Path):
     assert OLD_LSB_HOLDOUT
     leaderboard = json.loads(LEADERBOARD.read_text())
