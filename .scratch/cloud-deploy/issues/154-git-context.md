@@ -1,10 +1,10 @@
 # 154 — 上下文从 git：git 地址 → 本地路径（浅克隆、`[server].refresh`、原子切换、失败回退）
 
-Status: ready-for-agent
+Status: in-progress
 Blocked by: product-config 143, product-config 147, product-config 148, 151, 152
 Spec: ../spec.md（Implementation Decisions"上下文从 git"）；决定：`.scratch/product-config/decisions.md` Q8"git 来源"
-Claimed by: —
-Branch: —
+Claimed by: claude-code (opus 5.5), 2026-11-28
+Branch: worktree-154-git-context
 
 ## Goal
 
@@ -95,12 +95,64 @@ Branch: —
 
 ## Ledger
 
-- Attempts: 0
-- Review rounds: 0
-- Model spend: $0 (data-agent model calls only, read from run event files; Claude Code / Codex subscription usage is not recorded)
-- Outcome: — (accepted | returned)
-- Human review minutes: — (filled by the human at merge, optional)
+- Attempts: 1
+- Review rounds: 2
+- Model spend: $0
+- Outcome: —
+- Human review minutes: —
 
 ## Comments
 
 - 2026-11-27（主会话建票）：cloud-deploy 的 git 上下文来源。等 product-config 143、本 spec 的 151 和 152 合入。本工单只把 git 地址解析成本地路径，接入由 147、148 做。克隆位置、拉取方、原子切换、`GIT_ASKPASS` 按 `decisions.md` Q8 定。
+- **2026-11-28（工单 agent，claude-code opus 5.5）**
+  - **实现**：
+    - 新模块 `src/data_agent/git_sources.py`，类 `GitSources(root, environ, token=None, keep_previous=False)`，签名照 151 契约 5。
+    - 每次拉取都是：`git init`，再 `fetch --depth 1 <url> <ref>`，再 checkout `FETCH_HEAD`。这样分支、tag、提交 id 都能拉；URL 只出现在命令行里，`.git/config` 里没有 remote。
+    - 刷新先拉到新目录，再在内存里换指针，同时把 `<clone>/current` 文件原子替换。给出去的路径都是真实目录，不用符号链接，符合 152 笔记的同名挂载方案。
+    - 令牌只经 `GIT_ASKPASS` 传：脚本放在 root 外的临时目录里，令牌放在只设给 git 子进程的环境变量里。另外加了 `-c credential.helper=`、`GIT_TERMINAL_PROMPT=0`，报错文字会把令牌替换掉。
+  - **配置层**（`config.py`）：
+    - 只有 `skills.dirs`、`instructions.files`、`sources.*.docs` 三个键能写 git 值，写错时报错点名文件和键。其他键写 git 值会被拒绝。
+    - 新增 `[server].refresh`（如 `"30s"`、`"1h"`、`"1d"`）和 `[server].git_token`（只能写成 `${VAR}`）。
+    - 新函数 `resolve_git` 把 `raw`、`values`、`text` 里的 git 值一起换成本地路径。所以网页每次运行写的配置文件里是本地路径，147、148 的代码不用改。
+  - **接线**：
+    - `data-agent web`：启动时拉到 `<runs_dir>/.cache/git`，然后清掉上一个进程留下的旧拉取。lifespan 里有一个后台任务，按 `refresh` 再拉，再拉后替换 `launcher.config` 和 `launcher.sources`。旧目录只在没有运行时删除。`launcher.py` 不在 Authority 里，所以替换是在 `app.py` 里做的。
+    - `data-agent run`（以及手动启动的 `mcp-server`）：拉一次到 `~/.data-agent/cache/git`，进程退出时删掉自己拉的目录。
+    - `config show`：不拉取，只读服务器的 `current` 文件显示本地路径；还没拉过的标 "not pulled yet"。
+  - **测试**：
+    - `uv run pytest tests/acceptance/test_cloud_git_sources.py -v`：7 passed（6 个 `TICKET_154` 测试加守门测试）。这个文件只删了 xfail 标记和它的定义。
+    - 新增 `tests/test_git_sources.py`，65 个测试，覆盖：
+      - 地址解析：分支、提交、子目录、缺 `@`、缺 `#`，以及各种非法写法。
+      - `refresh` 的取值，包括非法值。
+      - 刷新时读旧路径的线程始终看到完整的旧内容。
+      - 令牌：用一个假 git 主动调用 askpass，证明令牌确实送到了，而且不在参数、`.git/config`、root 下任何文件、日志、异常文字里。
+      - 网页刷新后，新运行拿到新路径。
+      - 端到端：一次 `data-agent run` 读到了 git 来源的 Skill 和说明文件（session 停在 SDK 处，$0）。
+  - **`make check`**（输出在 `runs/154/make-check.txt`）：ruff/basedpyright 通过；pytest 4044 passed, 3 skipped, 87 xfailed；web 465 passed；exit=0。
+  - **真实运行**（$0，本地 `file://` 仓库，`refresh = "5s"`；脚本 `runs/154/evidence.sh`，输出 `runs/154/evidence.txt`）：
+    1. 起 `uv run data-agent web --config <R>/config.toml`，`/healthz` 返回 `{"ready":true}`。`<R>/runs/.cache/git/context-main-dd38a4a4f3c9/20261129T012334-d34b726a` 下有克隆，Skill 内容是 v1。`config show` 输出：`skills.dirs = ["<R>/runs/.cache/git/…/20261129T012334-d34b726a/skills"]  # <R>/config.toml (git: ["git+file://<R>/remote/context@main#skills"], pulled by the server)`，`instructions.files` 也一样。
+    2. 再提交 v2，过了刷新间隔后切到 `…/20261129T012339-749d134d`，Skill 是 v2。v1 目录已删掉（当时没有运行）。日志：`INFO: data_agent.git_sources: pulled file://<R>/remote/context@main into …/20261129T012339-749d134d`。
+    3. 把仓库移走后，`current` 不变，内容仍是 v2。日志：`ERROR: data_agent.git_sources: git fetch of file://<R>/remote/context@main failed: fatal: '<R>/remote/context' does not appear to be a git repository; still using the previous pull`。
+  - **审查第 1 轮**（`da-review main`，输出在 `runs/154/da-review-1.txt`）有 3 条，都属实，已在 `b3f22cb` 修好并加了测试：
+    - P1：仓库里的符号链接可以指到 checkout 外面，把宿主机文件读进 prompt。现在拒绝。
+    - P2：同一个克隆的多个值，刷新时只检查了最后一个路径。现在切换前每个路径都检查。
+    - P2：任何以 `git+` 开头的字符串都被当成 git 值。现在只认那三个键。
+  - **审查第 2 轮**（`eng:code-review main`，Standards 和 Spec 两个子 agent）。修了的（`469cab7`，带测试）：
+    - Spec：服务器重启时如果第一次拉取失败，原来会直接退出。现在改成用上一个服务器留下的拉取，并写 ERROR 日志，符合"拉失败时继续用上一次的内容"。只对服务器这样做；单独的 `run` 不借用别人的拉取，那个目录随时可能被删。
+    - Standards：`git()` 找不到子命令时会抛 `StopIteration`，已改成有默认值；`items` 改名为 `as_list`；`forget` 只删本实例自己的拉取。
+  - **审查后不修的，以及理由**：
+    - `config show` 只看 `[server].runs_dir`。web 用 `--runs-dir` 启动时，它会显示 "not pulled yet"。要修得给 `config show` 加参数，超出本工单的接线范围。记为已知限制。
+    - 刷新后如果 `resolve_git` 或 `config_sources` 报错，`current` 文件和 launcher 会不一致。这只会因为路径里有逗号之类发生，而克隆路径是代码自己生成的，实际碰不到。已写错误日志。
+    - 没用 sparse-checkout，拉的是完整的单提交树：`#` 后面可以是一个文件，完整检出更简单。只多占一点磁盘。
+    - `run` 退出时删掉自己的克隆：避免 `~/.data-agent/cache/git` 无限变大，也避免并发的运行互相删目录。决定里只写了"拉一次、不刷新"。
+    - `mcp-server` 手动启动时也会拉（和 `run` 走同一条路径）。由运行启动的 `mcp-server` 拿到的配置文件里已经是本地路径，不会再拉。
+    - 网页发起的运行没有单独做端到端测试。现在有两块证据合起来覆盖：launcher 写出的配置文件里是本地路径（有测试），一次运行能读到 git 来源的 Skill 和说明文件（端到端测试）。
+    - 几条风格上的建议没改：Feature Envy（`refresh_git` 动 launcher 的状态，因为 `launcher.py` 不在 Authority 里）、clone 键是裸元组、`server_root` 太薄、几个名字。行为都对。
+    - `serve_web` 只在有 git 值时才把 `git`/`refresh_seconds` 传给 `create_app`：`tests/test_web_trace.py` 用旧签名替换了 `create_app`，而验收要求已有测试不改就通过。
+  - **要你在服务器上跑的（要联网 / 要 Docker，这台机器没跑）**：
+    1. 真实 https 仓库加令牌：在 `[server]` 里写 `git_token = "${DATA_AGENT_GIT_TOKEN}"`，再起 `data-agent web --config <cfg>`，`[skills].dirs` 写成 `git+https://github.com/<私有仓库>@main#skills`。看 `<runs_dir>/.cache/git` 下有克隆，再对 `grep -r "$DATA_AGENT_GIT_TOKEN" <runs_dir>/.cache/git` 确认没有输出，同时确认 `~/.git-credentials` 和系统钥匙串里没有存下令牌。
+    2. 沙箱挂载：在 152 的同名 bind 部署下（runs_dir 在同名挂载里），用 git 来源的 `[skills].dirs` 跑一次 docker 沙箱运行，确认 `sandbox_exec` 里能看到 `/skills` 下的 git Skill。
+- 2026-11-28（主会话）：不修的几条接受；`config show` 只看 `[server].runs_dir` 记为已知限制。主会话把 origin/main（含 163 的 Skill tar 复制）合进本分支（无冲突）后再做服务器核查。
+- 2026-11-28（主会话）：服务器核查（`2901107`，含 163，$0）：(1) 公开仓库 `git+https://github.com/octocat/Hello-World@master#README` 作 `instructions.files`，`web` 启动拉到 `<runs_dir>/.cache/git/…`，浅克隆、`.git/config` 没有 remote，`config show` 显示本地路径和"pulled by the server"；设了假的 `git_token`，克隆目录、日志、`~/.git-credentials` 里都没有它（公开仓库没触发 askpass，令牌路径只由单元测试覆盖）。(2) `git+file://` 仓库的 Skill 经 `run_plugins` 和 `DATA_AGENT_SKILL_MOUNTS` 进 Docker 沙箱：只读副本可读、脚本能跑（服务器以 root 跑，副本可写，即"主会话定"第 14 条的已知限制）。发现：单独 `run` 退出删掉拉取目录后，`~/.data-agent/cache/git/<克隆>/` 和指向已删拉取的 `current` 文件留着（`git_sources.py:282-289`），小。
+- 2026-11-28（主会话）：PR #165 CI 绿；Codex GitHub app 1 条 P1（Codex 自己复现了）。**退回（第 1 轮）：在原分支 `worktree-154-git-context` 上接着修**：
+  1. **P1：拉下来的目录里嵌套的符号链接能指到宿主机**（`src/data_agent/git_sources.py:405` 附近）：检查只 resolve 配置的那个目录本身，`#skills` 下 `skills/demo/host-data.txt` 指向检出目录外也放行；之后 `agent.packaged_skills()` 用 `shutil.copytree(..., symlinks=False)` 把链接解引用、把宿主文件复制进 agent 看得见的插件。恶意的仓库更新可以借此带出宿主的凭据或库文件。接受一个目录前（首次拉取和每次刷新）检查它下面所有符号链接的目标都在检出目录内，越界就拒绝这次拉取（首次拉取报错点名文件；刷新时照旧用上一次的内容、记 ERROR）。配修复前会失败的单元测试（嵌套链接、链接到目录、链接链）。
+  2. **单独 `run` 退出后留下的克隆目录和 `current` 文件**（服务器核查发现，`git_sources.py:282-289`）：删掉自己的拉取时，如果这个克隆目录下已没有别的拉取，连同目录和 `current` 一起删；`current` 不能指向已删的拉取。配单元测试。
