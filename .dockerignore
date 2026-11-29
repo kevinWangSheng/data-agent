@@ -3,6 +3,9 @@
 # force-includes evals/profiles), web/ and hatch_build.py, which the wheel's build needs.
 .env
 .env.*
+**/.env
+**/.env.*
+**/*.env
 .git
 .claude
 .venv

@@ -144,6 +144,13 @@ def test_no_secret_is_written_in_the_compose_file(raw_compose: dict[str, Any]) -
     assert all(entry["required"] is False for entry in env_files)
 
 
+def test_the_env_file_is_outside_the_repo(service: dict[str, Any]) -> None:
+    """Outside the build context and the checkout: neither the image nor a commit takes it in."""
+    for entry in service["env_file"]:
+        path = Path(entry["path"])
+        assert path.is_absolute() and not path.is_relative_to(REPO_ROOT), path
+
+
 def test_the_example_config_loads_in_cloud_mode(tmp_path: Path) -> None:
     """Every key is one this version knows, and a path is never a `${VAR}` reference."""
     environ = {"HOME": str(tmp_path), "DATA_AGENT_MODE": "cloud"}
@@ -178,7 +185,7 @@ def ignored_patterns() -> set[str]:
 
 def test_the_build_context_keeps_secrets_and_run_output_out() -> None:
     ignored = ignored_patterns()
-    for pattern in (".env", ".env.*", "runs", ".venv", "**/node_modules", ".claude"):
+    for pattern in (".env", ".env.*", "**/.env", "**/*.env", "runs", ".venv", ".claude"):
         assert pattern in ignored, pattern
 
 

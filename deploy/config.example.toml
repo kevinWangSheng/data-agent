@@ -3,7 +3,7 @@
 # only (DATA_AGENT_CONFIG). Paths are absolute and under DATA_AGENT_DIR, the directory bound at
 # the same path inside the container; a path may not hold a ${VAR} reference. Secrets are never
 # written here: a key that holds one is a ${VAR} reference, and a source or an IM token names
-# its variable. The variables' values go in the env file (deploy/data-agent.env).
+# its variable. The variables' values go in the env file (/etc/data-agent/data-agent.env).
 #
 # The mode is cloud from the Compose file (DATA_AGENT_MODE); `mode = "cloud"` here does the same.
 

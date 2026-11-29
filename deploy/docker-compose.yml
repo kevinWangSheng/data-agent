@@ -11,7 +11,8 @@
 #   DATA_AGENT_HOSTNAME  this instance's hostname (default data-agent-1); unique per instance
 #   DATA_AGENT_PORT      the host port published (default 8765)
 #   DATA_AGENT_IMAGE     the product image's name (default data-agent)
-#   DATA_AGENT_ENV_FILE  the file with the secrets (default deploy/data-agent.env)
+#   DATA_AGENT_ENV_FILE  the file with the secrets (default /etc/data-agent/data-agent.env, outside
+#                        the repo so neither version control nor the image build picks it up)
 
 name: data-agent
 
@@ -48,7 +49,7 @@ services:
       XDG_CACHE_HOME: ${DATA_AGENT_DIR:-/srv/data-agent}/cache
     # Model keys, DATA_AGENT_ADMIN_TOKEN, IM tokens, connection strings: values live only here.
     env_file:
-      - path: ${DATA_AGENT_ENV_FILE:-data-agent.env}
+      - path: ${DATA_AGENT_ENV_FILE:-/etc/data-agent/data-agent.env}
         required: false
     volumes:
       # The host's Docker socket. Whoever controls this container controls the host's Docker,

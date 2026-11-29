@@ -33,11 +33,12 @@ Mac 上用 colima 也能跑，差别见"Docker 套接字"和"持久目录"两节
    echo "DOCKER_GID=$(stat -c %g /var/run/docker.sock)" >> deploy/.env
    ```
 
-3. 建密钥文件 `deploy/data-agent.env`（`chmod 600`，不进 git；变量见"环境变量"）：
+3. 建密钥文件 `/etc/data-agent/data-agent.env`（放在仓库外，git 和镜像构建都碰不到；只有部署用户可读；变量见"环境变量"）：
 
    ```bash
+   sudo install -d -m 700 -o "$USER" /etc/data-agent
    umask 077
-   cat > deploy/data-agent.env <<EOF
+   cat > /etc/data-agent/data-agent.env <<EOF
    DATA_AGENT_API_KEY=<模型的 API key>
    DATA_AGENT_ADMIN_TOKEN=$(openssl rand -hex 32)
    DATA_AGENT_WAREHOUSE_URL=postgresql://<用户>:<密码>@db.example:5432/<库>
@@ -58,7 +59,8 @@ Mac 上用 colima 也能跑，差别见"Docker 套接字"和"持久目录"两节
 5. 用管理令牌试一次 API：
 
    ```bash
-   curl -H "Authorization: Bearer $DATA_AGENT_ADMIN_TOKEN" http://127.0.0.1:8765/api/runs
+   TOKEN=$(sed -n 's/^DATA_AGENT_ADMIN_TOKEN=//p' /etc/data-agent/data-agent.env)
+   curl -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8765/api/runs
    ```
 
 公网访问时在前面放一个带 TLS 的反向代理（data-agent 自己不做 TLS），只把代理的端口开出去。
@@ -74,7 +76,7 @@ Mac 上用 colima 也能跑，差别见"Docker 套接字"和"持久目录"两节
 | `DATA_AGENT_HOSTNAME` | `data-agent-1` | 容器的 hostname；每个实例必须不同（见"沙箱"） |
 | `DATA_AGENT_PORT` | `8765` | 宿主机上发布的端口 |
 | `DATA_AGENT_IMAGE` | `data-agent` | 产品镜像的名字 |
-| `DATA_AGENT_ENV_FILE` | `deploy/data-agent.env` | 密钥文件；文件不存在时 Compose 照常起，缺的变量由 data-agent 自己报 |
+| `DATA_AGENT_ENV_FILE` | `/etc/data-agent/data-agent.env` | 密钥文件，放在仓库外；文件不存在时 Compose 照常起，缺的变量由 data-agent 自己报 |
 
 ### Compose 写死的（`environment:`）
 
@@ -84,7 +86,7 @@ Mac 上用 colima 也能跑，差别见"Docker 套接字"和"持久目录"两节
 | `DATA_AGENT_CONFIG` | `$DATA_AGENT_DIR/config.toml` | 只读这一个配置文件（不再读 `~/.data-agent/config.toml` 和项目级文件） |
 | `XDG_CACHE_HOME` | `$DATA_AGENT_DIR/cache` | 值字典缓存，放在持久目录里，重启后复用 |
 
-### 密钥文件里的（`deploy/data-agent.env`）
+### 密钥文件里的（`/etc/data-agent/data-agent.env`）
 
 | 变量 | 必须 | 作用 |
 | --- | --- | --- |
