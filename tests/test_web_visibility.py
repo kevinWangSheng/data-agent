@@ -2,7 +2,7 @@
 18) where tests/acceptance/test_settings_sessions.py does not reach: a run the session index does
 not know, the stream checked before it opens, a refusal carrying nothing of the run, the owner of
 a web run and conversation recorded, someone else's web conversation, and a chat platform's run
-read only on the web (its cancel too)."""
+read only on the web (stopped there only by who sees it)."""
 
 import json
 import subprocess
@@ -280,15 +280,17 @@ def test_a_chat_platform_s_conversation_is_read_only_on_the_web(world: World) ->
         owner=None,
         workspace=WORKSPACE,
     )
+    path = f"/api/conversations/{conversation}/messages"
     for who in (person(ALICE), person(ROOT), ADMIN):
-        client = world.client(who)
-        path = f"/api/conversations/{conversation}/messages"
-        assert client.post(path, json={"text": "Here?"}).status_code == 403
-        assert client.post(f"/api/conversations/{conversation}/cancel").status_code == 403
-        assert client.post(f"/api/runs/{sent['run_id']}/cancel").status_code == 403
-    # Still shown to the channel's members.
+        assert world.client(who).post(path, json={"text": "Here?"}).status_code == 403
+    # Still shown to the channel's members, and stopped by them as in the thread; not by others.
     assert world.client(person(ALICE)).get(f"/api/conversations/{conversation}").status_code == 200
-    assert world.client(person(EVE)).get(f"/api/conversations/{conversation}").status_code == 403
+    eve = world.client(person(EVE))
+    assert eve.get(f"/api/conversations/{conversation}").status_code == 403
+    assert eve.post(f"/api/conversations/{conversation}/cancel").status_code == 403
+    assert eve.post(f"/api/runs/{sent['run_id']}/cancel").status_code == 403
+    response = world.client(person(ALICE)).post(f"/api/conversations/{conversation}/cancel")
+    assert response.status_code == 200, response.text
 
 
 def test_a_chat_platform_s_conversation_of_no_turn_yet_is_read_only_too(world: World) -> None:

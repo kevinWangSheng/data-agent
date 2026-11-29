@@ -18,11 +18,13 @@ and `Conversations` as they start (`web_thread`).
 import json
 import logging
 import os
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any
+
+from anyio import to_thread
 
 from data_agent.settings.access import ROLE_PLATFORMS, Access, Identity
 from data_agent.settings.store import RunEntry, SettingsError, Store, parse_scope
@@ -100,8 +102,17 @@ class Viewing:
             return False
         return await self.access.is_member(workspace, where, user)
 
-    async def visible(self, person: Identity, entries: Mapping[str, RunEntry | None]) -> set[str]:
-        """The ids among `entries` `person` may see."""
+    def made_on_web(self, conversation: str) -> bool:
+        """Whether the conversation was made on the web (its `web_thread` entry is there)."""
+        return self.conversation_entry(conversation) is not None
+
+    async def visible(self, person: Identity, run_ids: Iterable[str]) -> set[str]:
+        """The ids among `run_ids` `person` may see; the index is read only for someone who is no
+        organisation admin."""
+        ids = list(run_ids)
+        if self.access.is_org_admin(person):
+            return set(ids)
+        entries = await to_thread.run_sync(self.entries, ids)
         return {run_id for run_id, entry in entries.items() if await self.allows(person, entry)}
 
 

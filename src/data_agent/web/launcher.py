@@ -293,11 +293,11 @@ class Launcher:
     ) -> str:
         """Checks the request, prepares the run's directories and starts it; returns its id. With
         `owner` (the person who asks on the web), the run is theirs in the session index
-        (`launch`). The
-        run has the web tools and a sandbox with the network (`data-agent run --network`, tickets
-        98 and 100) as `network_for` decides. Its layers, limits and effort are the server
-        config's (ticket 144): the form picks no ablation. `config` stays for callers that still
-        name one: `PRODUCT_CONFIG` only, any other name refused (400), never run as asked."""
+        (`launch`). The run has the web tools and a sandbox with the network (`data-agent run
+        --network`, tickets 98 and 100) as `network_for` decides. Its layers, limits and effort
+        are the server config's (ticket 144): the form picks no ablation. `config` stays for
+        callers that still name one: `PRODUCT_CONFIG` only, any other name refused (400), never
+        run as asked."""
         if config != PRODUCT_CONFIG:
             raise Refused(
                 400,

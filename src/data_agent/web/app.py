@@ -350,10 +350,9 @@ def create_app(
         person = identity(request)
         if access.is_org_admin(person):
             return rows
-        entries = await to_thread.run_sync(
-            viewing.entries, [turn["run_id"] for row in rows for turn in row["turns"]]
+        seen = await viewing.visible(
+            person, [turn["run_id"] for row in rows for turn in row["turns"]]
         )
-        seen = await viewing.visible(person, entries)
         kept: list[dict[str, Any]] = []
         for row in rows:
             turns = [turn for turn in row["turns"] if turn["run_id"] in seen]
@@ -365,33 +364,27 @@ def create_app(
                     kept.append(row)
         return kept
 
-    async def check_run(request: Request, run_id: str, *, acting: bool = False) -> None:
-        """403 unless the person may see the run; `acting` (a cancel), also for a chat
-        platform's run, which the web only shows."""
-        entries = await to_thread.run_sync(viewing.entries, [run_id])
-        if acting and is_chat_platform(entries[run_id]):
-            raise HTTPException(403, READ_ONLY)
-        if not await viewing.allows(identity(request), entries[run_id]):
+    async def check_run(request: Request, run_id: str) -> None:
+        """403 unless the person may see the run."""
+        if not await viewing.visible(identity(request), [run_id]):
             raise HTTPException(403, NOT_SHOWN)
 
-    async def check_conversation(request: Request, conversation: str) -> None:
-        """403 for a message or a cancel on a chat platform's conversation, or on one the person
-        may not see; an id that is no conversation is left to the route (404, 400). With a
-        store, a conversation of no turn that was not made on the web (no `web_thread` entry)
-        is a chat platform's too: its thread's first message was refused, say."""
+    async def check_conversation(request: Request, conversation: str, *, sending: bool) -> None:
+        """403 on a conversation the person may not see; `sending` (a message), also on a chat
+        platform's (S8: the web only shows it). With a store, a conversation of no turn that was
+        not made on the web is a chat platform's too (its thread's first message was refused,
+        say). An id that is no conversation is left to the route (404, 400)."""
         row = await to_thread.run_sync(conversations.row, conversation)
         if row is None:
             return
-        turns = [turn["run_id"] for turn in row["turns"]]
-        entries = await to_thread.run_sync(viewing.entries, turns)
-        if any(is_chat_platform(entry) for entry in entries.values()):
-            raise HTTPException(403, READ_ONLY)
-        made_elsewhere = store is not None and not turns and not row["single_run"]
-        if (
-            made_elsewhere
-            and await to_thread.run_sync(viewing.conversation_entry, conversation) is None
-        ):
-            raise HTTPException(403, READ_ONLY)
+        if sending:
+            turns = [turn["run_id"] for turn in row["turns"]]
+            entries = await to_thread.run_sync(viewing.entries, turns)
+            if any(is_chat_platform(entry) for entry in entries.values()):
+                raise HTTPException(403, READ_ONLY)
+            empty = store is not None and not turns and not row["single_run"]
+            if empty and not await to_thread.run_sync(viewing.made_on_web, conversation):
+                raise HTTPException(403, READ_ONLY)
         if not await shown(request, [row]):
             raise HTTPException(403, NOT_SHOWN)
 
@@ -417,11 +410,7 @@ def create_app(
     async def list_runs(request: Request) -> list[dict[str, Any]]:
         """Every run the person may see (`Viewing`), newest first."""
         rows = await to_thread.run_sync(runs.summaries)
-        person = identity(request)
-        if access.is_org_admin(person):
-            return rows
-        entries = await to_thread.run_sync(viewing.entries, [row["id"] for row in rows])
-        seen = await viewing.visible(person, entries)
+        seen = await viewing.visible(identity(request), [row["id"] for row in rows])
         return [row for row in rows if row["id"] in seen]
 
     @app.get("/api/runs/{run_id}/events", response_model=None)
@@ -465,10 +454,11 @@ def create_app(
 
     @app.post("/api/runs/{run_id}/cancel")
     async def cancel(run_id: str, request: Request) -> dict[str, Any]:
-        """Stops the run; answers with its row as it ended. 403 for a run the person may not see
-        and for a chat platform's run (stopped from its thread)."""
+        """Stops the run; answers with its row as it ended. 403 for a run the person may not
+        see (a chat platform's run too may be stopped here by whoever sees it, as in its
+        thread)."""
         if runs.run_dir(run_id) is not None:
-            await check_run(request, run_id, acting=True)
+            await check_run(request, run_id)
         try:
             return await to_thread.run_sync(launcher.cancel, run_id)
         except Refused as exc:
@@ -503,7 +493,7 @@ def create_app(
         """A new turn (201) when none is running, else a steer into the running one (202). A new
         turn has the settings of the person who sends it (`where_of`). 403 on a chat platform's
         conversation (S8: reply in its thread) and on one the person may not see."""
-        await check_conversation(request, conversation)
+        await check_conversation(request, conversation, sending=True)
         person = identity(request)
         send_turn = partial(conversations.send, owner=person)
         try:
@@ -516,8 +506,9 @@ def create_app(
 
     @app.post("/api/conversations/{conversation}/cancel")
     async def cancel_turn(conversation: str, request: Request) -> dict[str, Any]:
-        """Stops the running turn; answers with the conversation's row. 403 as for a message."""
-        await check_conversation(request, conversation)
+        """Stops the running turn; answers with the conversation's row. 403 on a conversation
+        the person may not see."""
+        await check_conversation(request, conversation, sending=False)
         try:
             return await to_thread.run_sync(conversations.cancel, conversation)
         except Refused as exc:
