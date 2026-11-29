@@ -58,10 +58,6 @@ from settings_support import (
     user,
 )
 
-TICKET_160 = pytest.mark.xfail(
-    strict=True, raises=AssertionError, reason="ticket 160: the settings API is not built yet"
-)
-
 WAREHOUSE_ENV = "DATA_AGENT_TEST_WAREHOUSE_URL"
 EXTRA = (
     '\n[sources.warehouse]\nkind = "postgres"\nenv = "' + WAREHOUSE_ENV + '"\n\n'
@@ -103,7 +99,6 @@ def store_of(tmp_path: Path, config: Path) -> Any:
     return open_store(tmp_path / "srv" / "runs" / "settings.sqlite", load_config([config], {}))
 
 
-@TICKET_160
 def test_a_layer_reads_with_values_sources_locks_and_kinds(
     tmp_path: Path,
     slack: FakeSlack,
@@ -138,7 +133,6 @@ def response_text(client: Any, scope: str) -> str:
     return client.get("/api/settings", params={"scope": scope}).text
 
 
-@TICKET_160
 def test_what_a_person_may_edit_follows_who_they_are(
     tmp_path: Path,
     slack: FakeSlack,
@@ -161,7 +155,6 @@ def test_what_a_person_may_edit_follows_who_they_are(
         assert keys_of(read(admin, channel(SALES)))["roles.main"]["editable"] is True
 
 
-@TICKET_160
 def test_a_write_by_someone_allowed_is_stored_and_recorded_and_others_are_refused(
     tmp_path: Path,
     slack: FakeSlack,
@@ -197,7 +190,6 @@ def test_a_write_by_someone_allowed_is_stored_and_recorded_and_others_are_refuse
         assert store.get(channel(SALES), "instructions.text") == "Answer in euros."
 
 
-@TICKET_160
 def test_a_layer_s_history_lists_its_changes(
     tmp_path: Path,
     slack: FakeSlack,
@@ -221,7 +213,6 @@ def test_a_layer_s_history_lists_its_changes(
         assert all(r["scope"] == channel(SALES) and r["secret"] is False and r["at"] for r in rows)
 
 
-@TICKET_160
 def test_the_run_form_s_network_default_follows_the_server(
     tmp_path: Path,
     slack: FakeSlack,

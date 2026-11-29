@@ -7,6 +7,7 @@ app through it); tickets 77 and 78 implement it.
 import hmac
 import json
 import logging
+import tomllib
 from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import asynccontextmanager
 from functools import partial
@@ -28,7 +29,24 @@ from pydantic import BaseModel, ConfigDict
 from starlette.requests import cookie_parser
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from data_agent.config import EffectiveConfig, default_config, resolve_git
+from data_agent.config import (
+    POLICY,
+    SCHEMA,
+    EffectiveConfig,
+    Key,
+    Leaf,
+    Node,
+    Table,
+    default_config,
+    file_value,
+    in_section_order,
+    is_behaviour_key,
+    is_settings_key,
+    node_at,
+    parts_of,
+    resolve_git,
+    toml_key,
+)
 from data_agent.git_sources import GitSources
 from data_agent.settings.access import ADMIN, Access, Identity, slack_person, slack_workspace
 from data_agent.settings.login import (
@@ -48,8 +66,15 @@ from data_agent.settings.login import (
     slack_identity,
     verify,
 )
-from data_agent.settings.resolve import Where
-from data_agent.settings.store import Store
+from data_agent.settings.resolve import Settings, Where, resolve
+from data_agent.settings.store import (
+    ORG,
+    SettingsError,
+    Store,
+    checked_value,
+    is_secret,
+    parse_scope,
+)
 from data_agent.web.conversations import Conversations
 from data_agent.web.launcher import TASK_TYPES, Launcher, Refused, StartRun
 from data_agent.web.runs import RunsDir
@@ -72,8 +97,6 @@ NOT_BUILT = (
 # How often a stream looks for new events, and how long it stays silent before a keepalive.
 POLL_SECONDS = 0.25
 KEEPALIVE_SECONDS = 15.0
-
-log = logging.getLogger(__name__)
 
 
 class Submit(BaseModel):
@@ -160,6 +183,8 @@ UNAUTHORIZED = (
 SIGN_IN = "sign in (a session cookie) or send Authorization: Bearer <DATA_AGENT_ADMIN_TOKEN>"
 # Who a request is without a credential to check (local mode, settings detail 12).
 LOCAL = ADMIN
+# What the sign-in page asks first (settings ticket 160): which ways in this server has.
+METHODS_PATH = "/auth/methods"
 
 
 def authorized(headers: Mapping[str, str], admin_token: str) -> bool:
@@ -248,6 +273,369 @@ def where_of(person: Identity) -> Where | None:
     if person.user is None:
         return None
     return Where(workspace=person.workspace, user=person.personal_scope())
+
+
+# --- The settings page's API (settings ticket 160, contract 6 of ticket 157) ---------------------
+
+# Who a change is recorded as when no one person asks (`Identity.user` None): the admin token,
+# or local mode, where no one signs in (settings detail 12).
+ADMIN_WRITER = "admin:token"
+LOCAL_WRITER = "local:web"
+# A key's kind on the page (spec S1, S7).
+ACCESS, BEHAVIOR, DEPLOYMENT = "access", "behavior", "deployment"
+# What `Overlay` puts in place of a key it takes away.
+REMOVED = object()
+
+
+class SettingWrite(BaseModel):
+    """`PUT /api/settings`: one key of one scope; `value` None takes the scope's override away,
+    so the layer below holds again."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    key: str
+    value: Any = None
+
+
+class UseFile(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    keys: list[str]
+
+
+class Overlay(Store):
+    """`store` as `resolve` reads it (`overrides` only) with some overrides changed and some
+    taken away, never written: what a write would make, checked before it is made."""
+
+    def __init__(self, store: Store, changes: Mapping[tuple[str, str], Any]) -> None:
+        super().__init__(store.path, readonly=True, environ=store.environ)
+        self.base = store
+        self.changes = dict(changes)
+
+    def overrides(self, scope: str) -> dict[str, Any]:
+        found = {
+            key: value
+            for key, value in self.base.overrides(scope).items()
+            if (scope, str(key)) not in self.changes
+        }
+        for (at, key), value in self.changes.items():
+            if at == scope and value is not REMOVED:
+                found[Key(parts_of(key))] = value
+        return found
+
+    def with_changes(self, changes: Mapping[tuple[str, str], Any]) -> "Overlay":
+        return Overlay(self.base, self.changes | dict(changes))
+
+
+def tolerant(
+    config: EffectiveConfig, store: Overlay, where: Where
+) -> tuple[Settings, list[dict[str, str]]]:
+    """`resolve` at `where`, and what the store holds there that the policy refuses: each such
+    key's overrides along the chain are left out (and listed, `{"key", "detail"}`) so the page
+    still shows the rest and the key can be fixed there (decisions.md "主会话定" 13). A
+    SettingsError naming no stored key goes up."""
+    errors: list[dict[str, str]] = []
+    while True:
+        try:
+            return resolve(config, store, where), errors
+        except SettingsError as exc:
+            if exc.key is None:
+                raise
+            hidden = {(scope, str(exc.key)): REMOVED for _, scope in where.chain()}
+            if all(store.changes.get(at) is REMOVED for at in hidden):
+                raise
+            errors.append({"key": exc.key, "detail": str(exc)})
+            store = store.with_changes(hidden)
+
+
+def settings_leaves() -> list[Key]:
+    """Every settings key the schema names outside a named table (`[mcp.servers.*]`'s are
+    listed as the config holds them), so a key no layer sets is on the page too."""
+    found: list[Key] = []
+
+    def walk(node: Node, prefix: tuple[str, ...]) -> None:
+        if isinstance(node, Leaf):
+            if is_settings_key(Key(prefix)):
+                found.append(Key(prefix))
+        elif isinstance(node, Table):
+            for name, child in node.keys.items():
+                walk(child, (*prefix, name))
+
+    walk(SCHEMA, ())
+    return found
+
+
+def key_text(key: str) -> str:
+    """A key as the settings API gives it: its parts joined by dots, a part TOML would not take
+    bare quoted as TOML writes it (`mcp.servers."gh.mirror".allowedTools`), so a name holding a
+    dot keeps its parts; a key of bare parts is its dotted string."""
+    return ".".join(toml_key(part) for part in parts_of(key))
+
+
+def key_of(text: str) -> Key:
+    """The key the settings API is given, its parts back; 422 when `text` is not a key in the
+    form `key_text` gives (a TOML dotted key, each part quoted only where TOML needs it)."""
+    try:
+        # TOML reads the key as written into nested tables, one per part, down to the 0.
+        node: Any = tomllib.loads(f"{text} = 0")
+    except tomllib.TOMLDecodeError:
+        node = None
+    parts: list[str] = []
+    while isinstance(node, dict) and len(node) == 1:
+        part, node = next(iter(node.items()))
+        parts.append(part)
+    if node != 0 or not parts or key_text(Key(parts)) != text:
+        raise HTTPException(422, f"{text}: not a key")
+    return Key(parts)
+
+
+def kind_of(key: str) -> str:
+    if not is_settings_key(key):
+        return DEPLOYMENT
+    return BEHAVIOR if is_behaviour_key(key) else ACCESS
+
+
+def may_read(person: Identity, access: Access, scope: str) -> bool:
+    """Who reads a layer (its keys and history): the organisation admins every layer; anyone
+    signed in the org's; a workspace's and its channels' those signed in from it (S5); a
+    person's own layer that person."""
+    if access.is_org_admin(person):
+        return True
+    where = parse_scope(scope)
+    if where.kind == ORG:
+        return True
+    if where.kind == "user":
+        return person.personal_scope() == scope
+    return where.workspace_scope() == person.workspace
+
+
+def chain_of(person: Identity, scope: str) -> Where:
+    """The chain a layer's values are shown in: its own, the layers above it. A person's own
+    layer is over the workspace they signed in from (settings detail 5)."""
+    where = parse_scope(scope)
+    if where.kind == "workspace":
+        return Where(workspace=scope)
+    if where.kind == "channel":
+        return Where(channel=scope)
+    if where.kind == "user":
+        own = person.personal_scope() == scope
+        return Where(workspace=person.workspace if own else None, user=scope)
+    return Where()
+
+
+def shown(key: str, value: Any) -> Any:
+    """A value as the page shows it: as written (a `${VAR}` reference unexpanded); a secret's
+    never."""
+    return None if is_secret(key) else value
+
+
+def written(config: EffectiveConfig, effective: EffectiveConfig, key: str) -> Any:
+    """A key's value as the page shows it, `effective`'s as written: where it is the files' git
+    value, which `config` (the server's, its git values pulled, ticket 154) holds the pull's path
+    of, the git value (`config.git`), so a save of what is shown puts no pull's path in the store
+    (the rule of `config.with_pulls`)."""
+    value = effective.raw.get(key)
+    if key in config.git and value == config.raw.get(key):
+        return config.git[key]
+    return value
+
+
+def leaf_type(config: EffectiveConfig, key: str) -> dict[str, Any]:
+    """What the page's editor needs of a key: its type and choices (a role's are the
+    deployment's models)."""
+    leaf = node_at(key)
+    if leaf is None:
+        return {"type": None, "choices": []}
+    choices = list(leaf.choices)
+    if parts_of(key)[0] == "roles":
+        choices = config.names("models")
+    return {"type": leaf.kind, "choices": choices}
+
+
+def add_settings(
+    app: FastAPI,
+    config: EffectiveConfig,
+    store: Store | None,
+    access: Access,
+    data_sources: Sequence[DataSource],
+    writer: str,
+) -> None:
+    """The settings page's routes (contract 6 of ticket 157, the module docstring of
+    tests/acceptance/test_settings_api.py): a layer's keys, a write, the history, "use the
+    file's value". The store is 158's, the permission check 159's (`Access.can_edit`); every
+    write goes through `Store.set`/`Store.use_file`. A scope id that names no scope is 422; a
+    layer the person may not read (`may_read`) 403; no store (`create_app` given none) 404."""
+
+    def scope_of(scope: str, person: Identity) -> Store:
+        if store is None:
+            raise HTTPException(404, "this server keeps no settings store")
+        try:
+            parse_scope(scope)
+        except SettingsError as exc:
+            raise HTTPException(422, str(exc)) from None
+        if not may_read(person, access, scope):
+            raise HTTPException(403, f"you may not see the settings of {scope}")
+        return store
+
+    def by(person: Identity) -> str:
+        return person.user if person.user is not None else writer
+
+    async def layer(scope: str, person: Identity, base: Store) -> dict[str, Any]:
+        try:
+            settings, errors = await to_thread.run_sync(
+                tolerant, config, Overlay(base, {}), chain_of(person, scope)
+            )
+        except SettingsError as exc:
+            raise HTTPException(400, f"the settings of {scope}: {exc}") from None
+        effective = settings.config
+        # What this layer itself stores, even where the policy now refuses it (`tolerant` left
+        # it out of the values): it can be taken away here.
+        stored = {str(key) for key in await to_thread.run_sync(base.overrides, scope)}
+        keys = in_section_order(
+            dict.fromkeys(
+                [
+                    *settings_leaves(),
+                    *(Key(parts_of(k)) for k in effective.raw),
+                    *(Key(parts_of(k)) for k in stored),
+                ]
+            )
+        )
+        rows: list[dict[str, Any]] = []
+        for key in keys:
+            if parts_of(key)[0] == "sources" or is_secret(key):
+                continue
+            kind = kind_of(key)
+            locked = config.source(key) == POLICY
+            may = kind != DEPLOYMENT and await access.can_edit(person, scope, key)
+            rows.append(
+                {
+                    "key": key_text(key),
+                    "value": written(config, effective, key),
+                    "source": settings.source(key),
+                    "locked": locked,
+                    "editable": may and not locked,
+                    # The layer stores a value of its own the person may take away (`value`
+                    # null), the layer above then holding; a locked key's too.
+                    "resettable": may and str(key) in stored,
+                    "kind": kind,
+                    **leaf_type(config, key),
+                }
+            )
+        opened = effective.value("chat.sources")
+        sources = [
+            {
+                "name": source.name,
+                "kind": "duckdb" if source.duckdb is not None else "postgres",
+                # Only a dbt run writes, and only to a schema of its own (ADR-0010).
+                "read_only": source.dbt_project is None,
+                "open": opened is None or source.name in opened,
+            }
+            for source in data_sources
+        ]
+        # The files and the org layer: only the org layer's page offers to take the file's. A
+        # mismatch names its key by the dotted string; the layer's own key has its parts.
+        parted = {str(key): key for key in keys}
+        mismatches = [
+            {
+                "key": key_text(parted.get(m.key, m.key)),
+                "file": shown(m.key, m.file),
+                "db": shown(m.key, m.db),
+            }
+            for m in settings.mismatches
+            if scope == ORG
+        ]
+        return {
+            "scope": scope,
+            "keys": rows,
+            "sources": sources,
+            "mismatches": mismatches,
+            "errors": [
+                {**error, "key": key_text(parted.get(error["key"], error["key"]))}
+                for error in errors
+            ],
+        }
+
+    async def check(person: Identity, scope: str, base: Store, changes: dict[str, Any]) -> None:
+        """422 naming the key when a change would put a value outside `[policy]` (or of the
+        wrong type) in the scope's chain; a key stored wrong before stays the page's to fix."""
+        overlay: dict[tuple[str, str], Any] = {}
+        for key, value in changes.items():
+            if value is None:
+                overlay[(scope, key)] = REMOVED
+                continue
+            try:
+                overlay[(scope, key)] = checked_value(
+                    key, value, base.environ, f"settings store {scope}"
+                )
+            except SettingsError as exc:
+                raise HTTPException(422, str(exc)) from None
+        try:
+            _, errors = await to_thread.run_sync(
+                tolerant, config, Overlay(base, overlay), chain_of(person, scope)
+            )
+        except SettingsError as exc:
+            raise HTTPException(422, str(exc)) from None
+        refused = [error for error in errors if error["key"] in changes]
+        if refused:
+            raise HTTPException(422, refused[0]["detail"])
+
+    @app.get("/api/settings")
+    async def read_settings(scope: str, request: Request) -> dict[str, Any]:
+        person = identity(request)
+        return await layer(scope, person, scope_of(scope, person))
+
+    @app.put("/api/settings")
+    async def write_setting(scope: str, body: SettingWrite, request: Request) -> dict[str, Any]:
+        """200 and the layer as it is now; 403 when the person may not change the key there (a
+        deployment key no one); 422 for a value outside `[policy]`, naming the key."""
+        person = identity(request)
+        base = scope_of(scope, person)
+        key = key_of(body.key)
+        if not await access.can_edit(person, scope, key):
+            raise HTTPException(403, f"you may not change {body.key} in {scope}")
+        await check(person, scope, base, {key: body.value})
+        try:
+            await to_thread.run_sync(partial(base.set, scope, key, body.value, by=by(person)))
+        except SettingsError as exc:
+            raise HTTPException(422, str(exc)) from None
+        return await layer(scope, person, base)
+
+    @app.get("/api/settings/history")
+    async def settings_history(scope: str, request: Request) -> list[dict[str, Any]]:
+        """The layer's changes, oldest first; a secret's as changed only (no value)."""
+        base = scope_of(scope, identity(request))
+        changes = await to_thread.run_sync(base.history, scope)
+        return [
+            {
+                "user": change.user,
+                "at": change.at.isoformat(),
+                "scope": change.scope,
+                "key": change.key,
+                "before": change.before,
+                "after": change.after,
+                "secret": change.secret,
+            }
+            for change in changes
+        ]
+
+    @app.post("/api/settings/use-file")
+    async def use_file(scope: str, body: UseFile, request: Request) -> dict[str, Any]:
+        """The files' values of `keys` into the scope (spec S7), organisation admins only."""
+        person = identity(request)
+        base = scope_of(scope, person)
+        if not access.is_org_admin(person):
+            raise HTTPException(403, "only an organisation admin takes the files' values")
+        keys = [key_of(text) for text in body.keys]
+        for key in keys:
+            # As a write of each key would be: no one's personal layer but their own.
+            if not await access.can_edit(person, scope, key):
+                raise HTTPException(403, f"you may not change {key_text(key)} in {scope}")
+        await check(person, scope, base, {key: file_value(config, key) for key in keys})
+        try:
+            await to_thread.run_sync(partial(base.use_file, scope, keys, config, by=by(person)))
+        except SettingsError as exc:
+            raise HTTPException(422, str(exc)) from None
+        return await layer(scope, person, base)
 
 
 def create_app(
@@ -345,14 +733,28 @@ def create_app(
         return who(identity(request), access)
 
     @app.get("/api/options")
-    def options() -> dict[str, Any]:
-        """What the run form offers: data sources by name only, never their connections; and
-        the summary of the server's config every run gets (`config_summary`), which the form
-        shows in place of a config to pick (ticket 144)."""
+    async def options(request: Request) -> dict[str, Any]:
+        """What the run form offers: the data sources the person's settings open (`where_of`,
+        `chat.sources`), by name only, never their connections; the summary of the server's
+        config every run gets (`config_summary`), which the form shows in place of a config to
+        pick (ticket 144); and `network_default`, the network a run of the person gets when it
+        does not ask (`Launcher.network_for`), which the form's box starts from (settings
+        ticket 160). Settings the policy refuses (the run itself is refused, 400) give the
+        server's: every source, its switch."""
+        where = where_of(identity(request))
+        try:
+            settings = await to_thread.run_sync(launcher.settings, where)
+        except Refused:
+            names = [source.name for source in data_sources]
+            network_default = launcher.network
+        else:
+            names = launcher.open_sources(settings)
+            network_default = launcher.network_for(None, settings)
         return {
-            "data_sources": [source.name for source in data_sources],
+            "data_sources": names,
             "task_types": list(TASK_TYPES),
             "config": summary,
+            "network_default": network_default,
         }
 
     @app.get("/api/runs")
@@ -440,6 +842,25 @@ def create_app(
             return await to_thread.run_sync(conversations.cancel, conversation)
         except Refused as exc:
             raise HTTPException(exc.status, exc.detail) from exc
+
+    add_settings(
+        app,
+        config,
+        store,
+        access,
+        data_sources,
+        LOCAL_WRITER if admin_token is None else ADMIN_WRITER,
+    )
+
+    @app.get(METHODS_PATH, include_in_schema=False)
+    def sign_in_methods() -> dict[str, bool]:
+        """How the sign-in page offers to sign in, without a credential: `slack`, Sign in with
+        Slack; `token`, the admin token's form (`POST /auth/token`). Neither: no one signs in
+        (local mode), or only a bearer header gets in (an address off the loopback one)."""
+        return {
+            "slack": login is not None and login.slack is not None,
+            "token": login is not None,
+        }
 
     @app.get("/healthz")
     def healthz() -> dict[str, bool]:

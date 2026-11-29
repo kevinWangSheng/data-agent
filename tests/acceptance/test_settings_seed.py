@@ -54,10 +54,6 @@ from settings_support import (
     write_file,
 )
 
-TICKET_160 = pytest.mark.xfail(
-    strict=True, raises=AssertionError, reason="ticket 160: the settings API is not built yet"
-)
-
 SEEDED = '[roles]\nmain = "deepseek-v4-pro"\n\n[limits]\neffort = "high"\n'
 # Deployment keys beside the settings, which seeding leaves out of the store.
 DEPLOYMENT = (
@@ -188,7 +184,6 @@ def test_an_older_store_is_upgraded_and_keeps_its_data(tmp_path: Path) -> None:
     assert store.get(ORG, "limits.effort") == "high"
 
 
-@TICKET_160
 def test_an_org_admin_takes_the_files_value_and_no_one_else_can(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
