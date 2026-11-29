@@ -1,6 +1,6 @@
 # 158 — 设置存储：sqlite、迁移、四层作用域、播种、生效设置解析、改动记录
 
-Status: in-review
+Status: ready-for-agent
 Blocked by: product-config 143, product-config 144, 157
 Spec: ../spec.md（Implementation Decisions"设置的两类键（S7）""作用域与权限"的作用域部分"临时覆盖（S4）"的解析部分"存储与审计（S9）"）
 Claimed by: claude-code (opus 5.5), 2026-11-28
@@ -213,3 +213,6 @@ Branch: worktree-158-settings-store
       - **`under_env` touches 143's loader body:** the merge result is unchanged (same raw, sources, `overridden`, text and hash); it only keeps one more fact. It was the smallest fix for Codex's #2.
       - **`Running.network` and the steer 409 are outside "which config a run gets":** this is how fix 2 was carried out. A steer is now checked against the running turn's own network instead of the store, which is the behaviour the return asked for.
 - 2026-11-28（主会话）：`under_env` 碰了 143 加载器（合并结果不变）、`Running.network` 和引导的 409 两处接受。
+- 2026-11-28（主会话）：退回第 1 轮核查：Codex 在 `a562eee` 上 1 条新 P2（另两条是已修的旧意见）。**退回（第 2 轮，最后一轮）：在原分支 `worktree-158-settings-store` 上接着修**：
+  1. **`chat.mcp` 取消选择的 Claude Code 服务器仍会被 CLI 自己加载**（`src/data_agent/cli.py:692` 附近、`agent.py` 的 `build_options`）：只要留下一个 Claude Code 服务器，`strict_mcp_config` 就是 False，147 实测过这时 CLI 会自己读 `~/.claude.json` 的全部服务器，取消选择的那些照样起来、暴露工具（运行的元数据里却没有）。现有测试只看 `external.claude_code`，抓不到。先用打包的 CLI 实测（$0，假 HOME 里放两个 Claude Code 服务器、只显式传一个）：`strict_mcp_config = True` 加显式传入选中服务器的配置时，选中的能用、没选中的不起。实测成立就改成总是 strict（显式传选中的配置），并改 `decisions.md`"主会话定"第 7 条的说明由主会话做（在回复里写明实测结果）；实测不成立就停下交回、写清 CLI 的行为。配一个看到 CLI 实际会话里服务器集合的测试（或实测记录）。
+  - 先 merge origin/main。
