@@ -59,3 +59,12 @@
 - 工单：A（`ablate` 任意层文件可叠加、每题项目级配置、LSB Skill 目录、快照重录；`evals/`）、B（管理题生成与判分、对拍；`evals/`）、C（`docs_in_prompt`；`src/`）、D（试运行写操作；`src/`，等 B）、E（LSB Skill 文字，按 P0；等 A）。先 A、B 并行，再 C、D，E 等 A。
 - 实验在 Lite 270 × 3 上逐步叠加，每步和上一步按题配对：E0 基线（A、B 之后）→ E1 加试运行写操作 → E2 加 LSB Skill → E3 加资料进提示词 → E4 管理题规则（读 E1–E3 的管理题失败后写）→ E5 可选（v4-pro 先 1 题量单价；多候选投票看结果再定）。
 - 预算：总额 ¥500（约 $70）：每步约 $9.5（实扣约 $0.012/trial），E0–E4 约 $48，Full 600 × 3 约 $21。用到 80% 停下报告；单步超估算 30% 停下报告。E0 前人充值。
+
+## 第 5 项定（2026-11-29，人确认）：Full 的最终跑法和提交
+- 官方提交说明（官网 Submission Guidelines 的 Google Doc，2026-11-29 读到原文）：邮件到 `bird.bench25@gmail.com`，标题 `[livesqlbench-{split}][队名][方法名]`；JSONL 每题 `instance_id`、`pred_sqls`、`agent_trajectory`、`cost`（美元）；每题一份答案。验证模式交代码，"建议至少跑三次，取最好的一次"，通过后带 verified 标记。
+1. Full 正式跑一次：600 × 3，定稿配置，固定 worktree；只看汇总分（查询、管理、合计），不读逐题。
+2. 交 3 次里最好的一次（同官方验证模式）；邮件和 README 写明 3 次的平均、波动和每次分数。
+3. 导出脚本（工单 F，`evals/`）：从轨迹和事件日志生成提交 JSONL，导出前用 `evals/scrub.py` 遮密钥和服务器地址。
+4. 邮件由人发；主会话起草标题和正文，队名和方法名由人定。
+5. verified 以后再申请。
+6. Full 的数据准备（22 个库的 dump、镜像、题目）并进工单 B，B 同时支持 Lite 和 Full；到时查服务器磁盘。
