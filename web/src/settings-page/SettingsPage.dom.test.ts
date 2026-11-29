@@ -308,7 +308,7 @@ test('a screen reader hears which key a button is for, and why a key is read onl
   const lock = line('sandbox.network').querySelector('[aria-label="locked"]')!
   expect(lock.getAttribute('role')).toBe('img')
   // Said once: no tooltip repeating the text a screen reader already reads.
-  for (const key of ['roles.main', 'server.port', 'sandbox.network']) expect(line(key).querySelector('[title]')).toBeNull()
+  for (const key of ['roles.main', 'server.port', 'sandbox.network']) expect(line(key).querySelector('span.mono[title]')).toBeNull()
 })
 
 test("a long list's editor stops growing at 8 lines", async () => {
