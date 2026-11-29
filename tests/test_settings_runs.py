@@ -140,6 +140,26 @@ def test_an_mcp_selection_names_only_the_deployments_servers(tmp_path: Path) -> 
     assert refused.value.key == "chat.mcp"
 
 
+def test_a_selection_is_checked_as_its_references_expand(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`chat.sources = ["${SOURCE_NAME}"]` and an inline `chat.mcp` reference name what the
+    variable holds: the files alone resolve (PR #162 Codex review), and a message's override
+    narrows from the expanded names."""
+    monkeypatch.setenv("SOURCE_NAME", "shop")
+    monkeypatch.setenv("SERVER_NAME", "wiki")
+    environ = {"SOURCE_NAME": "shop", "SERVER_NAME": "wiki"}
+    text = SERVERS + '[chat]\nsources = ["${SOURCE_NAME}"]\nmcp = ["${SERVER_NAME}"]\n'
+    config = config_of(write_config(tmp_path, text, ("shop", "other")), environ)
+    settings = resolve(config, None)
+    assert (settings.value("chat.sources"), settings.value("chat.mcp")) == (["shop"], ["wiki"])
+    narrowed = resolve(config, None, overrides={"chat.sources": ["shop"], "chat.mcp": ["wiki"]})
+    assert (narrowed.value("chat.sources"), narrowed.value("chat.mcp")) == (["shop"], ["wiki"])
+    with pytest.raises(SettingsError) as refused:
+        resolve(config, None, overrides={"chat.sources": ["other"]})
+    assert refused.value.key == "chat.sources"
+
+
 def test_the_text_and_hash_are_made_again_and_unchanged_without_a_store(tmp_path: Path) -> None:
     config = config_of(write_config(tmp_path, '[limits]\neffort = "low"\n'))
     alone = resolve(config, None).config
@@ -234,6 +254,31 @@ def test_the_form_and_a_conversations_turn_get_the_stores_value_at_their_start(
         assert "server.db_path" not in leaves
         # The file's other [server] keys are kept (written ones only, ticket 165).
         assert leaves["server.port"] == 8770
+
+
+def test_a_steer_reaches_the_running_turn_after_the_settings_break(
+    tmp_path: Path, started: Started
+) -> None:
+    """A steer goes into the turn as it was started (PR #162 Codex review): a stored value the
+    policy now refuses does not refuse it; the next turn, which would run on that value, is
+    refused (400). A steer asking for the network is still checked (409)."""
+    runs, config, store = served_store(tmp_path, "[policy]\nmax_budget_usd = 2\n")
+    runs_dir = RunsDir(runs)
+    sources = config_sources(config)
+    launcher = Launcher(runs_dir, sources, started, config, network=False, store=store)
+    conversations = Conversations(runs_dir, launcher, sources)
+    conversation = conversations.create()
+    assert conversations.send(conversation, "q")["kind"] == "turn"
+    store.set(ORG, "limits.max_budget_usd", 5.0, by=BY)
+    assert conversations.send(conversation, "and by month")["kind"] == "steer"
+    with pytest.raises(Refused) as online:
+        conversations.send(conversation, "look it up", network=True)
+    assert online.value.status == 409
+    started.end_all()
+    with pytest.raises(Refused) as refused:
+        conversations.send(conversation, "next")
+    assert refused.value.status == 400 and "limits.max_budget_usd" in refused.value.detail
+    assert len(started.args) == 1
 
 
 class Platform:

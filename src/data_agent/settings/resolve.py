@@ -25,7 +25,7 @@ made again, so everything that reads a run's config reads it unchanged.
 
 import hashlib
 import os
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -186,6 +186,17 @@ def resolve(
         overridden.pop(key, None)
         changed.add(key)
 
+    def expanded(key: str) -> Any:
+        """The key's value now, its references expanded: the loader's for an unchanged key."""
+        if key not in changed and key in config.values:
+            return config.values[key]
+        try:
+            return expand(key, raw[key], environ)
+        except KeyError as exc:
+            raise SettingsError(
+                f"{key}: the variable {exc.args[0]} it references is not set", key
+            ) from None
+
     if store is not None:
         for key, value in store.overrides(ORG).items():
             written = file_value(config, key)
@@ -210,9 +221,10 @@ def resolve(
         value = checked_value(key, value, environ, OVERRIDE)
         if str(key) in SELECTIONS:
             # A message picks from what its scope opens, never opens more (S4).
-            opened_here = raw.get(key)
+            opened_here = expanded(key) if key in raw else None
+            asked = expand(key, value, environ)
             outside = [
-                name for name in value if opened_here is not None and name not in opened_here
+                name for name in asked if opened_here is not None and name not in opened_here
             ]
             if outside:
                 raise SettingsError(
@@ -221,18 +233,8 @@ def resolve(
                     key,
                 )
         take(key, value, OVERRIDE, OVERRIDE)
-    check_policy(config, raw, sources, changed, environ)
-    values: dict[str, Any] = {}
-    for key, value in raw.items():
-        if key in changed or key not in config.values:
-            try:
-                values[key] = expand(key, value, environ)
-            except KeyError as exc:
-                raise SettingsError(
-                    f"{key}: the variable {exc.args[0]} it references is not set", key
-                ) from None
-        else:
-            values[key] = config.values[key]
+    check_policy(config, raw, sources, changed, environ, expanded)
+    values = {key: expanded(key) for key in raw}
     overridden = {key: was for key, was in overridden.items() if sources[key].startswith("env:")}
     return Settings(rebuilt(config, raw, values, sources, overridden), tuple(mismatches))
 
@@ -243,9 +245,11 @@ def check_policy(
     sources: dict[str, str],
     changed: set[str],
     environ: Mapping[str, str],
+    expanded: Callable[[str], Any],
 ) -> None:
     """`[policy]` over the store's and the overrides' values (the locked keys are `take`'s): no
-    disabled model, no budget over the policy's, no source or server the deployment lacks."""
+    disabled model, no budget over the policy's, no source or server the deployment lacks. A
+    selection names what its references expand to (`expanded`)."""
     disabled = config.value("policy.disabled_models") or []
     registered = names(raw, ("models",))
     for key in changed:
@@ -277,7 +281,7 @@ def check_policy(
         raw[budget_key], sources[budget_key] = cap, POLICY
         changed.add(budget_key)
     sources_named = names(raw, ("sources",))
-    for name in raw.get("chat.sources") or []:
+    for name in (expanded("chat.sources") if "chat.sources" in raw else None) or []:
         if name not in sources_named:
             raise SettingsError(
                 f"chat.sources: no data source {name!r}; the deployment has "
@@ -288,7 +292,7 @@ def check_policy(
     # reads them (`cli.open_servers`); here only the inline ones.
     if raw.get("mcp.file") is None and not raw.get("mcp.claude_code_config"):
         servers = names(raw, ("mcp", "servers"))
-        for name in raw.get("chat.mcp") or []:
+        for name in (expanded("chat.mcp") if "chat.mcp" in raw else None) or []:
             if name not in servers:
                 raise SettingsError(
                     f"chat.mcp: no MCP server {name!r}; the deployment has "

@@ -107,17 +107,20 @@ class Conversations:
         the web tools and the container's network (`--network`, ticket 98) as the launcher's
         `network_for` decides: without `network`, as the server's switch is (the IM bot sends
         none). A steer goes into the turn as it was started; one asking for the network on a
-        server without it is refused too (409). A new turn's settings are those at `where`
-        (None: the organisation's, ticket 158), resolved once for its network and its config."""
+        server without it is refused too (409), against the server's switch: the settings are
+        not read again for it. A new turn's settings are those at `where` (None: the
+        organisation's, ticket 158), resolved once for its network and its config, and only for
+        a new turn: a stored value the policy refuses (400) never refuses a steer."""
         if not text.strip():
             raise Refused(400, "the message is empty")
-        settings = self.launcher.settings(where)
-        online = self.launcher.network_for(network, settings)
         with self.launcher.lock:
             index = self.existing(conversation)
             live = self.launcher.active()
             if live is not None and live.conversation == conversation:
+                self.launcher.network_for(network)
                 return self.steer(index, live, text)
+            settings = self.launcher.settings(where)
+            online = self.launcher.network_for(network, settings)
             return self.start_turn(index, text, online, settings)
 
     def cancel(self, conversation: str) -> dict[str, Any]:
