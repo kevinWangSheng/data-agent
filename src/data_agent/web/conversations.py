@@ -150,8 +150,12 @@ class Conversations:
         settings: EffectiveConfig | None = None,
     ) -> dict[str, Any]:
         self.launcher.check_configured()
+        settings = self.launcher.settings() if settings is None else settings
+        # Only the sources the turn's settings open (`chat.sources`; unset, all) are its own.
+        chosen = settings.value("chat.sources")
         for source in self.sources:
-            check_source(source)
+            if chosen is None or source.name in chosen:
+                check_source(source)
         directory = self.root / index["id"]
         workspace = directory / WORKSPACE
         number = len(index["turns"]) + 1

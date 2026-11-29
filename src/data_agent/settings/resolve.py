@@ -30,6 +30,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from data_agent.config import (
+    BASE_URL_ENV,
     CLI,
     DEFAULT_SOURCE,
     POLICY,
@@ -236,6 +237,11 @@ def resolve(
                     key,
                 )
         take(key, value, OVERRIDE, OVERRIDE)
+    if environ.get(BASE_URL_ENV) and "roles.main" in changed:
+        # The environment's endpoint is the main model's (the loader's rule), the one picked here.
+        key = Key(("models", expanded("roles.main"), "base_url"))
+        raw[key], sources[key] = f"${{{BASE_URL_ENV}}}", f"env:{BASE_URL_ENV}"
+        changed.add(key)
     check_policy(config, raw, sources, changed, expanded)
     values = {key: expanded(key) for key in raw}
     overridden = {key: was for key, was in overridden.items() if sources[key].startswith("env:")}

@@ -449,6 +449,46 @@ def test_seeding_and_using_the_file_keep_a_value_the_environment_repeats(tmp_pat
     assert store.get(ORG, "roles.main") == "deepseek-flash"
 
 
+def test_the_environments_endpoint_follows_the_main_model_the_settings_pick(
+    tmp_path: Path,
+) -> None:
+    """`DATA_AGENT_BASE_URL` is the main model's endpoint (ticket 143): the main model the store
+    or a message picks gets it, as a file's would."""
+    environ = {"DATA_AGENT_BASE_URL": "https://proxy.example/anthropic"}
+    config = config_of(write_config(tmp_path), environ)
+    store = open_store(tmp_path / "s.sqlite", config)
+    store.set(ORG, "roles.main", "deepseek-v4-pro", by=BY)
+    for settings, model in (
+        (resolve(config, store, environ=environ), "deepseek-v4-pro"),
+        (
+            resolve(config, None, overrides={"roles.main": "deepseek-v4-pro"}, environ=environ),
+            "deepseek-v4-pro",
+        ),
+    ):
+        key = f"models.{model}.base_url"
+        assert settings.value("roles.main") == model
+        assert settings.value(key) == "https://proxy.example/anthropic"
+        assert settings.source(key) == "env:DATA_AGENT_BASE_URL"
+        main = agent.ModelSettings.from_config(
+            settings.config, environ | {"DATA_AGENT_API_KEY": "k"}
+        )
+        assert main.base_url == "https://proxy.example/anthropic"
+
+
+def test_a_turn_checks_only_the_sources_its_settings_open(tmp_path: Path, started: Started) -> None:
+    """A source `chat.sources` closes is not the turn's: its missing file refuses nothing."""
+    runs, _, store = served_store(tmp_path)
+    config = config_of(write_config(tmp_path, "", ("shop", "other")))
+    (tmp_path / "other.duckdb").unlink()
+    store.set(ORG, "chat.sources", ["shop"], by=BY)
+    app = create_app(runs, config_sources(config), started, config=config, store=store)
+    with TestClient(app) as client:
+        conversation = client.post("/api/conversations", json={}).json()["id"]
+        response = client.post(f"/api/conversations/{conversation}/messages", json={"text": "q"})
+        assert response.status_code == 201, response.text
+        started.end_all()
+
+
 def test_a_stored_role_whose_variable_is_unset_is_refused_naming_it(tmp_path: Path) -> None:
     config = config_of(write_config(tmp_path))
     store = open_store(tmp_path / "s.sqlite", config, environ={"TEAM_MODEL": "deepseek-flash"})
