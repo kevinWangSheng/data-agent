@@ -342,6 +342,65 @@ def test_a_path_linking_out_of_the_repository_is_refused(repo: Repo, tmp_path: P
         sources(tmp_path).resolve(repo.value(path="linked.md"))
 
 
+@pytest.mark.parametrize(
+    "link",
+    ["file", "directory", "chain", "through-a-directory"],
+)
+def test_a_link_out_of_the_repository_below_a_values_path_is_refused(
+    repo: Repo, tmp_path: Path, link: str
+) -> None:
+    host = tmp_path / "host"
+    (host / "data").mkdir(parents=True)
+    (host / "data" / "secret.txt").write_text("host only")
+    demo = repo.path / "skills" / "demo"
+    if link == "file":
+        (demo / "host-data.txt").symlink_to(host / "data" / "secret.txt")
+    elif link == "directory":
+        (demo / "host-dir").symlink_to(host / "data")
+    elif link == "through-a-directory":
+        # A link to a directory in the repository holding a link out of it.
+        (repo.path / "other").mkdir()
+        (repo.path / "other" / "out.txt").symlink_to(host / "data" / "secret.txt")
+        (demo / "host-dir").symlink_to(Path("..") / ".." / "other")
+    else:
+        # A link to a link in the repository that leads out of it.
+        (repo.path / "hop").symlink_to(host / "data" / "secret.txt")
+        (demo / "host-data.txt").symlink_to(Path("..") / ".." / "hop")
+    repo.commit({})
+    git_sources = sources(tmp_path)
+    with pytest.raises(PullError, match=r"skills/demo/host-\w+(\.txt|/out\.txt)? is a link out of"):
+        git_sources.resolve(repo.value())
+    # Nothing of the refused pull is left.
+    assert not any(p.is_dir() for c in git_sources.root.iterdir() for p in c.iterdir())
+
+
+def test_a_link_inside_the_repository_below_a_values_path_is_taken(
+    repo: Repo, tmp_path: Path
+) -> None:
+    (repo.path / "skills" / "demo" / "notes.md").symlink_to(Path("..") / ".." / "notes.md")
+    repo.commit({})
+    path = Path(sources(tmp_path).resolve(repo.value()))
+    assert (path / "demo" / "notes.md").read_text() == "notes v1"
+
+
+def test_a_refresh_bringing_a_nested_link_out_keeps_the_previous_pull(
+    repo: Repo, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    git_sources = sources(tmp_path)
+    old = git_sources.resolve(repo.value())
+    secret = tmp_path / "host-secret.txt"
+    secret.write_text("host only")
+    (repo.path / "skills" / "demo" / "host-data.txt").symlink_to(secret)
+    repo.commit({"skills/demo/SKILL.md": "v2"})
+    with caplog.at_level(logging.ERROR):
+        git_sources.refresh()
+    assert git_sources.resolve(repo.value()) == old
+    assert (Path(old) / "demo" / "SKILL.md").read_text() == "v1"
+    assert any(
+        "skills/demo/host-data.txt is a link out of" in r.getMessage() for r in caplog.records
+    )
+
+
 def test_a_second_value_of_a_pull_is_checked_too(repo: Repo, tmp_path: Path) -> None:
     secret = tmp_path / "host-secret.txt"
     secret.write_text("host only")
@@ -414,6 +473,29 @@ def test_discard_removes_what_it_pulled(repo: Repo, tmp_path: Path) -> None:
     path = Path(git_sources.resolve(repo.value()))
     git_sources.discard()
     assert not path.exists()
+    # Its clone's directory and `current` file go too: nothing else was pulled there.
+    assert not path.parent.parent.exists()
+    assert git_sources.root.is_dir() and not any(git_sources.root.iterdir())
+
+
+def test_discard_keeps_another_runs_pull_and_no_current_names_a_removed_one(
+    repo: Repo, tmp_path: Path
+) -> None:
+    first = sources(tmp_path)
+    first_path = Path(first.resolve(repo.value())).parent
+    second = sources(tmp_path)
+    repo.commit({"skills/demo/SKILL.md": "v2"})
+    second_path = Path(second.resolve(repo.value())).parent
+    clone_dir = second_path.parent
+    assert first_path.parent == clone_dir and first_path != second_path
+    # `current` names the second run's pull; it ends first.
+    second.discard()
+    assert not second_path.exists()
+    assert (first_path / "skills" / "demo" / "SKILL.md").read_text() == "v1"
+    current = clone_dir / CURRENT
+    assert not current.exists() or (clone_dir / current.read_text().strip()).is_dir()
+    first.discard()
+    assert not clone_dir.exists()
 
 
 def test_a_refresh_that_fails_keeps_the_pull_and_logs_once_per_repository(

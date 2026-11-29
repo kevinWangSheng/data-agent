@@ -39,7 +39,7 @@ import subprocess
 import tempfile
 import threading
 from collections.abc import Generator, Iterable, Mapping
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
@@ -280,13 +280,26 @@ class GitSources:
                     shutil.rmtree(entry, ignore_errors=True)
 
     def discard(self) -> None:
-        """Removes every directory this instance pulled into (a run on its own, at its end)."""
+        """Removes every directory this instance pulled into (a run on its own, at its end), and
+        each clone's directory nothing else is left in."""
         with self.lock:
             dirs, self.pulled_dirs = self.pulled_dirs, []
             self.current.clear()
             self.values.clear()
         for directory in dirs:
             shutil.rmtree(directory, ignore_errors=True)
+        for clone_dir in {directory.parent for directory in dirs}:
+            # `current` never names a pull that is gone; a clone's directory with nothing left
+            # in it goes too (`rmdir` leaves it to another run pulling into it meanwhile).
+            record = clone_dir / CURRENT
+            try:
+                name = record.read_text(encoding="utf-8").strip()
+            except OSError:
+                name = None
+            if name is not None and not (name and "/" not in name and (clone_dir / name).is_dir()):
+                record.unlink(missing_ok=True)
+            with suppress(OSError):
+                clone_dir.rmdir()
 
     # --- Pulling -------------------------------------------------------------------------
 
@@ -394,15 +407,41 @@ class GitSources:
 
 
 def check_paths(directory: Path, where: str, paths: Iterable[str]) -> None:
-    """PullError when a path is not in the checkout `directory`, or leads out of it through a
-    link (a repository's link to a host file would put that file in a run's prompt)."""
+    """PullError when a path is not in the checkout `directory`, or it or any link below it
+    leads out of the checkout (a repository's link to a host file would put that file in a
+    run's prompt: Skill packaging copies a link's target, `agent.packaged_skills`)."""
     top = directory.resolve()
     for path in paths:
         target = directory / path if path else directory
         if not target.exists():
             raise PullError(f"git pull of {where}: no {path} in it")
-        if not target.resolve().is_relative_to(top):
-            raise PullError(f"git pull of {where}: {path} is a link out of the repository")
+        link = link_out(directory, top, target)
+        if link is not None:
+            raise PullError(f"git pull of {where}: {link} is a link out of the repository")
+
+
+def link_out(directory: Path, top: Path, target: Path) -> str | None:
+    """The first of `target` and the links below it whose target, after every link on the way,
+    is not under `top`, as its path in the checkout `directory`; None when there is none. A
+    link to a directory in the checkout has the links below that directory checked too (a copy
+    that follows links reaches them)."""
+    seen: set[Path] = set()
+    pending = [target]
+    while pending:
+        entry = pending.pop()
+        real = entry.resolve()
+        if not real.is_relative_to(top):
+            return entry.relative_to(directory).as_posix()
+        if real in seen or not real.is_dir():
+            continue
+        seen.add(real)
+        for parent, dirs, files in os.walk(real):
+            for name in (*dirs, *files):
+                found = Path(parent) / name
+                if found.is_symlink():
+                    # Named by where it is below `target`, the path the copy follows.
+                    pending.append(entry / found.relative_to(real))
+    return None
 
 
 def home_root(environ: Mapping[str, str]) -> Path:
