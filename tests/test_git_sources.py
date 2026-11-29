@@ -174,6 +174,10 @@ def test_a_git_value_is_its_url_ref_and_path(value: str, parsed: GitValue) -> No
         ("git+https:///acme/context@main", "no host"),
         ("git+https://github.com@main", "no repository"),
         ("git+https://me:hunter2@github.com/acme/context@main", "git_token"),
+        # The URL parser's own errors (a fullwidth at sign U+FF20, an unclosed IPv6 bracket),
+        # its message left out: it repeats the URL's authority, password included.
+        ("git+https://me:hunter2\uff20github.com/acme/context@main", "not a URL"),
+        ("git+https://me:hunter2@[github.com/acme/context@main", "not a URL"),
     ],
 )
 def test_a_git_value_written_wrong_is_refused(value: str, words: str) -> None:

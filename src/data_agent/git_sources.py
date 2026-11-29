@@ -124,7 +124,11 @@ def parse(value: str) -> GitValue:
     rest, hashed, path = value[len(PREFIX) :].partition("#")
     if hashed and not path:
         raise GitValueError("nothing after # (leave # out for the repository's top)")
-    parts = urlsplit(rest)
+    try:
+        parts = urlsplit(rest)
+    except ValueError:
+        # Its message repeats the URL's authority, a password in it included.
+        raise GitValueError("not a URL the git value's scheme takes") from None
     if parts.scheme not in SCHEMES:
         raise GitValueError(f"a git value's URL is {' or '.join(s + '://' for s in SCHEMES)}")
     if parts.password is not None:
