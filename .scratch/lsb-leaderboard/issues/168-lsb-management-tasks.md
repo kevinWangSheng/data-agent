@@ -1,6 +1,6 @@
 # 168 — LSB 冲榜：管理题的生成与判分、对拍、分类报分、Full 的数据准备（spec B）
 
-Status: in-review
+Status: done
 Blocked by: —
 Spec: ../spec.md
 Claimed by: claude (worktree 168-lsb-management)
@@ -206,3 +206,4 @@ Branch: worktree-168-lsb-management
     - Parity only counts Full tasks.
     - `ablate`'s smoke task `dev[:1]` is still `lsb-alien_1`, so Full still needs `--skip-smoke`.
   - **Server order:** unchanged from the previous Comment. On the server, parity's oracle and comparison now cover all 90 management tasks, and `--task` accepts management ids.
+- 2026-11-29（主会话）：PR #173 CI 绿，squash 合并为 `f0e18d5`；done。服务器上的 setup → benchmarks → check → stats → oracle/对拍由主会话派子 agent 接着跑，计数和汇总贴在下面；对拍不过另开修复工单。
