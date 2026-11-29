@@ -1,6 +1,6 @@
 # 154 — 上下文从 git：git 地址 → 本地路径（浅克隆、`[server].refresh`、原子切换、失败回退）
 
-Status: in-progress
+Status: in-review
 Blocked by: product-config 143, product-config 147, product-config 148, 151, 152
 Spec: ../spec.md（Implementation Decisions"上下文从 git"）；决定：`.scratch/product-config/decisions.md` Q8"git 来源"
 Claimed by: claude-code (opus 5.5), 2026-11-28
@@ -95,10 +95,10 @@ Branch: worktree-154-git-context
 
 ## Ledger
 
-- Attempts: 1
-- Review rounds: 2
+- Attempts: 2
+- Review rounds: 4
 - Model spend: $0
-- Outcome: —
+- Outcome: 退回第 1 轮的两条已修；本轮两道审查修了 3 处（见 Comments）；等 PR 审查
 - Human review minutes: —
 
 ## Comments
@@ -157,3 +157,65 @@ Branch: worktree-154-git-context
   1. **P1：拉下来的目录里嵌套的符号链接能指到宿主机**（`src/data_agent/git_sources.py:405` 附近）：检查只 resolve 配置的那个目录本身，`#skills` 下 `skills/demo/host-data.txt` 指向检出目录外也放行；之后 `agent.packaged_skills()` 用 `shutil.copytree(..., symlinks=False)` 把链接解引用、把宿主文件复制进 agent 看得见的插件。恶意的仓库更新可以借此带出宿主的凭据或库文件。接受一个目录前（首次拉取和每次刷新）检查它下面所有符号链接的目标都在检出目录内，越界就拒绝这次拉取（首次拉取报错点名文件；刷新时照旧用上一次的内容、记 ERROR）。配修复前会失败的单元测试（嵌套链接、链接到目录、链接链）。
   2. **单独 `run` 退出后留下的克隆目录和 `current` 文件**（服务器核查发现，`git_sources.py:282-289`）：删掉自己的拉取时，如果这个克隆目录下已没有别的拉取，连同目录和 `current` 一起删；`current` 不能指向已删的拉取。配单元测试。
 - 2026-11-28（主会话）：155 的产品镜像里没有 `git`。154、155 后合入的一方在 `Dockerfile` 产品阶段装 `git`（154 的 Authority 照此放宽到 `Dockerfile` 这一行），`docs/deploy.md` 的"见后续"改成 git 来源的写法。
+- **2026-11-28（工单 agent，claude-code opus 5.5，退回第 1 轮的修复）**
+  - **开工**：先 merge `origin/main`，无冲突（`484edba`）。
+  - **退回第 1 条：拉下来的目录里，嵌套的符号链接能指到检出目录外**（`eb74c1c`，后两次提交补全）。
+    - `check_paths` 对每个值的路径调用新函数 `link_problem`（`src/data_agent/git_sources.py`）。它照 `copytree(symlinks=False)` 的走法往下走，进目录链接时也跟进去。
+    - 拒绝三种链接，报错点名仓库里的文件（如 `skills/demo/host-data.txt is a link out of the repository`）：
+      - 指到检出目录外的链接。
+      - 链接循环：`resolve` 抛错，或 `stat` 报 `ELOOP`。
+      - 复制会无限展开的目录链接：链接指到自己的上级目录，或两个目录互相链接。
+    - 首次拉取、每次刷新、服务器重启时沿用旧拉取，三条路径都走这个检查。刷新时被拒的拉取照旧用上一次的内容，并记 ERROR。
+    - 测试，修复前都会失败：
+      - `test_a_link_out_of_the_repository_below_a_values_path_is_refused`，5 种情形：嵌套文件、链接到目录、链接链、经仓库内目录再链出去、自身循环。
+      - `test_a_refresh_bringing_a_nested_link_out_keeps_the_previous_pull`。
+      - `test_a_directory_link_a_copy_would_follow_forever_is_refused`，2 种情形：链到上级目录、两个目录互链。
+    - 反向测试：
+      - `…inside_the_repository…_is_taken`：仓库内的链接放行。
+      - `…sibling_directory_is_taken`：链到兄弟目录放行。
+      - `…dangling_link…_is_taken`：仓库内的悬空链接放行。
+  - **退回第 2 条：单独 `run` 退出后留下克隆目录和 `current` 文件**（`eb74c1c`）。
+    - `discard` 删掉自己的拉取后：`current` 指向的拉取已不在，就删掉 `current`；克隆目录空了就用 `rmdir` 删掉。用 `rmdir`，是因为别的进程正往里拉时目录不空，不会被删。
+    - `current_pull` 是 `discard` 和 `recorded` 共用的读取函数。首次拉取被拒时，空的克隆目录也一并删掉。
+    - 测试：
+      - `test_discard_removes_what_it_pulled`：加了"克隆目录和 `current` 都没了"的断言。
+      - `test_discard_keeps_another_runs_pull_and_no_current_names_a_removed_one`。
+  - **审查 1：`da-review main`**（看到 `eb74c1c`，输出在 `runs/154/da-review-r3.txt`）。1 条 P2，属实，已修（`d837702`）。
+    - 问题：服务器重启时，首次拉取在检查同一仓库的后一个值之前就切了 `current`。新提交如果删了后一个值的路径（如 `#notes.md`），启动会直接退出，`current` 里记的上一次拉取也丢了。这段代码是上一轮写的，不是本轮的改动，照样修了。
+    - 修法：新增 `GitSources.expect`，由 `cli.pull_git` 在解析前调用。首次拉取先检查同一仓库所有值的路径，再切 `current`。
+    - 附带修了一处：报错原来点名的是正在解析的键，现在点名出错那个值的键（新增 `PullError.path` 和 `failed_key`）。
+    - 测试：
+      - `test_a_restarted_server_whose_new_commit_lacks_a_later_values_path_keeps_the_earlier_pull`。
+      - `test_a_first_pull_missing_a_later_values_path_names_that_values_key`。
+  - **审查 2：`eng:code-review main`**（Standards、Spec 两个子 agent，看到 `d837702`）。
+    - Spec：没有阻断项，两条退回都已实现，没有越出 Authority。
+    - Standards，修了的（`8b1d20b`、`0c413ba`，带测试）：
+      - 链到上级目录，或两个目录互链，会让 Skill 打包无限递归后崩溃（`agent.py:2000`）。已核实，现在拒绝。
+      - 循环检查原来依赖 3.12 的 `resolve` 会抛错，现在另外用 `stat` 的 `ELOOP` 判断。
+      - `current` 的读取原来写了两份，已合成 `current_pull`。
+      - `link_out` 改名为 `link_problem`；`discard` 也清空 `expected`；docstring 语病。
+    - 决定，主会话定：仓库内的悬空链接放行。`[sources.*].docs` 是挂载进沙箱的，不复制（`cli.py:245-253`），拒绝它们会添一条以前没有的限制。指到检出目录外的悬空链接照旧拒绝。
+  - **不修的，以及理由**：
+    - `failed_key` 有 Feature Envy 的嫌疑：只有 `cli` 知道键和值的对应，`git_sources` 不知道。
+    - `resolve` 对已检查过的拉取会再走一遍：只是遍历目录，成本小。
+    - `discard` 先读 `current` 再删，中间别的 run 可能写了新的 `current`，被误删。`run` 不读 `current`，影响只是 `config show` 少一行。
+    - `rmdir` 和别的进程的 `mkdir` 竞争：Spec 子 agent 核实过，`git init` 会重建上级目录。
+    - 指向仓库内 `.git` 的链接放行：`.git/config` 里没有 remote 和令牌，而且这在本轮之前就是这样。
+  - **已知限制**：
+    - 遍历不再去重已访问的目录：链接扇出很多的仓库，检查的开销和一次复制相当。
+    - 循环检查只在 3.12 上跑过，3.13 及以后的 `ELOOP` 分支未确认。
+  - **`make check`**（在 `0c413ba` 的代码上，输出在 `runs/154/make-check-r2.txt`）：
+    - ruff：All checks passed；格式：567 files already formatted。
+    - basedpyright：0 errors。
+    - pytest：4080 passed, 3 skipped, 87 xfailed。
+    - web：465 passed。
+    - exit=0。
+  - **`uv run pytest tests/acceptance/test_cloud_git_sources.py -v`**：7 passed。
+  - **真实运行**（$0，本地 `file://` 仓库；脚本 `runs/154/evidence-r2.sh`，输出 `runs/154/evidence-r2.txt`，在 `0c413ba` 的代码上）：
+    1. 首次拉取成功。
+    2. 提交一个嵌套的外链后刷新：`ERROR: … skills/demo/host-data.txt is a link out of the repository; still using the previous pull`，路径不变。
+    3. 提交 `skills/demo/up -> ..` 后刷新：`ERROR: … skills/demo/up is a link loop; still using the previous pull`，路径不变。
+    4. 换一个空 root 重新首次拉取：`PullError: … skills/demo/up is a link loop`，root 下什么都没留下。
+    5. `data-agent run`，第二个键的路径不存在：`<R>/c1.toml: instructions.files: git pull of …: no missing.md in it`，点名对的键。
+    6. `data-agent run` 拉取后，在"没有数据源"那一步退出，`~/.data-agent/cache/git` 是空的。另用一个包装脚本打出了运行中的拉取目录：`pulled into: <R>/.data-agent/cache/git/repo-main-…/20261129T022907-d6be5384 exists: True`；退出后为空：`cache at exit (after discard): []`。
+- 2026-11-28（主会话）：仓库内的悬空链接放行（指到检出目录外的照旧拒绝），接受。
