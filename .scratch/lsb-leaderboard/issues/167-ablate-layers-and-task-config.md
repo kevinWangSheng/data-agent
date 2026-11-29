@@ -13,11 +13,11 @@ Branch: —
 ## Authority
 
 - May edit：
-  - `evals/ablate.py`：加 `--layer`（可重复）；`harbor_run_args`（`:532-551`）把层传给 Harbor；`conditions`（`:374-381`，连同它的 docstring）、`check_conditions`（`:384-411`）、`configs_sha256`（`:462-472`）、`check_request`（`:414-459`）、`make_record`（`:692-707`）把层和清单算进去；
-  - `evals/harbor_agent.py`：`DataAgentOptions`（`:243-273`）加层的 kwarg（一个 JSON 列表，Context 3），`_config_args`（`:398-408`）拼出层的 `--config`；`_query_command`（`:439-464`）在叠了数据源层（或显式选项）时加 `--data-source-name <固定名>`（spec "主会话已定" 2）；
+  - `evals/ablate.py`：加 `--layer`（可重复）；`add_parser`（`:192-254`）、`run`（`:947` 起）只为 `--layer` 和清单的接线；`harbor_run_args`（`:532-551`）把层传给 Harbor；`conditions`（`:374-381`，连同它的 docstring）、`check_conditions`（`:384-411`）、`configs_sha256`（`:462-472`）、`check_request`（`:414-459`）、`make_record`（`:692-707`）把层和清单算进去；
+  - `evals/harbor_agent.py`：`DataAgentOptions`（`:243-273`）加层的 kwarg（一个 JSON 列表，Context 3），`_config_args`（`:398-408`）拼出层的 `--config`；`_query_command`（`:439-464`）在叠了数据源层时加 `--data-source-name <固定名>`（spec "主会话已定" 2）；
   - `evals/livesqlbench.py`：只限 `compose`（`:268-296`），把资料再只读挂一份到 `/app` 外（spec "主会话已定" 3）；
   - 新建 LSB 冲榜清单 `evals/lsb-leaderboard.json`（路径固定，`check_dev_list` 认它）：`dev` 放仓库里已有的 180 道查询题题号（`evals/manifest.json` 的 `dev` + `holdout`），`holdout` 为空；管理题 90 道进 `dev`、Full 600 道进 `holdout` 都由 168 补（spec "主会话已定" 14）；
-  - `evals/report.py`：只限 `check_dev_list`（`:418-434`），按清单内容放行（Context 7、spec "主会话已定" 13）；`tests/test_eval_improve.py`、`tests/test_lsb_single_shot.py` 按需跟着改；
+  - `evals/report.py`：只限 `check_dev_list`（`:418-434`），按清单内容放行（Context 7、spec "主会话已定" 13），可加一个冲榜清单路径常量；`tests/test_eval_improve.py`、`tests/test_lsb_single_shot.py` 按需跟着改；
   - `scripts/da-remote`：只限 `pull` 里 ablate 的判断（`:705-718` 说明里 ablate 那几行、`:760-812` 的 ablate 一段），改成按运行自己的清单；board 一段（`:719-759` 的说明与判断、`:818` 起的 board 分支）不动；
   - 新建 `evals/profiles/layers/lsb/sources.toml`、`evals/profiles/layers/lsb/skill.toml`、`evals/profiles/livesqlbench/skills/`（占位 Skill；共用 Skill 各一个实体目录、每个文件一个文件符号链接，spec "主会话已定" 15）；
   - `tests/`（除 `tests/acceptance/`）；`docs/setup.md`（`ablate --layer` 和 LSB 层的用法）。
@@ -36,9 +36,9 @@ Branch: —
 1. **现在的配置怎么进一次 trial。** `ablate` 的 `--config` 只收六个名字（`evals/ablate.py:123` `CONFIGS`，`:216-218`），以 `--ak run_config=<名字>` 传给 Harbor（`:540`）。`DataAgentOptions._known_config` 只认 `LAYER_NAMES`（`evals/harbor_agent.py:268-273`），`LAYER_NAMES` 只扫 `layers/*.toml` 一层（`src/data_agent/run_config.py:32-34`），所以 `layers/lsb/` 下的文件不是名字。`_config_args` 用 `profile_files` 拼出两个 `--config`：容器里的 `/installed-agent/profiles/<benchmark>.toml` 和层文件（`evals/harbor_agent.py:398-408`；`profiles` 是 wheel 里 `data_agent/evals/profiles` 的链接，`:280-284`、`:365-367`；wheel 由 `pyproject.toml:70-75` force-include `evals/profiles`）。所以层文件必须在 `evals/profiles/` 下，容器里才看得到。
 2. **两条验收测试不能破**（spec "冲突" 1）：命名配置的 trial 正好两个 `--config`，第二个是 `profiles/layers/<层>.toml`，`version` 事件的 `config` 是层名（`tests/acceptance/test_config_snapshot.py:144-158`）；评测入口不读工作区的 `.data-agent/config.toml`（`tests/acceptance/test_config_eval_isolation.py:1-16`）。所以：
    - 不给 `--layer` 时，命令和今天逐字相同；
-   - 给了 `--layer` 时，顺序是基础配置 → 命名配置的层文件（`full`/`no-verifiers` 等）→ `--layer` 的文件，按给出的顺序（主会话定）。job 名、报告名仍是命名配置（`--job-name`，`evals/ablate.py:539`），E0–E4 的 `--out` 区分各步。注意：`from_effective` 用最后一个文件命名这次运行（`src/data_agent/run_config.py:97-104`，`src/data_agent/config.py:827-830` `name()` 取最后一个文件的 stem），所以叠了层的运行，`version` 事件的 `config` 是最后一个层文件的名字（如 `sources`），不再是命名配置。已查清（审查 2026-11-29）：没有地方把它当 job 名用；`report` 合并（`evals/report.py:274-301`）、`run_contract`（`:543`）、`compare`、`diverge`、`readiness`、`ablate` 的表都用 job 名或只要求同一值，E0–E3 不受影响；`select`（`evals/selection.py:152-154`）要求各报告最后一层不同、`export`（`evals/export.py:466-484`）按它分组，只是标签变成层文件名。所以：`--layer` 的文件名（stem）不得与 `LAYER_NAMES` 或彼此重名（退出 2）；`docs/setup.md` 写明"叠了层的运行，`version` 事件和报告的 `run.config` 是最后一个层文件名，配置名看 job 名和运行记录的 `layers`"。`full-old-skill` 设了 `[skills].dirs`，和 `lsb/skill.toml` 一起用时拒绝这个组合并报错。
+   - 给了 `--layer` 时，顺序是基础配置 → 命名配置的层文件（`full`/`no-verifiers` 等）→ `--layer` 的文件，按给出的顺序（主会话定）。job 名、报告名仍是命名配置（`--job-name`，`evals/ablate.py:539`），E0–E4 的 `--out` 区分各步。注意：`from_effective` 用最后一个文件命名这次运行（`src/data_agent/run_config.py:97-104`，`src/data_agent/config.py:827-830` `name()` 取最后一个文件的 stem），所以叠了层的运行，`version` 事件的 `config` 是最后一个层文件的名字（如 `sources`），不再是命名配置。已查清（审查 2026-11-29）：没有地方把它当 job 名用；`report` 合并（`evals/report.py:274-301`）、`run_contract`（`:543`）、`compare`、`diverge`、`readiness`、`ablate` 的表都用 job 名或只要求同一值，E0–E3 不受影响；`select`（`evals/selection.py:152-154`）要求各报告最后一层不同、`export`（`evals/export.py:466-484`）按它分组，只是标签变成层文件名。所以：`--layer` 的文件名（stem）不得与 `LAYER_NAMES` 或彼此重名（退出 2）；`docs/setup.md` 写明"叠了层的运行，`version` 事件和报告的 `run.config` 是最后一个层文件名，配置名看 job 名和运行记录的 `layers`"。`full-old-skill` 设了 `[skills].dirs`，和 `lsb/skill.toml` 一起用时拒绝这个组合并报错。例外：同一 OUT 里不同命名配置的 job 叠层后 `version.config` 相同，`report` 能把它们误合并（以前会拒绝）；`select` 拒绝同一 OUT 的两个命名配置。E0–E3 每步一个命名配置、各自 `--out`，不受影响；写进 `docs/setup.md`。
 3. **`ablate` 里要跟着改的地方**：
-   - `conditions` 现在用 `DEFAULT_BENCHMARK`（data-eng-bench）的基础配置算 `skill_version`（`evals/ablate.py:374-381`）。LSB 有了自己的 Skill 目录后，续跑时 `check_conditions`（`:384-411`）会把 LSB trial 记下的 `skill_version` 当成不一致。改成按 `args.benchmark` 的基础配置加本次的层算；`conditions`、`check_conditions` 的签名多带 benchmark 和层，调用处一起改，`conditions` 的 docstring（`:375-376`"Skill 目录取层文件的，不管哪个基础配置"）同步改。
+   - `conditions` 现在用 `DEFAULT_BENCHMARK`（data-eng-bench）的基础配置算 `skill_version`（`evals/ablate.py:374-381`）。LSB 有了自己的 Skill 目录后，续跑时 `check_conditions`（`:384-411`）会把 LSB trial 记下的 `skill_version` 当成不一致。改成按 `args.benchmark` 的基础配置加本次的层算；`conditions`、`check_conditions` 多带 benchmark 和层，新参数 keyword-only、带默认值（`benchmark=DEFAULT_BENCHMARK, layers=()`），默认时结果和今天相同；`evals/board.py`（`:229`、`:271`、`:698` 调这些函数）不改；共用的函数（`smoke` 等）不读 `args.layer`，层从参数传入；`conditions` 的 docstring（`:375-376`"Skill 目录取层文件的，不管哪个基础配置"）同步改。
    - `configs_sha256`（`:462-472`）只算 `LAYER_NAMES`；给了 `--layer` 时把这些文件也算进去，同一个 `--out` 换了层文件内容要被拒绝（`check_request`，`:414-459`）。不给时哈希和今天相同（已有 `--out` 能续跑）。
    - `make_record`（`:692-707`）记下 `layers`（层文件相对 `evals/profiles/` 的路径，按顺序）和 `manifest`（清单相对仓库根的路径）。
    - `--layer` 的路径要在 `evals/profiles/` 下、是文件、以 `.toml` 结尾，文件名不和 `LAYER_NAMES` 或别的 `--layer` 重名；否则退出 2。
@@ -46,7 +46,7 @@ Branch: —
 4. **冲榜专用的数据源层**（spec "主会话已定" 2、3）：
    - 新建 `evals/profiles/layers/lsb/sources.toml`：`[sources.<固定名，如 database>]`，`kind = "postgres"`、`env = "LSB_DATABASE_URL"`（`evals/livesqlbench.py:107` `DATABASE_URL_ENV`）、`docs = "/lsb_docs"`（绝对路径）；`description` 写一句通用说明或不写（各库差异靠 docs）。固定名记进 Comments，169、170 的层要用它。基础配置 `evals/profiles/livesqlbench.toml` 不动。
    - 只在冲榜运行用 `--layer` 叠加，所以第三个 `--config` 只在这类运行出现；现有 `SNAPSHOT_CASES`（基础配置 + `full` 层）不受影响，`tests/acceptance/test_config_snapshot.py:155` 和隔离测试都不动。
-   - 系统提示词按数据源名找 `description` 和 `docs`（`src/data_agent/agent.py:2170-2183` `source_contexts`）。今天 LSB 的命令只给 `--postgres-env`，数据源名是变量名 `LSB_DATABASE_URL`（`agent.py:1409-1418`），找不到这一节。所以 `_query_command` 加 `--data-source-name <固定名>`（`src/data_agent/cli.py:941`、`:1190`：和 `--postgres-env` 一起给时作数据源名；`:455-458` 只拒绝不带 `--duckdb`/`--postgres-env` 的情形；`:671-676` 的 `chat.sources` 策略不能关掉这个名字，截停测试会覆盖），**只在叠了这个层（或显式选项）时才传**：harbor_agent 读叠加的层文件，层里有 `[sources.*]` 时取它的名字。这样现有 LSB 快照不动；做不到条件传入就停下交回（Stop conditions），由主会话重录。
+   - 系统提示词按数据源名找 `description` 和 `docs`（`src/data_agent/agent.py:2170-2183` `source_contexts`）。今天 LSB 的命令只给 `--postgres-env`，数据源名是变量名 `LSB_DATABASE_URL`（`agent.py:1409-1418`），找不到这一节。所以 `_query_command` 加 `--data-source-name <固定名>`（`src/data_agent/cli.py:941`、`:1190`：和 `--postgres-env` 一起给时作数据源名；`:455-458` 只拒绝不带 `--duckdb`/`--postgres-env` 的情形；`:671-676` 的 `chat.sources` 策略不能关掉这个名字，截停测试会覆盖），**只在叠了这个层时才传**：harbor_agent 读叠加的层文件，层里有 `[sources.*]` 时取它的名字。这样现有 LSB 快照不动；做不到条件传入就停下交回（Stop conditions），由主会话重录。
    - 系统提示词的 `## Data sources` 一节写出名字、说明和 `Docs: <路径>`（`agent.py:2195-2215`）。
    - `docs` 和工作区 `/app` 不能互相包含（`agent.py:3064-3078`，`:3195` 对任何沙箱都查）。所以 `compose` 把 `./db_assets` 再只读挂到 `/lsb_docs`；`/app/db_assets` 和任务说明不变，镜像 tag 不变，任务要重新生成。
    - `data-agent run` 开跑前查每个 docs 都是目录，不是就退出 2（`src/data_agent/cli.py:1170-1174`，`src/data_agent/config.py:1119-1141`）。这个层只在冲榜运行（容器里有 `/lsb_docs`）用，所以宿主上的验收测试不受影响；本工单的测试用临时目录代替 `/lsb_docs`，并测 docs 路径不存在时报错清楚（点名配置文件、键和缺的目录）。
@@ -63,7 +63,7 @@ Branch: —
    - `pull` 今天 ablate 一段固定读服务器 checkout 的 `evals/manifest.json`（`:761`、`:788`）。改成：读 OUT 下**全部** `records/*.json`，每份都记了同一个 `manifest`，且它是服务器 checkout 里 `git ls-files` 有、没有未提交改动的 `evals/` 下文件，才用它；否则照旧用 `evals/manifest.json`（没有 `records/` 或记录里没有 `manifest` 时也照旧：`tests/acceptance/test_livesqlbench_split.py:165-192` 造的运行就没有记录，靠的正是这条退路）。服务器 checkout 是 `git clone`（`scripts/da-remote:339-371`），所以"已提交"查得出来。不能让一次运行靠自带的清单把留出题取回来。board 一段（`:722` 等）不动：LSB 不走 board。
    - `check_request` 在 `--manifest` 不是 `evals/manifest.json` 时把它记进 `request.json`（是时不记，已有 OUT 照旧可续跑），同一个 `--out` 换了清单被拒。
    - Full 的题号不在 `dev` 里，Full 的运行照旧只取汇总（`:871-891`）。
-   - 已知限制（写进 `docs/setup.md` 和 Comments，由主会话决定是否另开工单）：`evals attribute` 不认 `lsb/skill.toml` 的 Skill 目录（`evals/attribute.py:145-156`，E2 起每个 trial 会记 "no Skill directory here has"）；`evals export` 按层文件名分组（`evals/export.py:466-484`），找不到参照组。
+   - 已知限制（写进 `docs/setup.md` 和 Comments，由主会话决定是否另开工单）：`evals attribute` 不认 `lsb/skill.toml` 的 Skill 目录（`evals/attribute.py:145-156`，E2 起每个 trial 会记 "no Skill directory here has"）；`evals export` 按层文件名分组（`evals/export.py:466-484`），找不到参照组；`evals export` 的 `exportable`（`evals/export.py:182-189`）自己减去 `evals/manifest.json` 的 `holdout`，所以 `--manifest evals/lsb-leaderboard.json` 时 120 道旧留出 Lite 题被拒导出；`--trace` 时 `split_tier(task, MANIFEST)`（`evals/harbor_agent.py:96`、`:392`）按旧清单给旧留出题和管理题 `structure` 档。
 8. 主会话之后的运行（写进 `docs/setup.md`）：`ablate --benchmark livesqlbench --tasks-dir <重新生成的任务> --manifest <冲榜清单> --split dev --config no-verifiers --reference no-verifiers --layer evals/profiles/layers/lsb/sources.toml --trials 3 --out runs/lsb-e0 --budget <按 spec>`。E1–E3 在同样的命令上依次多加 `--layer`（spec "实验"），各用自己的 `--out`。
 
 ## Acceptance
@@ -81,17 +81,17 @@ Branch: —
   - `compose` 的输出同时有 `/app/db_assets` 和新挂载点，都是 `:ro`；
   - 冲榜清单：`dev` 包含 `evals/manifest.json` 里全部 180 个 `lsb-` 题号、互不重复、前 32 个字符互不相同（只查 `dev`）；不钉死总数，168 补管理题后把这条测试改成 270（168 Authority）；
   - `check_dev_list`：dev 列表含旧 `evals/manifest.json` 的 LSB 留出题、且这些题都在冲榜清单 `dev` 里时通过（直接给冲榜清单、给只含这些题的临时清单，各测一次）；冲榜清单 `holdout` 里的题出现在任何 dev 列表时被拒；非 `lsb-` 的仓库留出题照旧被拒；
-  - `write_reports`（`evals/ablate.py:839-895`）对一个造好的、已跑完的 OUT（任务含旧留出的 Lite 题）跑通 `report` 和 `diverge`，写出 `ablation.json`；
+  - `write_reports`（`evals/ablate.py:839-895`）对一个造好的、已跑完的 OUT（任务含旧留出的 Lite 题，用两个配置如 `full` 与 `no-verifiers`，否则 `:869-881` 跳过 `diverge`）跑通 `report` 和 `diverge`，写出 `ablation.json`；
   - `pull` 的判断（照 `tests/test_da_remote.py` 的做法）：全部运行记录指向冲榜清单时 Lite 旧留出题算 dev；记录之间清单不同、指向不存在、未提交或 `evals/` 外的文件时照旧用 `evals/manifest.json`；有 Full 题号的运行只取汇总；board 运行的行为不变。
 - [ ] `uv run pytest tests/acceptance -k "livesqlbench or split" -q` 照旧通过（旧清单没动）。
 - [ ] 不重录任何快照，`uv run pytest tests/acceptance/test_config_snapshot.py tests/acceptance/test_config_eval_isolation.py -q` 通过，`git diff --stat tests/fixtures/` 为空。
 - [ ] 本机 `uv build --wheel`，列出 wheel 里 `data_agent/evals/profiles/livesqlbench/skills/` 下的文件，贴输出。
-- [ ] `docs/setup.md` 写明 `--layer` 和叠加顺序、层文件名的限制和 `version.config` 的标签规则、`lsb/sources.toml`、Skill 层（文件级链接）、冲榜清单、`check_dev_list` 和 `pull` 的规则；已知限制：`evals attribute` 不认 `lsb/skill.toml` 的 Skill 目录（`evals/attribute.py:145-156`），`evals export` 按层文件名分组（`evals/export.py:466-484`）。
+- [ ] `docs/setup.md` 写明 `--layer` 和叠加顺序、层文件名的限制和 `version.config` 的标签规则、`lsb/sources.toml`、Skill 层（文件级链接）、冲榜清单、`check_dev_list` 和 `pull` 的规则；已知限制：`evals attribute` 不认 `lsb/skill.toml` 的 Skill 目录（`evals/attribute.py:145-156`），`evals export` 按层文件名分组（`evals/export.py:466-484`）、拒绝导出旧留出 Lite 题（`:182-189`），`--trace` 的档按旧清单（`evals/harbor_agent.py:392`）。
 - [ ] `make check` 通过。
 
 ## Evidence required
 
-`make check` 输出；两条验收测试的输出；wheel 内容；一次截停运行打印出的系统提示词中 `## Data sources` 一节；给主会话的服务器顺序（push → `da-remote setup <commit>` → `da-remote benchmarks` 重新生成任务 → `da-remote check` → E0）。
+`make check` 输出；两条验收测试的输出；wheel 内容；一次截停运行打印出的系统提示词中 `## Data sources` 一节；给主会话的服务器顺序（push → `da-remote setup <commit>` → `da-remote benchmarks` 重新生成任务 → `da-remote check` → E0（168 合入后））。新测试放新文件 `tests/test_ablate_layers.py`（和 168 并行，少冲突）；`docs/setup.md` 写自己的小节。
 
 ## Stop conditions
 
@@ -116,6 +116,7 @@ Branch: —
 ## Comments
 
 - 2026-11-29（对齐会话建票）：依据 `../../livesqlbench/decisions.md` 第 2–5 项；spec 见 `../spec.md`。
-- 2026-11-29（主会话）：定了数据源放基础配置、docs 挂到 `/app` 外、Skill 目录用链接、新建冲榜清单并改 `pull`（spec "主会话已定" 2–5）；状态改为 `ready-for-agent`。（数据源一项已被下一条取代。）
+- 2026-11-29（主会话）：定了数据源放基础配置、docs 挂到 `/app` 外、Skill 目录用链接、新建冲榜清单并改 `pull`（spec "主会话已定" 2–5）；状态改为 `ready-for-agent`。（数据源一项已被下一条取代；Skill 目录链接一项已被第 15 条取代。）
 - 2026-11-29（主会话，第二次）：数据源条目不进基础配置，改为冲榜专用层 `lsb/sources.toml`（`docs = "/lsb_docs"`），只用 `--layer` 叠加；`--data-source-name` 只在叠了这个层时传；去掉装包时替换链接的绕法；叠加顺序是基础配置 → 命名层 → `--layer`。
 - 2026-11-29（主会话，审查之后）：照审查改：`check_dev_list` 按冲榜清单内容放行（Authority 加 `evals/report.py`）；Skill 目录改成实体目录 + 文件链接，测宿主和 wheel 的 `skill_version` 相等；`--layer` 文件名不得和现有层名或彼此重名，运行记录记 `layers` 和 `manifest`，`pull` 读全部记录；层以一个 JSON 列表 kwarg 传给 Harbor；清单只放 180 道查询题，管理题和 Full 由 168 补；`pull` 的 board 一段不在范围；快照只由主会话重录；`version.config` 的读取已查清，停止条件改写（spec "主会话已定" 13–17）。
+- 2026-11-29（主会话，派工前审查）：上下文干净的只读子 agent 审 167/168，文件:行全部对得上。照审查改：`conditions`/`check_conditions` 新参数 keyword-only 带默认值，`evals/board.py` 不改；Authority 补 `add_parser`/`run` 接线、`report.py` 清单路径常量；删未定义的"显式选项"；已知限制补 `export` 的 `exportable` 和 `--trace` 档；`version.config` 一节补同一 OUT 误合并的例外；`write_reports` 测试用两个配置；新测试放 `tests/test_ablate_layers.py`。

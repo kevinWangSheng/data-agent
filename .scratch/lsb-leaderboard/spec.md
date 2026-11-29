@@ -24,11 +24,11 @@
 | 167（A） | `ablate` 叠加任意层文件；LSB 冲榜专用的数据源层 `lsb/sources.toml`；LSB Skill 目录（占位 Skill）；LSB 冲榜清单 `evals/lsb-leaderboard.json`（先放 180 道查询题）、`check_dev_list` 按清单内容放行、按运行清单的 `pull`（只改 ablate 一段）；现有快照不动 | `evals/`（含 `evals/report.py` 的 `check_dev_list`；加 `scripts/da-remote` 的 `pull` ablate 一段） | 一道（`eng:code-review`） | 无 |
 | 168（B） | 管理题生成与判分（测试用例用 psycopg2）、对拍脚本、分类报分；Lite/Full 两个数据变体；不能进事务语句的统计（`livesqlbench-parity stats`） | `evals/`（含 `evals/livesqlbench_images/Dockerfile.main`；加 `scripts/da-remote` 的 LSB 几段） | 一道 | 无；管理题 90 个题号补进 167 清单的 `dev`、Full 600 个补进 `holdout`（167 合入后） |
 | 169（C） | `docs_in_prompt`（打开且放进了全文时系统提示词走文件，不走 argv）；删掉 139 的内联任务 | `src/`、`evals/` | 两道（`da-review` + `eng:code-review`）+ Codex PR | 167、168 合入后开工（改同一批函数）；和 170 改同一处 `SOURCE`，后合入的先合 main |
-| 170（D） | 试运行写操作工具；LSB 里写库凭据只在隔离的一侧（机制待人定，"主会话已定" 19） | `src/`、`evals/` | 两道 + Codex PR | 167、168；机制定了才派（`needs-info`） |
+| 170（D） | 试运行写操作工具；LSB 里写库凭据只在隔离的一侧（机制待人定，"主会话已定" 19） | `src/`、`evals/` | 两道 + Codex PR | 167、168（机制已定：SECURITY DEFINER，第 19 条） |
 | 171（E） | LSB Skill 正文（P0 规则）和交答案前的提醒 | LSB Skill 与层文件 | 一道 | 167 |
 | 172（F） | 提交 JSONL 导出（gzip）；`da-remote` 只取提交文件的子命令 | `evals/`（加 `scripts/da-remote` 的一个新子命令） | 一道 | 168 |
 
-顺序（decisions.md 第 4 项）：167、168 并行；再 169、170（170 还等 167 和隔离机制定下来）；171 等 167。
+顺序（decisions.md 第 4 项）：167、168 并行；再 169、170（170 等 167、168；隔离机制已定，第 19 条）；171 等 167。
 
 ## 实验（decisions.md 第 4 项）
 
@@ -95,8 +95,8 @@
 3. **docs 挂载**（冲突 2）：`compose` 把 `db_assets` 再只读挂一份到 `/app` 外的 `/lsb_docs`，`/app/db_assets` 和任务说明不变；只改生成器的 `compose`（`evals/livesqlbench.py:268-296`），镜像 tag 不变，任务要重新生成。归 167。
 4. **LSB Skill 目录**（冲突 3）：`evals/profiles/livesqlbench/skills/` 下放 LSB 规则 Skill，用链接引用共用的 `sql-workflow`、`postgres-sql`（方言替换要用的其他方言 Skill 一样）。链接只做到文件一级，见第 15 条。
 5. **开发集口径**（冲突 4）：新建一份 LSB 冲榜清单（Lite 270 全部 `dev`，Full 600 全部 `holdout`）；`da-remote pull` 按运行自己的清单判断；旧 `evals/manifest.json` 和钉它的验收测试不动。归 167（Authority 含 `scripts/da-remote` 里 `pull` 的 ablate 一段、`evals/report.py` 的 `check_dev_list`，第 13 条）；题号的分工见第 14 条。
-6. **写库角色**：新建非超级用户角色，只对本题的库有写权限，不用 `lsb_writer`。归 170。改镜像会让所有镜像重建；168 若也改镜像（第 8 条），各自合入后由主会话各重建一次。
-7. **写库凭据隔离**（人 2026-11-29 定）：`--sandbox local` 下沙箱命令可能从 `/proc` 读到同容器进程的环境变量（`src/data_agent/sandbox.py:224-234` 只管环境变量），所以写库凭据（URL、口令）不进主容器的任何地方。用哪种机制（单独的服务容器，或数据库里的 SECURITY DEFINER 函数）待人定，见第 19 条。
+6. **写库角色**：新建非超级用户角色，只对本题的库有写权限，不用 `lsb_writer`。归 170。改镜像会让所有镜像重建；168 也改镜像（加 psycopg2，第 18 条），各自合入后由主会话各重建一次。
+7. **写库凭据隔离**（人 2026-11-29 定）：`--sandbox local` 下沙箱命令可能从 `/proc` 读到同容器进程的环境变量（`src/data_agent/sandbox.py:224-234` 只管环境变量），所以写库凭据（URL、口令）不进主容器的任何地方。机制已定（人 2026-11-29）：SECURITY DEFINER 函数，计数推翻前提就改服务容器，见第 19 条。
 8. **驱动**（冲突 6）、**10 导出细节**、**12 分类报分**：由各工单（168、172、168）定，记进 Comments。驱动和分类报分的做法已由第 18 条定；导出的几处由第 22 条定。
 9. **168 改 `scripts/da-remote`**：可以改 LiveSQLBench 的那几段（准备 Full 的数据、dump、镜像、题目）。
 11. **Full 的公开数据**：审查 2026-11-29 已查到（168 开工时用 HF API 再核对，见第 18 条）：HF 数据集 `birdsql/livesqlbench-base-full-v1`（上游 `README.md:41`、`:88`），dump 的 Google Drive id `1V9SFIWebi27JtaDUAScG1xE9ELbYcWLR`（`README.md:172`），244 张表、2011 列（`README.md:208-213`）；revision 由审查从 HF API 查到 `e33469b1d1134dac377deda2643c0bda945cdfc9`（主会话没有复核）；`evals/livesqlbench_images/init-db.sh:15-36` 的 22 个 `*_template` 和 Full 的 22 个库一致（审查对照 HF 文件列表）。答案文件由人放到服务器，位置照 Lite（`../da-benchmarks/` 下，Lite 是 `livesqlbench-answers.jsonl`，`scripts/da-remote:132`），文件名由 168 约定一个，写进交接。
