@@ -394,28 +394,46 @@ def test_a_directory_with_a_comma_is_refused(tmp_path: Path) -> None:
         load_effective_config([path], {}, {})
 
 
-# --- The docker sandbox mounts the Skill directories where the Skills name them -------------
+# --- The docker sandbox copies the Skill directories where the Skills name them -------------
 
 
-def test_the_docker_sandbox_mounts_each_skill_directory_at_its_path(
+def test_the_docker_sandbox_copies_each_skill_directory_to_its_path(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """A copy since ticket 163 (a mount until then): no bind mount of a Skill directory, and each
+    one's files at its path in the container."""
+    import io
+    import tarfile
+
     from data_agent import sandbox
 
     calls: list[list[str]] = []
+    archives: list[bytes] = []
 
-    def run_docker(args: Any, timeout: float = 0) -> Any:
+    def run_docker(args: Any, timeout: float = 0, stdin: Any = None) -> Any:
         calls.append(list(args))
+        if stdin is not None:
+            archives.append(stdin.read())
         return sandbox.Execution(0, "container-1\n", "", False)
 
     monkeypatch.setattr(sandbox, "run_docker", run_docker)
-    pairs = [["/real/skills", "/given/skills"], ["/real/acme-sql", "/tmp/p/skills/acme-sql"]]
+    for name in ("skills", "acme-sql"):
+        (tmp_path / "real" / name).mkdir(parents=True)
+        (tmp_path / "real" / name / "SKILL.md").write_text(name)
+    pairs = [
+        [str(tmp_path / "real" / "skills"), "/given/skills"],
+        [str(tmp_path / "real" / "acme-sql"), "/tmp/p/skills/acme-sql"],
+    ]
     mounts = sandbox.skill_mounts({sandbox.SKILL_MOUNTS_ENV: json.dumps(pairs)})
     box = sandbox.DockerSandbox(tmp_path, agent.SKILLS_DIR, "r-1", skill_mounts=mounts)
     box.start()
     argv = calls[0]
-    for source, target in pairs:
-        assert f"type=bind,source={source},target={target},readonly" in argv
+    assert not any(arg.endswith(",readonly") for arg in argv)
+    [archive] = archives
+    with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
+        names = set(tar.getnames())
+    for _, target in pairs:
+        assert f"{target.lstrip('/')}/SKILL.md" in names
     assert "at the paths the Skills name them by" in sandbox.tool_description(box)
     plain = sandbox.DockerSandbox(tmp_path, agent.SKILLS_DIR, "r-2")
     assert "at the paths the Skills name them by" not in sandbox.tool_description(plain)
