@@ -1,6 +1,6 @@
 # 161 — IM 里的设置：`!configure`、频道改动公告、临时覆盖、"在网页打开"链接、作用域映射
 
-Status: in-review
+Status: done
 Blocked by: 158, product-config 146, 159
 Spec: ../spec.md（Implementation Decisions"IM（S4、S8、S1）""临时覆盖（S4）""作用域与权限"的作用域部分）
 Claimed by: claude-opus-5-5 (eng:implement, 2026-11-28)
@@ -164,3 +164,4 @@ Branch: worktree-161-im-settings
      - Discord: the command may take a while to appear after its global sync.
 - 2026-11-28（主会话）：自定的 5 条接受（`decisions.md`"主会话定"第 18 条）；多工作区下 Sign in with Slack 只认 `[im.slack].team_id`、权限检查用第一个工作区的 token，进后续清单（`cli.web_login`）。
 - 2026-11-28（主会话）：CI 绿、Codex 无意见（`2d0ff4c`）。154 合入后 `web/launcher.py` 一行冲突，主会话合并 origin/main 解掉（`resolve(..., overrides, pinned)` 外面套 154 的 `with_pulls`）；ruff、format、basedpyright 通过，IM 设置、git 来源、设置运行、IM 触发相关 7 个测试文件 215 passed；全量交 CI。
+- 2026-11-28（主会话）：CI 绿（`8092f83`）。PR #168 squash 合并（`90ff0d1b99c580b8992288d39ceb80f3b548e1c8`）。Status done。真实 Slack/Telegram/Discord 检查等部署时做（见上）。
