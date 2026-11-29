@@ -1,6 +1,6 @@
 # 155 — 产品镜像、Compose 示例、`docs/deploy.md`
 
-Status: in-review
+Status: done
 Blocked by: 152, 153, 163
 Spec: ../spec.md（Implementation Decisions"沙箱""运行记录""健康检查""交付"）；决定：`.scratch/product-config/decisions.md` Q8
 Claimed by: claude (ticket agent, /implement, 2026-11-28)
@@ -241,3 +241,4 @@ Branch: worktree-155-image-compose-docs
 **Reported, not fixed** (outside Authority, which allowed one row): `docs/setup.md:310` ("…只听本机回环") and `README.md:87` ("serves a page on this machine's loopback address only") still say loopback-only.
 - 2026-11-28（主会话）：工单 agent 报的两处过时文字（`docs/setup.md:310`、`README.md:87` 还写"只听本机回环"）主会话在本分支直接改成"默认只听本机回环、云端见 `docs/deploy.md`"（`39156ef`）。
 - 2026-11-28（主会话）：服务器复跑（`39156ef`，root、不改 HOME、TMPDIR 未设，$0）：`docker compose config` rc=0、端口 `host_ip: 127.0.0.1`；构建 rc=0；`make image-smoke` 10 passed；`da-155` 资源已清。
+- 2026-11-28（主会话）：CI 绿、Codex 无意见（`39156ef`）；服务器冒烟 10/10。PR #166 squash 合并（`67f2c3c9e6884d909229459e51edbfcaff4e18f2`）。Status done。

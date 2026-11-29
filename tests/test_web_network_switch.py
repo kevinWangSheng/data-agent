@@ -190,4 +190,5 @@ def test_data_agent_web_takes_the_switch(
     with TestClient(app) as client:
         response = client.post("/api/runs", json=submission(network=True))
     assert response.status_code == status
-    assert list(runs.iterdir()) == []
+    # No run directory; the settings store the server opens lives there too (ticket 158).
+    assert [entry.name for entry in runs.iterdir()] == ["settings.sqlite"]

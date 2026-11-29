@@ -28,6 +28,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 
 from data_agent.config import EffectiveConfig, default_config, resolve_git
 from data_agent.git_sources import GitSources
+from data_agent.settings.store import Store
 from data_agent.web.conversations import Conversations
 from data_agent.web.launcher import TASK_TYPES, Launcher, Refused, StartRun
 from data_agent.web.runs import RunsDir
@@ -183,6 +184,7 @@ def create_app(
     ui_dir: Path = UI_DIR,
     config: EffectiveConfig | None = None,
     network: bool | None = None,
+    store: Store | None = None,
     admin_token: str | None = None,
     git: GitSources | None = None,
     refresh_seconds: float | None = None,
@@ -197,19 +199,22 @@ def create_app(
     --no-network`, ticket 140) no run has the network, and a request asking for it is refused
     (409); on, a run has it unless its request turns it off. None: the config's
     `[sandbox].network`, on when it says nothing (ADR-0010); ValueError when it is on against
-    the config's `policy.network = false`. With `admin_token` (`data-agent web` in cloud mode or
-    off the loopback address, cloud-deploy ticket 153), every `/api` request must carry it as a
-    bearer (`RequireToken`); an empty one lets no request in. None: no credential is asked.
+    the config's `policy.network = false`. `store`: the settings store (data_agent.settings,
+    ticket 158), whose layers over `config` each run gets as they are when it starts (None: the
+    config alone). With `admin_token` (`data-agent web` in cloud mode or off the loopback
+    address, cloud-deploy ticket 153), every `/api` request must carry it as a bearer
+    (`RequireToken`); an empty one lets no request in. None: no credential is asked.
     `GET /healthz` answers `{"ready": true}` either way. With `git` (the puller of `config`'s git
     values, already pulled, ticket 154) and `refresh_seconds` (`[server].refresh`), the app
-    pulls them again at that interval while it serves (`refresh_git`)."""
+    pulls them again at that interval while it serves (`refresh_git`); a run gets the store's
+    layers over the config of the latest pull."""
     config = default_config() if config is None else config
     if network is None:
         network = config.value("sandbox.network") is not False
     elif network and config.value("policy.network") is False:
         raise ValueError("policy.network: the config's policy turns the network off")
     runs = RunsDir(runs_dir)
-    launcher = Launcher(runs, data_sources, start_run, config, network)
+    launcher = Launcher(runs, data_sources, start_run, config, network, store)
     conversations = Conversations(runs, launcher, data_sources)
     # What `data-agent web --im` attaches (data_agent.im.service.start): started once the app
     # serves, stopped before the launcher stops the run that is left.

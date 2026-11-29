@@ -1,4 +1,4 @@
-.PHONY: check fmt test web-install test-integration playwright-install sandbox-image
+.PHONY: check fmt test web-install test-integration playwright-install sandbox-image image image-smoke
 
 # Fast checks: no network, no model calls. Run after every change; must pass before commit.
 check: web/node_modules
@@ -36,6 +36,15 @@ test-integration: web/node_modules
 # The image of sandbox_exec's docker backend (`data-agent run --sandbox docker`, ticket 97).
 sandbox-image:
 	docker build -t data-agent-sandbox sandbox-image
+
+# The product image (Dockerfile, ticket 155; deploy/docker-compose.yml builds it and the sandbox's).
+image:
+	docker build -t data-agent .
+
+# The Compose example built and started on this machine's Docker, no model call
+# (tests/test_deploy_image.py; also part of `make test-integration`).
+image-smoke:
+	uv run pytest -q -m integration tests/test_deploy_image.py
 
 # The browser the Playwright main flow drives (downloads it once).
 playwright-install: web/node_modules

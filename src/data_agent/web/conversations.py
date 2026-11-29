@@ -24,6 +24,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast
 
+from data_agent.config import EffectiveConfig
+from data_agent.settings.resolve import Where
 from data_agent.web.launcher import (
     SANDBOX,
     WORKSPACE,
@@ -43,6 +45,13 @@ CLAUDE_CONFIG = "claude-config"
 TASK_TYPE = "query"
 
 log = logging.getLogger(__name__)
+
+
+# A steer asking for the network of a turn started without it.
+STEER_NETWORK_OFF = (
+    "the running turn has no network (it started without it); send the message without it, "
+    "or once the turn has ended"
+)
 
 
 class Conversations:
@@ -92,23 +101,35 @@ class Conversations:
                 return single_row(summary, live)
             return None
 
-    def send(self, conversation: str, text: str, network: bool | None = None) -> dict[str, Any]:
+    def send(
+        self,
+        conversation: str,
+        text: str,
+        network: bool | None = None,
+        where: Where | None = None,
+    ) -> dict[str, Any]:
         """A message: a new turn when the conversation has none running, else a steer into the
         running one. Refused (409) while a run of another conversation or of the run form is
         going. A new turn runs its commands in a container (`--sandbox docker`, ticket 100) and has
         the web tools and the container's network (`--network`, ticket 98) as the launcher's
         `network_for` decides: without `network`, as the server's switch is (the IM bot sends
         none). A steer goes into the turn as it was started; one asking for the network on a
-        server without it is refused too (409)."""
+        turn without it is refused too (409), against the network the turn started with: the
+        settings are not read again for it. A new turn's settings are those at `where` (None: the
+        organisation's, ticket 158), resolved once for its network and its config, and only for
+        a new turn: a stored value the policy refuses (400) never refuses a steer."""
         if not text.strip():
             raise Refused(400, "the message is empty")
-        online = self.launcher.network_for(network)
         with self.launcher.lock:
             index = self.existing(conversation)
             live = self.launcher.active()
             if live is not None and live.conversation == conversation:
+                if network and not live.network:
+                    raise Refused(409, STEER_NETWORK_OFF)
                 return self.steer(index, live, text)
-            return self.start_turn(index, text, online)
+            settings = self.launcher.settings(where)
+            online = self.launcher.network_for(network, settings)
+            return self.start_turn(index, text, online, settings)
 
     def cancel(self, conversation: str) -> dict[str, Any]:
         """Stops the conversation's running turn (as the run form's cancel stops a run); returns
@@ -121,10 +142,20 @@ class Conversations:
             self.launcher.cancel_locked(live.run_id)
             return self.conversation_row(index, self.launcher.active())
 
-    def start_turn(self, index: dict[str, Any], text: str, network: bool) -> dict[str, Any]:
+    def start_turn(
+        self,
+        index: dict[str, Any],
+        text: str,
+        network: bool,
+        settings: EffectiveConfig | None = None,
+    ) -> dict[str, Any]:
         self.launcher.check_configured()
+        settings = self.launcher.settings() if settings is None else settings
+        # Only the sources the turn's settings open are its own.
+        opened = self.launcher.open_sources(settings)
         for source in self.sources:
-            check_source(source)
+            if source.name in opened:
+                check_source(source)
         directory = self.root / index["id"]
         workspace = directory / WORKSPACE
         number = len(index["turns"]) + 1
@@ -135,7 +166,7 @@ class Conversations:
             # The server's config, its sources the server's: every one, by name and kind.
             args = [
                 f"--task={text}",
-                *("--type", TASK_TYPE, *self.launcher.config_args(run_dir, network)),
+                *("--type", TASK_TYPE, *self.launcher.config_args(run_dir, network, settings)),
                 *("--events-dir", str(run_dir), "--workspace", str(workspace)),
                 *("--chat", "--conversation-dir", str(directory), "--turn", str(number)),
                 *("--sandbox", SANDBOX),
@@ -147,6 +178,7 @@ class Conversations:
             return args, workspace
 
         running = self.launcher.launch(text, TASK_TYPE, prepare, index["id"])
+        running.network = network
         index["turns"].append(
             {"turn": number, "run_id": running.run_id, "message": text, "steers": []}
         )

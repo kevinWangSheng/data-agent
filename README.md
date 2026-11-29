@@ -84,7 +84,8 @@ WebSearch, WebFetch and a container that can reach the network.
 
 ### Web UI
 
-`data-agent web` serves a page on this machine's loopback address only. You submit a task there and
+`data-agent web` serves a page on this machine's loopback address by default (a cloud
+deployment with an admin token is in [docs/deploy.md](docs/deploy.md)). You submit a task there and
 watch the run step by step as it happens. You can also cancel it, or open any earlier run from the
 run list. The local UI also includes a chat view that supports multi-turn follow-ups, clarifying
 questions when the agent needs input, and mid-run steering. A wheel built where [pnpm](https://pnpm.io/) is on `PATH` carries the built page, so
@@ -125,6 +126,9 @@ untick the toggle). When online, the agent gets WebSearch and WebFetch, and its 
 leave the machine through its code or a web request. Runs from the page always use the Docker
 sandbox, and a dbt run writes only to a schema of its own (`da_run_<run id>`), never the project's
 production schemas.
+
+To run it on a server with Docker Compose (cloud mode: an admin token, no network by default), see
+[docs/deploy.md](docs/deploy.md).
 
 ### Slack
 

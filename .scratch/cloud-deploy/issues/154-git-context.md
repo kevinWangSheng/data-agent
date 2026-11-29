@@ -95,10 +95,10 @@ Branch: worktree-154-git-context
 
 ## Ledger
 
-- Attempts: 2
-- Review rounds: 4
+- Attempts: 3
+- Review rounds: 6
 - Model spend: $0
-- Outcome: 退回第 1 轮的两条已修；本轮两道审查修了 3 处（见 Comments）；等 PR 审查
+- Outcome: 退回第 2 轮的一条已修（路径按键查类型，三条路径都查）；本轮两道审查：da-review 无问题，eng:code-review 修了 4 处风格问题；等 PR 审查
 - Human review minutes: —
 
 ## Comments
@@ -221,3 +221,49 @@ Branch: worktree-154-git-context
 - 2026-11-28（主会话）：仓库内的悬空链接放行（指到检出目录外的照旧拒绝），接受。
 - 2026-11-28（主会话）：退回第 1 轮核查：CI 绿（`0c413ba`）；Codex 1 条新 P2（P1 是已修的旧意见）。**退回（第 2 轮，最后一轮）：在原分支 `worktree-154-git-context` 上接着修**：
   1. **刷新不查路径的类型**（`src/data_agent/web/app.py:118` 附近、`git_sources.check_paths`）：仓库更新把 `docs` 目录换成普通文件、或把 `instructions.files` 的文件换成目录时，`check_paths()` 只查存在、`resolve_git()`/`config_sources()` 都不查类型，刷新被接受；服务器空闲时 `git.prune()` 删掉上一次能用的检出，之后的运行在 `check_context()` 失败，没有照"拉失败时继续用上一次"。按键查类型（`skills.dirs`、`sources.*.docs` 要目录，`instructions.files` 要文件），首次拉取、刷新、重启沿用旧拉取三条路径都查；刷新时不合格就不发布、保留上一次的检出、记 ERROR。配修复前会失败的单元测试（docs 变文件、说明文件变目录）。
+- **2026-11-28（工单 agent，claude-code opus 5.5，退回第 2 轮的修复）**
+  - **开工**：先 merge `origin/main`，无冲突（`5223044`）。
+  - **退回第 2 条（最后一轮）：刷新不查路径的类型**（`894192e`，审查后 `d7a9d71`）。
+    - 每个值的路径现在按键查类型：`skills.dirs`、`sources.*.docs` 必须是目录，`instructions.files` 必须是文件。类型不对时报错，如 `git pull of …: docs is no directory`、`notes.md is no file`。
+    - 键对应的类型和 git 键写在一起：`config.GIT_KEY_KINDS`，`GIT_KEYS` 从它推出来。`cli.pull_git` 用 `config.git_kind(key)` 查出类型，调 `GitSources.expect(values, kind)` 登记。
+    - `check_paths` 在存在检查和外链检查之后，再查类型。三条路径都走这个检查：
+      - 首次拉取。
+      - 刷新：不合格就不发布，`current` 不变，记 ERROR "still using the previous pull"。上一次的检出还是 current，所以 `prune` 不会删它。
+      - 服务器重启时沿用旧拉取。
+    - 没经过 `expect` 直接调 `resolve` 的（151 契约、`config show`）只查存在，行为和以前一样。
+    - 测试（新增 5 个，Spec 子 agent 把它们放到修复前的 `src` 上跑过，5 个全失败）：
+      - `test_a_first_pull_whose_path_is_the_wrong_type_for_its_key_names_the_key`，2 种情形：docs 变成文件、说明文件变成目录。报错点名对的键。
+      - `test_a_web_refresh_whose_path_is_the_wrong_type_keeps_the_previous_pull`，同样 2 种情形。走 `pull_git` 和 `refresh_git`，断言以下几点：
+        - `launcher.config` 和 `launcher.sources` 不变。
+        - 旧的 docs 和 notes 仍能读到。
+        - `current` 不变。
+        - 有 ERROR 日志。
+      - `test_a_restarted_server_whose_new_commit_has_a_path_of_the_wrong_type_keeps_the_earlier_pull`。
+  - **审查 1：`da-review main`**（看到 `894192e`，输出在 `runs/154/da-review-r4.txt`）：没有要处理的问题。
+  - **审查 2：`eng:code-review main`**（Standards、Spec 两个子 agent，看到 `894192e`）：
+    - Spec：没有阻断项。核实了三件事：
+      - 服务器的 `GitSources` 和调用 `expect` 的是同一个实例，刷新能拿到类型。
+      - 三条路径都查了类型。
+      - `config show` 和 `mcp-server` 不受影响。
+    - Standards：没有硬性违规；锁的用法核实过，不会死锁。修了的（`d7a9d71`）：
+      - 键到类型的映射原来散在 `cli` 里，靠 `else DIRECTORY` 兜底，以后加 git 键容易漏改。现在移到 `config.GIT_KEY_KINDS`。
+      - 类型原来是裸字符串，改成 `Literal["directory", "file"]`。
+      - `expect` 的 `kind` 原来可以不传，现在必须传。
+      - 测试里 `change: Any` 改成 `Callable[[Repo], None]`。
+  - **不修的，以及理由**：
+    - 同一个 git 值同时写在 `instructions.files` 和一个目录键下时，两种类型都要满足，永远过不了，报错里只写一种类型：配置本身就自相矛盾，拒绝是对的。
+    - `self.kinds`（按值记）和 `self.expected`（按克隆记）存了重叠的信息：两者服务的调用方不同（首次拉取、刷新），合并的收益小。
+    - 没有单独测 `skills.dirs` 变成文件：工单只要求 docs 变文件、说明文件变目录。`skills.dirs` 和 docs 走同一个目录类型分支。
+  - **`make check`**（在 `d7a9d71` 的代码上，输出在 `runs/154/make-check-r4.txt`）：
+    - ruff：All checks passed；格式：567 files already formatted。
+    - basedpyright：0 errors。
+    - pytest：4085 passed, 3 skipped, 87 xfailed。
+    - web：465 passed。
+    - exit=0。
+  - **`uv run pytest tests/test_git_sources.py tests/acceptance/test_cloud_git_sources.py`**：86 passed（验收文件仍是 7 passed）。
+  - **真实运行**（$0，本地 `file://` 仓库，`refresh = "5s"`；脚本 `runs/154/evidence-r3.sh`，输出 `runs/154/evidence-r3.txt`，在 `d7a9d71` 的代码上）：
+    1. 起 `data-agent web`，`/healthz` 返回 `{"ready":true}`。`current` 是 `20261129T042701-f5da93d2`，docs 内容是 `# shop v1`。
+    2. 提交一次，把 `docs/` 换成普通文件。过了刷新间隔后，`current` 不变，克隆目录下只有那一份拉取，docs 仍是 `# shop v1`。日志：`ERROR: data_agent.git_sources: git pull of file://<R>/remote/context@main: docs is no directory; still using the previous pull`。
+    3. 再提交一次，`docs/` 恢复成目录，`notes.md` 换成目录。过了刷新间隔后，`current` 不变，notes 仍是 `notes v1`。日志：`ERROR: … notes.md is no file; still using the previous pull`。
+    4. 单独跑 `data-agent run`，首次拉取同一个提交，exit=2：`<R>/config.toml: instructions.files: git pull of file://<R>/remote/context@main: notes.md is no file`。`~/.data-agent/cache/git` 下没留下任何拉取。
+- 2026-11-28（主会话）：155（`67f2c3c`）和 158（`90d25e4`）已合入，本分支和 main 在 `cli.py`、`config.py`、`web/app.py` 冲突。**接着做：合并 origin/main、解冲突**（158 的设置存储、按作用域解析、`open_sources` 与本工单的 git 拉取、刷新、`resolve_git` 两边都保留；git 值解析成本地路径后再交给设置解析），并在 `Dockerfile` 产品阶段装 `git`、改 `docs/deploy.md`：第 113 行"见后续"改成 git 来源的写法（地址、令牌变量、`[server].refresh`）、第 217 行"镜像里没有 `git`"删掉。不算退回轮次。

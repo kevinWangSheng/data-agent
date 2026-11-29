@@ -17,7 +17,8 @@ import subprocess
 import sys
 import tempfile
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -48,6 +49,7 @@ from data_agent.config import (
     toml_key,
     toml_text,
     toml_value,
+    with_pulls,
 )
 from data_agent.context_tools import Dictionary
 from data_agent.dbt_execute import TARGETS, DbtExecuteError, DbtExecutor, Target, scratch_schema
@@ -88,6 +90,8 @@ from data_agent.sandbox import (
     is_docs_target,
     skill_mounts,
 )
+from data_agent.settings.resolve import Settings, Where, opened, resolve
+from data_agent.settings.store import SettingsError, Store, StoreError, open_store, read_store
 from data_agent.tracing import LANGFUSE_ENV, TRACE_TIERS, TraceTier
 from data_agent.web.sources import DataSource, config_sources
 
@@ -543,11 +547,14 @@ def run_config(
     given: Sequence[str],
     workspace: Path | None,
     overrides: Mapping[str, Any] | None = None,
+    apply_store: Callable[[EffectiveConfig], EffectiveConfig] | None = None,
 ) -> tuple[RunConfig, EffectiveConfig]:
     """The run config of the `--config` files and the effective config, whose `[layers]`,
     `[limits]` and `[skills]` give the run config (`run_config.from_effective`) and whose other
     keys the run's options (`run_settings`). An ablation's name is no file (ticket 146): the
-    evaluation entries pass its files."""
+    evaluation entries pass its files. `apply_store`: what the store makes of the files' config
+    (`run_settings_of`, ticket 158), applied before the policy and the run config are
+    checked."""
     for value in given:
         if value in LAYER_NAMES and not Path(value).is_file():
             parser.error(
@@ -556,16 +563,24 @@ def run_config(
                 f"evals/profiles/layers/{value}.toml)"
             )
     effective = effective_config(parser, given, workspace, overrides)
-    check_policy(parser, effective)
-    check_mode(parser, effective)
     if effective.git:
         # On its own (not a server's run, whose config file holds the paths): pulled once into
-        # ~/.data-agent/cache/git, never refreshed, removed when the process ends.
+        # ~/.data-agent/cache/git, never refreshed, removed when the process ends. Before the
+        # store's layers (`apply_store`): they get the local paths, as a server's runs do.
         git = git_sources(effective, home_root(os.environ))
         atexit.register(git.discard)
         effective = pull_git(parser, effective, git)
+    if apply_store is not None:
+        effective = apply_store(effective)
+    check_policy(parser, effective)
+    check_mode(parser, effective)
+    return loaded(parser, effective), effective
+
+
+def loaded(parser: argparse.ArgumentParser, effective: EffectiveConfig) -> RunConfig:
+    """The run config `effective` gives; exit 2 on an error."""
     try:
-        return load_config(effective), effective
+        return load_config(effective)
     except ValueError as exc:
         parser.error(str(exc))
 
@@ -636,6 +651,20 @@ def failed_key(items: Sequence[tuple[str, str]], item: str, exc: PullError) -> s
     return None
 
 
+def run_settings_of(
+    parser: argparse.ArgumentParser, args: argparse.Namespace, config: EffectiveConfig
+) -> EffectiveConfig:
+    """A `data-agent run`'s settings (ticket 158): `config` under the org layer of the store
+    `[server].db_path` names (`run_store`), with only the sources and MCP servers `chat.sources`
+    and `chat.mcp` open (`run_config` checks the policy on it). Exit 2 when `--data-source-name`
+    names a source they close."""
+    settings = stored_settings(parser, config, run_store(parser, config))
+    name = args.data_source_name
+    if name in config.names("sources") and name not in settings.names("sources"):
+        parser.error(f"--data-source-name {name}: the settings do not open it (chat.sources)")
+    return settings
+
+
 def server_config(
     config: RunConfig, effective: EffectiveConfig, scratch: Path, task: Task | None = None
 ) -> RunConfig:
@@ -688,14 +717,14 @@ def config_mcp(
         servers = {name: spec for name, spec in servers.items() if name not in claude_code.names()}
     external = own_mcp(parser, path, servers, scratch)
     if claude_code is None:
-        return external
+        return open_servers(parser, config, external)
     try:
         mounted = with_claude_code(external, claude_code)
     except McpConfigError as exc:
         parser.error(f"[mcp]: {exc}")
     for warning in claude_code.warnings:
         print(warning, file=sys.stderr)
-    return mounted
+    return open_servers(parser, config, mounted, claude_code.names())
 
 
 def own_mcp(
@@ -723,6 +752,116 @@ def own_mcp(
     for warning in external.warnings:
         print(warning, file=sys.stderr)
     return external
+
+
+def open_servers(
+    parser: argparse.ArgumentParser,
+    config: EffectiveConfig,
+    external: ExternalServers | None,
+    claude_code: Iterable[str] = (),
+) -> ExternalServers | None:
+    """The servers `chat.mcp` opens (ticket 158), of `[mcp].file` and of the user's Claude Code
+    config (`claude_code`: every name it has, a narrowed one too); the inline ones it closes are
+    already out of the config (`settings.resolve.opened`). Exit 2 when it names one that none of
+    them has."""
+    names = config.value("chat.mcp")
+    if names is None or external is None:
+        return external
+    known = {server.name for server in external.servers} | set(claude_code)
+    unknown = [name for name in names if name not in known]
+    if unknown:
+        parser.error(
+            f"{config.source('chat.mcp')}: chat.mcp: no MCP server {', '.join(unknown)} in "
+            f"{external.path}" + (" or the Claude Code MCP config" if claude_code else "")
+        )
+    return dataclasses.replace(
+        external,
+        servers=tuple(server for server in external.servers if server.name in names),
+        claude_code=tuple(server for server in external.claude_code if server.name in names),
+    )
+
+
+# The settings store's file under the runs directory, unless `[server].db_path` names one
+# (contract 2 of ticket 157).
+STORE_FILE = "settings.sqlite"
+
+
+def run_store(parser: argparse.ArgumentParser, config: EffectiveConfig) -> Store | None:
+    """The store a `data-agent run` reads: the one `[server].db_path` names, when the file is
+    there; never made, seeded or upgraded (decisions.md "建 settings 工单时主会话定的细节" 11, 16:
+    no default place is looked at, so an evaluation's config, which names none, reads none)."""
+    db = config.value("server.db_path")
+    if db is None or not Path(db).is_file():
+        return None
+    try:
+        return read_store(Path(db))
+    except StoreError as exc:
+        parser.error(str(exc))
+
+
+def stored_settings(
+    parser: argparse.ArgumentParser, config: EffectiveConfig, store: Store | None
+) -> EffectiveConfig:
+    """`config` under the store's org layer (`settings.resolve`), with only the sources and MCP
+    servers its `chat.sources` and `chat.mcp` open; exit 2 naming the key a stored value of
+    which the policy refuses."""
+    try:
+        return opened(with_pulls(resolve(config, store).config, config))
+    except SettingsError as exc:
+        parser.error(f"settings: {exc}")
+
+
+def store_path(config: EffectiveConfig, runs_dir: Path | None) -> Path | None:
+    """The store `data-agent web` opens: `[server].db_path`, else `<runs_dir>/settings.sqlite`
+    (contract 2 of ticket 157); None without either."""
+    db = config.value("server.db_path")
+    if db is not None:
+        return Path(db)
+    return None if runs_dir is None else runs_dir / STORE_FILE
+
+
+def shown_store(config: EffectiveConfig) -> Path | None:
+    """The store `config show` reads: the one `data-agent web` opens with the config's own
+    `[server].runs_dir`."""
+    runs_dir = config.value("server.runs_dir")
+    return store_path(config, None if runs_dir is None else Path(runs_dir))
+
+
+def show_settings(
+    parser: argparse.ArgumentParser, config: EffectiveConfig, args: argparse.Namespace
+) -> None:
+    """`config show`: the config under the store's layers, by default the org's; with
+    `--im-workspace`, `--channel` or `--user` that scope's chain (ticket 158). Every key's source
+    follows it (`# org`, `# workspace`, ...); where the files and the org layer disagree, a
+    comment after the keys says so."""
+    try:
+        where = Where(workspace=args.im_workspace, channel=args.channel, user=args.user)
+    except SettingsError as exc:
+        parser.error(str(exc))
+    db = shown_store(config)
+    store: Store | None = None
+    if db is not None and db.is_file():
+        try:
+            store = read_store(db)
+        except StoreError as exc:
+            parser.error(str(exc))
+    if store is None and where != Where():
+        parser.error(
+            "--im-workspace, --channel and --user show a scope of the settings store, and there "
+            f"is none {'at ' + str(db) if db is not None else '([server].db_path)'}"
+        )
+    try:
+        settings: Settings = resolve(config, store, where)
+    except SettingsError as exc:
+        parser.error(f"settings: {exc}")
+    show_config(with_pulls(settings.config, config))
+    if settings.mismatches:
+        print(f"\n# The files and the settings store's org layer ({db}) disagree:")
+        for mismatch in settings.mismatches:
+            print(
+                f"#   {mismatch.key}: the files give {toml_value(mismatch.file)}, the store "
+                f"{toml_value(mismatch.db)}"
+            )
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -918,6 +1057,24 @@ def main(argv: list[str] | None = None) -> None:
         help="where the project-level .data-agent/config.toml is looked for (default: the "
         "working directory)",
     )
+    # The settings store's scopes (ticket 158); without one, its org layer.
+    show.add_argument(
+        "--im-workspace",
+        metavar="SCOPE",
+        help="show the settings of an IM workspace, workspace:<platform>:<id> (org < workspace)",
+    )
+    show.add_argument(
+        "--channel",
+        metavar="SCOPE",
+        help="show the settings of a channel, channel:<platform>:<workspace id>:<chat id> "
+        "(org < workspace < channel)",
+    )
+    show.add_argument(
+        "--user",
+        metavar="SCOPE",
+        help="show the settings of a person's direct chat, user:<platform>:<user id> "
+        "(org < workspace < user)",
+    )
 
     args = parser.parse_args(argv)
     if args.command == "trace-check":
@@ -928,7 +1085,8 @@ def main(argv: list[str] | None = None) -> None:
     if args.command == LAUNCH_COMMAND:
         launch(args.mcp_servers, args.server, os.environ)
     if args.command == "config":
-        show_config(shown_git(effective_config(show, args.config, args.workspace or Path.cwd())))
+        config = shown_git(effective_config(show, args.config, args.workspace or Path.cwd()))
+        show_settings(show, config, args)
         return
     if args.command == "web":
         # `--network`/`--no-network` given is the command line's `sandbox.network`.
@@ -945,7 +1103,9 @@ def main(argv: list[str] | None = None) -> None:
     # `run`'s are: started by hand, it may not open what the policy locks (a run's server gets
     # the choices `run` already checked, so it passes the same check).
     overrides = given_overrides(args) if args.command == "run" else server_overrides(args)
-    config, settings = run_config(command, args.config, args.workspace, overrides)
+    # A run: the store's org layer over the files, and only what the settings open (ticket 158).
+    stored = partial(run_settings_of, run_cmd, args) if args.command == "run" else None
+    config, settings = run_config(command, args.config, args.workspace, overrides, stored)
     check_database(command, args)
     if args.command == "mcp-server":
         check_mode(serve, settings, args.sandbox)
@@ -1265,6 +1425,7 @@ def serve_web(
     runs_dir = Path(runs_dir)
     if not runs_dir.is_dir():
         parser.error(f"runs directory not found: {runs_dir}")
+    store = web_store(parser, config, runs_dir)
     port = int(setting(config, "server.port", WEB_PORT)) if port is None else port
     git: GitSources | None = None
     refresh: float | None = None
@@ -1319,6 +1480,7 @@ def serve_web(
             start_run,
             config=config,
             network=network,
+            store=store,
             admin_token=token if guarded else None,
             # Only with git values, so a config without them calls it exactly as before.
             **({} if git is None else {"git": git, "refresh_seconds": refresh}),
@@ -1338,6 +1500,30 @@ def serve_web(
     # thread, holding the launcher's lock, so the lifespan shutdown waits for it and then
     # stops whatever run is left.
     uvicorn.run(app, host=host, port=port, timeout_graceful_shutdown=3)
+
+
+def web_store(parser: argparse.ArgumentParser, config: EffectiveConfig, runs_dir: Path) -> Store:
+    """The settings store `data-agent web` serves (ticket 158), opened before it serves:
+    `[server].db_path`, else `<runs_dir>/settings.sqlite`; made and seeded from the config's files
+    on the first start, upgraded on a later one. A stored org value the policy refuses is warned
+    of here and refuses each run (`Launcher.settings`), but does not stop the server: the
+    settings page (ticket 160) is where it is fixed."""
+    path = store_path(config, runs_dir)
+    assert path is not None
+    if not path.parent.is_dir():
+        parser.error(f"[server].db_path {path}: directory not found")
+    try:
+        store = open_store(path, config)
+    except (StoreError, SettingsError) as exc:
+        parser.error(f"settings store: {exc}")
+    try:
+        resolve(config, store)
+    except SettingsError as exc:
+        print(
+            f"warning: settings store {path}: {exc}; runs are refused until it is changed",
+            file=sys.stderr,
+        )
+    return store
 
 
 def web_host(parser: argparse.ArgumentParser, host: str, token: bool = False) -> str:

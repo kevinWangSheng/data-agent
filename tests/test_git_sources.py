@@ -29,6 +29,7 @@ from data_agent.config import (
     duration_seconds,
     load_effective_config,
     resolve_git,
+    with_pulls,
 )
 from data_agent.git_sources import (
     CURRENT,
@@ -39,6 +40,8 @@ from data_agent.git_sources import (
     parse,
     server_root,
 )
+from data_agent.settings.resolve import resolve
+from data_agent.settings.store import open_store
 from data_agent.web.app import refresh_git
 from data_agent.web.conversations import Conversations
 from data_agent.web.launcher import Launcher
@@ -827,6 +830,62 @@ def test_a_web_refresh_gives_new_runs_the_new_paths(repo: Repo, tmp_path: Path) 
     assert not Path(old).exists()
 
 
+# --- With the settings store (ticket 158) ----------------------------------------------------
+# The store's org layer is seeded from the files as written, so it holds the git values, not a
+# pull's paths (which a refresh replaces and `prune` removes): the paths come after the layers.
+
+
+def seeded_store(repo: Repo, tmp_path: Path, config: Any) -> Any:
+    """The store a server opens on first start, its org layer seeded from `config`'s files."""
+    store = open_store(tmp_path / "runs" / "settings.sqlite", config)
+    assert store.overrides("org")["skills.dirs"] == [repo.value()], "the seed is as written"
+    return store
+
+
+def test_the_layers_over_a_pulled_config_get_its_paths(repo: Repo, tmp_path: Path) -> None:
+    path = write_config(
+        tmp_path,
+        f'[skills]\ndirs = ["{repo.value()}"]\n\n'
+        f'[instructions]\nfiles = ["{repo.value(path="notes.md")}"]\n',
+    )
+    written = load_effective_config([path], {}, {})
+    (tmp_path / "runs").mkdir()
+    store = seeded_store(repo, tmp_path, written)
+    git_sources = sources(tmp_path)
+    pulled = resolve_git(written, git_sources.resolve)
+    settings = resolve(pulled, store)
+    # The files and the org layer agree: both are the git values as written.
+    assert settings.mismatches == ()
+    layered = with_pulls(settings.config, pulled)
+    assert layered.raw["skills.dirs"] == [git_sources.resolve(repo.value())]
+    assert layered.raw["instructions.files"] == [git_sources.resolve(repo.value(path="notes.md"))]
+    assert "git+" not in layered.text
+    # Kept for `config show`'s note.
+    assert layered.git["skills.dirs"] == [repo.value()]
+    # A git value the server has not pulled stays as written.
+    other = f"git+file://{tmp_path}/elsewhere@main#skills"
+    store.set("org", "skills.dirs", [other], by="slack:U0ROOT001")
+    assert with_pulls(resolve(pulled, store).config, pulled).raw["skills.dirs"] == [other]
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="web/launcher.py `Launcher.settings` is outside ticket 154's Authority: it needs "
+    "`with_pulls(..., self.config)` after `resolve`",
+)
+def test_a_web_run_with_a_seeded_store_gets_the_pull_paths(repo: Repo, tmp_path: Path) -> None:
+    repo.commit({"docs/shop.md": "# shop v1"})
+    config, git_sources, launcher, conversations = web_config(repo, tmp_path)
+    launcher.store = seeded_store(repo, tmp_path, config)
+    args = launcher.config_args(tmp_path / "runs" / "a-run", False, launcher.settings())
+    assert git_sources.resolve(repo.value()) in Path(args[1]).read_text()
+    repo.commit({"docs/shop.md": "# shop v2"})
+    refresh_git(git_sources, launcher, conversations)
+    args = launcher.config_args(tmp_path / "runs" / "b-run", False, launcher.settings())
+    text = Path(args[1]).read_text()
+    assert git_sources.resolve(repo.value()) in text and "git+" not in text
+
+
 def test_a_web_refresh_keeps_old_pulls_while_a_run_goes(
     repo: Repo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -874,6 +933,24 @@ def test_config_show_gives_the_servers_pull_or_says_it_is_not_pulled(
     assert f'git: ["{value}"], pulled by the server' in after.stdout
 
 
+def test_config_show_with_a_store_gives_the_servers_pull(
+    repo: Repo, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    runs = tmp_path / "runs"
+    runs.mkdir()
+    value = repo.value()
+    path = write_config(
+        tmp_path, f'[skills]\ndirs = ["{value}"]\n\n[server]\nruns_dir = "{runs}"\n'
+    )
+    seeded_store(repo, tmp_path, load_effective_config([path], {}, {}))
+    local = GitSources(server_root(runs), dict(os.environ)).resolve(value)
+    shown = support.run_cli(capsys, ["config", "show", "--config", str(path)])
+    assert f'skills.dirs = ["{local}"]  # org (git: ["{value}"], pulled by the server)' in (
+        shown.stdout
+    )
+    assert "disagree" not in shown.stdout
+
+
 # --- A run on its own -----------------------------------------------------------------------
 
 
@@ -913,6 +990,33 @@ def test_a_run_reads_the_skills_and_instructions_of_its_git_values(
     assert "GIT-NOTE" in support.system_prompt_of(session.options)
     # Pulled under the home's cache, not the server's.
     assert list((home / ".data-agent" / "cache" / "git").iterdir())
+
+
+def test_a_run_whose_store_was_seeded_from_its_git_values_reads_their_pull(
+    run_repo: Repo,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    home = support.fake_home(tmp_path)
+    capture = support.stop_sessions(monkeypatch, home)
+    capture.probe = skill_texts
+    monkeypatch.setattr(cli.atexit, "register", lambda function: None)
+    db = tmp_path / "settings.sqlite"
+    config = write_config(
+        tmp_path,
+        f'[skills]\ndirs = ["{run_repo.value(path="team/skills")}"]\n\n'
+        f'[instructions]\nfiles = ["{run_repo.value(path="team/notes.md")}"]\n\n'
+        f'[server]\ndb_path = "{db}"\n',
+    )
+    store = open_store(db, load_effective_config([config], {}, {}))
+    assert store.overrides("org")["skills.dirs"] == [run_repo.value(path="team/skills")]
+    argv, _ = support.query_args(tmp_path / "run", "--config", str(config))
+    session = support.assert_session(support.run_cli(capsys, argv), capture)
+    texts = session.probed
+    assert isinstance(texts, list), f"the probe failed: {texts!r}"
+    assert (USER_SKILLS / "acme-sql" / "SKILL.md").read_text() in texts
+    assert "GIT-NOTE" in support.system_prompt_of(session.options)
 
 
 def test_the_app_pulls_again_at_the_refresh_interval_while_it_serves(
