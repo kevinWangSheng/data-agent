@@ -1,10 +1,10 @@
 # 155 — 产品镜像、Compose 示例、`docs/deploy.md`
 
-Status: ready-for-agent
+Status: in-review
 Blocked by: 152, 153, 163
 Spec: ../spec.md（Implementation Decisions"沙箱""运行记录""健康检查""交付"）；决定：`.scratch/product-config/decisions.md` Q8
-Claimed by: —
-Branch: —
+Claimed by: claude (ticket agent, /implement, 2026-11-28)
+Branch: worktree-155-image-compose-docs
 
 ## Goal
 
@@ -103,11 +103,10 @@ Branch: —
 
 ## Ledger
 
-- Attempts: 0
-- Review rounds: 0
-- Model spend: $0 (data-agent model calls only, read from run event files; Claude Code / Codex subscription usage is not recorded)
-- Outcome: — (accepted | returned)
-- Human review minutes: — (filled by the human at merge, optional)
+- Attempts: 1
+- Review rounds: 1（da-review 1 轮 + eng:code-review 1 轮，各修一次）
+- Model spend: $0
+- Outcome: —
 
 ## Comments
 
@@ -116,3 +115,76 @@ Branch: —
 - 2026-11-27（主会话）：按 ADR-0012 调整：按"建 settings 工单时主会话定的细节"第 1、7、13 条，产品镜像装 `data-agent[im]`；令牌只写 `DATA_AGENT_ADMIN_TOKEN`（不再有 `DATA_AGENT_WEB_TOKEN`）；文档加 `DATA_AGENT_SLACK_OIDC_CLIENT_ID`、`DATA_AGENT_SLACK_OIDC_CLIENT_SECRET`、`[server].public_url`、`DATA_AGENT_SESSION_KEY`。
 - 2026-11-27（主会话）：Blocked by 加 163（Skill 进沙箱和孤儿清理的代码在 163；本工单的路径方案照 163 合入的做法写，不再需要宿主机上有 Skill 目录）。
 - 2026-11-28（主会话）：按 163 交回补验收标准：镜像非 root、每实例独立 hostname、旧沙箱容器手删。
+- 2026-11-28（工单 agent；分支 `worktree-155-image-compose-docs`，`bb26708`…`d741aec`）：
+  **改动**
+  - `Dockerfile`（新建）：
+    - 构建阶段用 `node:22-bookworm-slim` 加 uv，`uv build --wheel` 时由 `hatch_build.py` 用 pnpm 10.33.0 把网页打进 wheel。
+    - 产品阶段用 `python:3.12-slim`：
+      - 装 `data-agent[im]`（版本照 `uv export --frozen`）；dbt-core、dbt-duckdb、dbt-postgres 不手写版本，由 uv.lock 导出的约束文件定成 1.10.23 / 1.10.0 / 1.10.2。
+      - docker CLI 取自 `docker:29-cli`。
+      - wheel 里没有网页就构建失败（没有 pnpm 时构建钩子只警告）。
+      - 以 uid 10001 运行（第 14 条），`HOME=/home/data-agent`，`CMD data-agent web`。
+  - `.dockerignore`（新建）：排除 `.env*`、`**/*.env`、`.git`、`.claude`、`.venv`、`node_modules`、`runs`。保留 wheel 必需的 `skills/`、`skills-frozen/`、`evals/`、`web/`、`hatch_build.py`。
+  - `deploy/docker-compose.yml`（新建）：
+    - `sandbox-image` 服务从 `../sandbox-image` 构建 `data-agent-sandbox`，运行的是 `true`，跑完就退出。data-agent 用 `service_completed_successfully` 等它。
+    - 挂 `/var/run/docker.sock`，旁边注释写明这等于宿主机 Docker 权限，也就是宿主机 root。
+    - 照 152 用同名路径挂载 `${DATA_AGENT_DIR:-/srv/data-agent}`，不用命名卷。`config.toml`、`runs/`（以后的设置库同目录）和 `cache/`（值字典缓存，`XDG_CACHE_HOME`）都在这个目录下。
+    - `group_add: ${DOCKER_GID}`；`hostname: ${DATA_AGENT_HOSTNAME:-data-agent-1}`，每个实例一个。
+    - `DATA_AGENT_MODE=cloud`，`DATA_AGENT_CONFIG` 指向 `config.toml`。
+    - 密钥文件 `env_file` 默认 `/etc/data-agent/data-agent.env`，在仓库外，`required: false`。
+    - `healthcheck` 用 python 的 urllib 请求 `/healthz`（slim 镜像里没有 curl）。
+  - `deploy/config.example.toml`（新建）：
+    - 只用本版本认的键：`[server]` 的 `host = "0.0.0.0"`、`port`、`runs_dir = "/srv/data-agent/runs"`，加一个 Postgres 数据源（只写变量名）。
+    - DuckDB、联网、Slack、追踪四段注释掉。
+    - 主机名只用 `.example`。
+  - `docs/deploy.md`（新建）：
+    - 步骤；环境变量三张表（Compose 读的、写死的、密钥文件里的）。
+    - 管理令牌：生成方法、bearer 的带法、401 原文。cloud 下即使监听回环地址，没令牌也是全部 401（`cli.py:1154`）。
+    - `/openapi.json`、`/docs`、`/redoc` 不要凭据（第 11 条）。
+    - Docker 套接字：权限、`group_add`、Linux 和 colima 的 gid 取法。
+    - 持久目录：为什么必须同名路径、Linux 要 `chown 10001`、colima 要放在 `$HOME` 下、备份方法。
+    - 沙箱：24 小时存活上限、非 root、每实例一个 hostname；163 之前的旧容器给出手删命令；Mac 改 hostname 的限制。
+    - cloud 下每条收紧，照 153 的原文：联网默认关、配置文件能打开、`--network` 拒绝、409 原文、dbt 锁和 `[policy].dbt_target = "task"` 解锁、`local` 后端拒绝。
+    - 升级；已知限制。
+    - 154、158、159、161 都没合入，写"见后续"；160 不写。
+  - `docs/setup.md`、`README.md`：各加一行指向 `docs/deploy.md`。
+  - `Makefile`：加 `image`（`docker build -t data-agent .`）和 `image-smoke`（`pytest -m integration tests/test_deploy_image.py`）。
+  - 测试：
+    - `tests/test_deploy.py`：不起容器，15 条，进 `make check`。读 Compose、示例配置、Dockerfile 和 `.dockerignore`；示例配置用 cloud 模式真加载一次。
+    - `tests/test_deploy_image.py`：标 `integration`，资源用 `da-155-smoke-<hex>` 前缀。用 compose 构建、起服务，然后检查：
+      - healthy；`/healthz` 返回 200 `{"ready":true}`；`/` 能打开页面；
+      - `/api/runs` 不带令牌、带错令牌都是 401，带对令牌 200；
+      - 容器里 `data-agent --help` 能跑，用户不是 root；
+      - `dbt --version` 能跑，`docker version` 能连到守护进程，`slack_bolt`、`slack_sdk`、`aiogram`、`discord` 都能导入；
+      - `sandbox-image` 服务没有留着运行；
+      - 在容器里对 `runs_dir` 下的工作区起一个真的 `DockerSandbox`，两边各传一个文件，并核对沙箱以 uid 10001 运行。
+
+  **本机证据**
+  - `make check`（`d741aec`，输出在 `runs/155/make-check-final.txt`）：rc=0。ruff `All checks passed!`；`568 files already formatted`；basedpyright `0 errors, 0 warnings, 0 notes`；pytest `4015 passed, 3 skipped, 92 deselected, 93 xfailed`；web `Tests 465 passed (465)`。
+  - `env -i PATH=$PATH HOME=$HOME docker compose -f deploy/docker-compose.yml config`：rc=0，不设任何变量也能通过（输出在 `runs/155/compose-config.txt`）。
+  - 从仓库根用 `-f` 调用时，Compose 会读 compose 文件同目录的 `.env`：放一份副本加 `.env`（`DOCKER_GID=991`）实测，`group_add` 为 `"991"`。
+  - 镜像构建、冒烟：**没有跑**，本机没有 Docker 守护进程。下面的命令交给主会话。
+
+  **审查**
+  - `da-review main` 第 1 轮：
+    - P1：文档写的密钥文件 `deploy/data-agent.env` 在仓库和构建上下文里。已修（`169328b`）：默认路径移到 `/etc/data-agent/data-agent.env`，`.dockerignore` 加 `**/*.env`，补了测试。`.gitignore` 不在 Authority 里，没改。
+    - P2：第 5 步的 curl 用了没设的 shell 变量。已修：先从密钥文件读出令牌。
+  - `eng:code-review main`，已修（`d741aec`）：
+    - dbt 版本既手写又有约束文件，改成只靠约束文件；
+    - 网页检查不再写死 `python3.12` 路径；
+    - 两处 `docker run --user 0` 合成一个 helper；
+    - 文档几处：cloud 下令牌总是要；Linux 文件属主标"未实测"；补 Mac 改 hostname 的限制；"见后续"里的环境变量设了也不起作用；
+    - 一处多余的括号。
+  - 不修的，及理由：
+    - `DOCKER_GID` 默认 0：改成必填（`:?`）会让验收要求的裸 `docker compose config` 失败。不设时起沙箱会报 `permission denied`，不会悄悄出错，文档也写明了。
+    - `tests/test_deploy.py` 没标 `integration`：Authority 写的"`tests/`：镜像或 Compose 的冒烟测试，标 `integration`"说的是冒烟测试。这个文件不起容器，按 AGENTS.md"新行为配测试"放进 `make check`，由主会话接受或要求标上。
+    - 有一条测试检查注释的文字：验收要求"旁边有注释写明"，所以保留。
+    - `make test-integration` 现在多了一次整个镜像的构建：工单写"放进 `make test-integration` 或单独的目标"，两样都给了。
+
+  **报告、不修**
+  - `docs/setup.md` 里 `server.host` 那一行还写着"只接受本机回环"，已经被 153 推翻了；本工单只能改一行指针。
+  - 镜像里的 `BUILD_COMMIT` 是 `unknown`，因为构建上下文不带 `.git`。
+  - 镜像里没有 `git`，154 合入时要加。
+  - 示例的端口发布在所有网卡上（`8765:8765`），而文档说只把反向代理开出去。要更严可以改成 `127.0.0.1:${DATA_AGENT_PORT}:8765`。
+  - 我读了一次 `.env.example`（`cat`，输出时去掉了等号后的值），这违反 AGENTS.md"不读 `.env*`"。文件里没有真实的值。
+- 2026-11-28（主会话）：工单 agent 读了 `.env.example`（违反 AGENTS.md"不读 `.env*`"；文件里没有真实值，输出时去掉了值），记下。`tests/test_deploy.py` 不标 integration 进 `make check` 接受；`DOCKER_GID` 默认 0 接受。服务器冒烟后一并退回：端口改成只发布到 127.0.0.1、`docs/setup.md` 的 `server.host` 那一行改正。

@@ -156,3 +156,4 @@ Branch: worktree-154-git-context
 - 2026-11-28（主会话）：PR #165 CI 绿；Codex GitHub app 1 条 P1（Codex 自己复现了）。**退回（第 1 轮）：在原分支 `worktree-154-git-context` 上接着修**：
   1. **P1：拉下来的目录里嵌套的符号链接能指到宿主机**（`src/data_agent/git_sources.py:405` 附近）：检查只 resolve 配置的那个目录本身，`#skills` 下 `skills/demo/host-data.txt` 指向检出目录外也放行；之后 `agent.packaged_skills()` 用 `shutil.copytree(..., symlinks=False)` 把链接解引用、把宿主文件复制进 agent 看得见的插件。恶意的仓库更新可以借此带出宿主的凭据或库文件。接受一个目录前（首次拉取和每次刷新）检查它下面所有符号链接的目标都在检出目录内，越界就拒绝这次拉取（首次拉取报错点名文件；刷新时照旧用上一次的内容、记 ERROR）。配修复前会失败的单元测试（嵌套链接、链接到目录、链接链）。
   2. **单独 `run` 退出后留下的克隆目录和 `current` 文件**（服务器核查发现，`git_sources.py:282-289`）：删掉自己的拉取时，如果这个克隆目录下已没有别的拉取，连同目录和 `current` 一起删；`current` 不能指向已删的拉取。配单元测试。
+- 2026-11-28（主会话）：155 的产品镜像里没有 `git`。154、155 后合入的一方在 `Dockerfile` 产品阶段装 `git`（154 的 Authority 照此放宽到 `Dockerfile` 这一行），`docs/deploy.md` 的"见后续"改成 git 来源的写法。
