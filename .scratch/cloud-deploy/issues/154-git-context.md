@@ -1,6 +1,6 @@
 # 154 — 上下文从 git：git 地址 → 本地路径（浅克隆、`[server].refresh`、原子切换、失败回退）
 
-Status: in-progress
+Status: in-review
 Blocked by: product-config 143, product-config 147, product-config 148, 151, 152
 Spec: ../spec.md（Implementation Decisions"上下文从 git"）；决定：`.scratch/product-config/decisions.md` Q8"git 来源"
 Claimed by: claude-code (opus 5.5), 2026-11-28
@@ -329,3 +329,25 @@ Branch: worktree-154-git-context
   - **`uv run pytest tests/test_git_sources.py tests/acceptance/test_cloud_git_sources.py -q`**: 95 passed.
   - **Not done:** `da-review` was not run this round (it was not in the instructions). No real web run and no image check on the server yet.
 - 2026-11-28（主会话）：开放问题由主会话定（`decisions.md`"主会话定"第 15 条补完）：git 值永远以部署层文件为准，存储里播种的 git 值副本在解析时忽略（文件里改了 git 地址或 ref 不需要 `use_file`）。159 已合入（PR #167），本分支在 `cli.py`、`web/app.py` 冲突。**接着做**：(1) 合并 origin/main、解冲突（159 的登录、`Access`、`login`/`access` 参数和 Cookie 与本工单的 `git`/`refresh_seconds` 两边都保留）；(2) 解析时对 git 键忽略存储层的值、用文件的（配修复前会失败的测试：播种后改文件的 git ref，运行拿到新 ref 的拉取路径）。之后 `make check`、`da-review main`。不算退回轮次。
+- **2026-11-28 (ticket agent, claude-code opus 5.5; not a return round)**: did the two items from the main session's last Comment.
+  - **(1) Merged origin/main (159)** (`335894f`). Two conflicts, both resolved by keeping both sides:
+    - `cli.py` `serve_web`: `create_app(... login=login, access=access, **git/refresh_seconds)`.
+    - `web/app.py`: both sides' imports (`resolve_git`/`GitSources` and the `Access`/`login` imports); the `create_app` signature has `login`, `access`, `git`, `refresh_seconds`; the docstring covers both.
+    - The rest merged on its own. In the merged code, `refresh_loop`/lifespan and 159's `RequireToken`/`add_login` don't touch each other.
+  - **(2) Git keys take the files' value** (`667dac6`):
+    - `settings/resolve.py` `resolve`: for a git key, a store value that holds a git value (`config.holds_git_value`) is skipped in every layer of the chain. Because `Store.set` refuses git values, any git value in the store is a copy from the seed or `use_file`.
+    - The same values are no longer reported as org-layer mismatches, since they are ignored and do not conflict with the files.
+    - Updated the `config.with_pulls` docstring to match.
+    - Outside the listed Authority: `settings/resolve.py` is not in it. Changed under the instruction "解析时"; the main session should confirm.
+    - Tests that failed before the fix:
+      - `test_the_files_git_values_win_over_the_seeded_copies_in_the_store`: seeded with `@main`, then the file changed to `@next`; the run should get `next`'s pull path and no mismatch. Before the fix it failed with a `Mismatch(skills.dirs …)`.
+      - `test_a_run_reads_the_pull_of_the_files_git_ref_changed_after_the_seed`: `data-agent run` after the seed, with the file changed to `@next`; the prompt should have NEXT-NOTE and not GIT-NOTE. Before the fix: exit 2, `org: instructions.files: no instructions file git+file://…@main#team/notes.md`.
+    - Changed an assertion in my own test `test_config_show_with_a_store_gives_the_servers_pull` (not an acceptance test): the source of `skills.dirs` in `config show` went from `org` to the config file path, as decision 15 requires.
+  - **make check** (on `667dac6`, `runs/154/make-check-r7.txt`, one run): ruff All checks passed; 578 files already formatted; basedpyright 0 errors; pytest 4270 passed, 3 skipped, 26 xfailed, 0 XPASS; web 465 passed; exit=0.
+  - **da-review main** (`runs/154/da-review-r7.txt`): 1 finding.
+    - P2 `git_sources.py:127`: `urlsplit` raises a bare `ValueError` on a malformed URL. It skips `git_value`'s file-and-key wrapping, and with a fullwidth `＠` the message repeats the password. Confirmed against the code and reproduced: `ValueError netloc 'u:secretpw＠host' contains invalid characters…` and `Invalid IPv6 URL`.
+    - Fixed (`6a213d9`): the parser's error now becomes `GitValueError("not a URL …") from None`, without the original message.
+    - Tests: two new cases in `test_a_git_value_written_wrong_is_refused` (fullwidth at sign, unclosed IPv6 bracket) that assert `hunter2` is not in the message. Both failed before the fix.
+    - Checks after the fix (`runs/154/check-r7-fix.txt`): ruff and format pass, basedpyright 0 errors, `tests/test_git_sources.py` + `tests/acceptance/test_cloud_git_sources.py` 99 passed. The full `make check` was not run again.
+  - **Not done:** `da-review` and `eng:code-review` were not run on the `6a213d9` fix; no real-model run, no real web run, no image check on the server.
+- 2026-11-28（主会话）：`settings/resolve.py` 的改动（超出列出的 Authority）接受。
