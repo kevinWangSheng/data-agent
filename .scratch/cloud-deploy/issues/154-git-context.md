@@ -1,6 +1,6 @@
 # 154 — 上下文从 git：git 地址 → 本地路径（浅克隆、`[server].refresh`、原子切换、失败回退）
 
-Status: in-review
+Status: done
 Blocked by: product-config 143, product-config 147, product-config 148, 151, 152
 Spec: ../spec.md（Implementation Decisions"上下文从 git"）；决定：`.scratch/product-config/decisions.md` Q8"git 来源"
 Claimed by: claude-code (opus 5.5), 2026-11-28
@@ -352,3 +352,4 @@ Branch: worktree-154-git-context
   - **Not done:** `da-review` and `eng:code-review` were not run on the `6a213d9` fix; no real-model run, no real web run, no image check on the server.
 - 2026-11-28（主会话）：`settings/resolve.py` 的改动（超出列出的 Authority）接受。
 - 2026-11-28（主会话）：服务器镜像核查（`6a213d9`，$0）：`docker build` rc=0；容器里 `id -u` 10001、`/usr/bin/git`、`git version 2.47.3`、`git ls-remote https://github.com/git/git HEAD` 拿到提交号；镜像已删。
+- 2026-11-28（主会话）：CI 绿、Codex 当前 head 无新意见（`6a213d9`）；镜像里有 git。PR #165 squash 合并（`e6addd7eb3a2d2a28db61136778d1caf04485b0a`）。Status done。
