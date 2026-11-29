@@ -21,6 +21,7 @@ import hashlib
 import hmac
 import json
 import logging
+import re
 import secrets
 import time
 from dataclasses import dataclass, field
@@ -47,6 +48,12 @@ SCOPES = "openid profile"
 STATE_SECONDS = 600
 # At most this many sign-ins waiting for their callback; the oldest is dropped beyond it.
 STATE_LIMIT = 1000
+# What `sign` makes: two base64url parts. Anything else (a cookie is the browser's to send) is
+# refused before it is decoded or signed.
+SESSION_SHAPE = re.compile(r"[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+")
+# The cookie binding a sign-in's `state` to the browser that started it (login CSRF): set with
+# the redirect to Slack, sent back only to the callback, good as long as the state.
+STATE_COOKIE = "data_agent_sign_in"
 USER_CLAIM = "https://slack.com/user_id"
 TEAM_CLAIM = "https://slack.com/team_id"
 
@@ -95,7 +102,7 @@ def sign(identity: Identity, key: str, admin_token: str = "") -> str:
 def verify(value: str, key: str, admin_token: str = "") -> Identity | None:
     """The person a cookie value is the session of; None when it is forged, altered, expired, or
     of an admin token other than `admin_token`."""
-    if not key or value.count(".") != 1:
+    if not key or not SESSION_SHAPE.fullmatch(value):
         return None
     payload, given = value.split(".")
     if not hmac.compare_digest(given.encode(), signature(payload, key).encode()):

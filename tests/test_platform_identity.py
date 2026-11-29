@@ -525,3 +525,39 @@ def test_without_slack_only_the_session_key_is_asked(
     made, _ = cli.web_login(argparse.ArgumentParser(), config(tmp_path), None, None)
     assert made.slack is None and made.session_key == KEY
     assert KEY not in repr(made)
+
+
+# --- Review round 1 (Codex) -------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("value", ["é.invalid", "a.é", "ab\x00.cd", "a b.cd"])
+def test_a_cookie_beyond_base64url_is_refused_not_an_error(value: str) -> None:
+    assert login.verify(value, KEY) is None
+    assert identity_of({"cookie": f'{COOKIE}="{value}"'}, TOKEN, Login(KEY)) is None
+
+
+def test_a_non_ascii_cookie_on_the_api_is_a_401(tmp_path: Path) -> None:
+    client = TestClient(cloud_app(tmp_path), base_url="https://testserver")
+    response = client.get("/api/me", headers={"Cookie": f'{COOKIE}="\\351.invalid"'})
+    assert response.status_code == 401
+
+
+def test_a_callback_from_another_browser_signs_no_one_in(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Login CSRF: someone's callback URL (their own state and code) opened in another browser
+    signs that browser in as no one."""
+    info = {"ok": True, login.USER_CLAIM: "U0ATTACK1", login.TEAM_CLAIM: TEAM}
+    OpenId({"ok": True, "access_token": ACCESS_TOKEN}, info).patch(monkeypatch)
+    app = cloud_app(tmp_path)
+    attacker = TestClient(app, base_url="https://testserver")
+    location = attacker.get(login.LOGIN_PATH, follow_redirects=False).headers["location"]
+    state = re.search(r"state=([^&]+)", location)
+    assert state is not None
+    victim = TestClient(app, base_url="https://testserver")
+    params = {"code": "c0de", "state": state[1]}
+    response = victim.get(login.CALLBACK_PATH, params=params, follow_redirects=False)
+    assert response.status_code == 400 and "set-cookie" not in response.headers
+    # The browser that started it still signs in.
+    response = attacker.get(login.CALLBACK_PATH, params=params, follow_redirects=False)
+    assert response.status_code == 303 and attacker.cookies.get(COOKIE)

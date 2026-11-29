@@ -4,6 +4,7 @@ Signature fixed by ticket 73 (the acceptance tests in tests/acceptance/test_web_
 app through it); tickets 77 and 78 implement it.
 """
 
+import hmac
 import json
 import logging
 from collections.abc import AsyncIterator, Mapping, Sequence
@@ -35,6 +36,8 @@ from data_agent.settings.login import (
     LOGIN_PATH,
     LOGOUT_PATH,
     MAX_AGE,
+    STATE_COOKIE,
+    STATE_SECONDS,
     TOKEN_PATH,
     Login,
     SignInFailed,
@@ -449,11 +452,27 @@ def add_login(app: FastAPI, login: Login, admin_token: str) -> None:
 
     @app.get(LOGIN_PATH, include_in_schema=False)
     def slack_login() -> Response:
-        return RedirectResponse(slack.authorize_url(states.issue()), status_code=302)
+        state = states.issue()
+        response = RedirectResponse(slack.authorize_url(state), status_code=302)
+        # Binds the state to this browser (login CSRF); left to expire, as the state is used
+        # once on the server, so the callback sets nothing but the session.
+        response.set_cookie(
+            STATE_COOKIE,
+            state,
+            max_age=STATE_SECONDS,
+            path=CALLBACK_PATH,
+            secure=True,
+            httponly=True,
+            samesite="lax",
+        )
+        return response
 
     @app.get(CALLBACK_PATH, include_in_schema=False)
-    async def slack_callback(code: str = "", state: str = "") -> Response:
-        if not state or not states.take(state):
+    async def slack_callback(request: Request, code: str = "", state: str = "") -> Response:
+        started = request.cookies.get(STATE_COOKIE, "")
+        # This browser's own state first: another's callback URL does not use the state up.
+        same_browser = bool(state) and hmac.compare_digest(started.encode(), state.encode())
+        if not same_browser or not states.take(state):
             raise HTTPException(400, "this sign-in was not started here, or took too long")
         if not code:
             raise HTTPException(400, "Slack sent no code")
