@@ -66,6 +66,20 @@ class Identity:
         return f"user:{self.user}"
 
 
+# The organisation admin as a session of the admin token, and local mode, see it: no one person.
+ADMIN = Identity(None, None, org_admin=True)
+
+
+def slack_person(user: str, team: str) -> Identity:
+    """Someone signed in with Slack: user `user` of the workspace whose team id is `team`."""
+    return Identity(f"slack:{user}", slack_workspace(team))
+
+
+def slack_workspace(team: str) -> str:
+    """The scope id of the Slack workspace whose team id is `team` (`workspace:slack:T...`)."""
+    return f"workspace:slack:{team}"
+
+
 class Access:
     """The permission check (module docstring). `slack`: a Slack workspace's scope id to its bot
     client; `clock`: seconds, for the cache."""

@@ -561,3 +561,21 @@ def test_a_callback_from_another_browser_signs_no_one_in(
     # The browser that started it still signs in.
     response = attacker.get(login.CALLBACK_PATH, params=params, follow_redirects=False)
     assert response.status_code == 303 and attacker.cookies.get(COOKIE)
+
+
+# --- Review round 2 (eng:code-review) ----------------------------------------------------------
+
+
+def test_slack_out_of_reach_is_a_failed_sign_in_not_an_error(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    from slack_sdk.web.async_client import AsyncWebClient
+
+    async def down(self: Any, **kwargs: Any) -> Any:
+        raise TimeoutError(f"slow while sending {kwargs.get('code')} {SECRET}")
+
+    monkeypatch.setattr(AsyncWebClient, "openid_connect_token", down)
+    with pytest.raises(SignInFailed) as failed:
+        asyncio.run(login.slack_identity(SLACK_LOGIN, "c0de"))
+    assert "TimeoutError" in str(failed.value)
+    assert "c0de" not in str(failed.value) and SECRET not in str(failed.value)

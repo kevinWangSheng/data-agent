@@ -76,7 +76,7 @@ from data_agent.sandbox import (
     is_docs_target,
     skill_mounts,
 )
-from data_agent.settings.access import Access
+from data_agent.settings.access import Access, slack_workspace
 from data_agent.settings.login import (
     OIDC_CLIENT_ID_ENV,
     OIDC_CLIENT_SECRET_ENV,
@@ -1524,4 +1524,4 @@ def web_login(
         )
     bot = slack.tokens["bot_token_env"]
     login = Login(key, SlackLogin(client_id, secret, public_url, frozenset({team})))
-    return login, Access(config, {f"workspace:slack:{team}": bot_client(bot)})
+    return login, Access(config, {slack_workspace(team): bot_client(bot)})

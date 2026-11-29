@@ -29,7 +29,7 @@ from starlette.requests import cookie_parser
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from data_agent.config import EffectiveConfig, default_config
-from data_agent.settings.access import Access, Identity
+from data_agent.settings.access import ADMIN, Access, Identity, slack_person, slack_workspace
 from data_agent.settings.login import (
     CALLBACK_PATH,
     COOKIE,
@@ -135,7 +135,7 @@ UNAUTHORIZED = (
 
 SIGN_IN = "sign in (a session cookie) or send Authorization: Bearer <DATA_AGENT_ADMIN_TOKEN>"
 # Who a request is without a credential to check (local mode, settings detail 12).
-LOCAL = Identity(None, None, org_admin=True)
+LOCAL = ADMIN
 
 
 def authorized(headers: Mapping[str, str], admin_token: str) -> bool:
@@ -156,7 +156,7 @@ def identity_of(
     with `login` (cloud mode, settings ticket 159), else the session cookie (`login.verify`), of
     a Slack workspace the config still lists."""
     if authorized(headers, admin_token):
-        return Identity(None, None, org_admin=True)
+        return ADMIN
     if login is None:
         return None
     value = cookie_parser(headers.get("cookie", "")).get(COOKIE)
@@ -166,7 +166,7 @@ def identity_of(
     if identity is None or identity.org_admin:
         return identity
     teams = login.slack.teams if login.slack is not None else frozenset[str]()
-    if identity.workspace not in {f"workspace:slack:{team}" for team in teams}:
+    if identity.workspace not in {slack_workspace(team) for team in teams}:
         return None
     return identity
 
@@ -209,6 +209,13 @@ def identity(request: Request) -> Identity:
     """The request's `Identity` (`RequireToken`); `LOCAL` when no credential is asked."""
     found = getattr(request.state, "identity", None)
     return found if isinstance(found, Identity) else LOCAL
+
+
+def who(person: Identity, access: Access | None = None) -> dict[str, Any]:
+    """`GET /api/me`'s answer: `{"user", "workspace", "org_admin"}`; without `access`, only
+    `person.org_admin` makes an admin."""
+    admin = access.is_org_admin(person) if access is not None else person.org_admin
+    return {"user": person.user, "workspace": person.workspace, "org_admin": admin}
 
 
 def where_of(person: Identity) -> Where | None:
@@ -289,12 +296,7 @@ def create_app(
     @app.get("/api/me")
     def me(request: Request) -> dict[str, Any]:
         """Who the request is: `{"user", "workspace", "org_admin"}`."""
-        person = identity(request)
-        return {
-            "user": person.user,
-            "workspace": person.workspace,
-            "org_admin": access.is_org_admin(person),
-        }
+        return who(identity(request), access)
 
     @app.get("/api/options")
     def options() -> dict[str, Any]:
@@ -437,8 +439,7 @@ def add_login(app: FastAPI, login: Login, admin_token: str) -> None:
         given = body.get("token") if isinstance(body, dict) else None
         if not isinstance(given, str) or not same_token(given, admin_token):
             return JSONResponse({"detail": "wrong token"}, status_code=401)
-        person = Identity(None, None, org_admin=True)
-        return signed_in(person, JSONResponse({"user": None, "workspace": None, "org_admin": True}))
+        return signed_in(ADMIN, JSONResponse(who(ADMIN)))
 
     @app.post(LOGOUT_PATH, include_in_schema=False)
     def logout() -> Response:
@@ -484,7 +485,7 @@ def add_login(app: FastAPI, login: Login, admin_token: str) -> None:
         if team not in slack.teams:
             log.info("Sign in with Slack refused: workspace %s is not this server's", team)
             raise HTTPException(403, "this Slack workspace is not one this server serves")
-        person = Identity(f"slack:{user}", f"workspace:slack:{team}")
+        person = slack_person(user, team)
         return signed_in(person, RedirectResponse("/", status_code=303))
 
 

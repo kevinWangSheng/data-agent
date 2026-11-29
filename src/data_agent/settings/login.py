@@ -28,7 +28,7 @@ from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import urlencode
 
-from data_agent.settings.access import Identity
+from data_agent.settings.access import ADMIN, Identity
 
 COOKIE = "data_agent_session"
 # Seven days (decisions.md "主会话定" 4).
@@ -121,7 +121,7 @@ def verify(value: str, key: str, admin_token: str = "") -> Identity | None:
     if mark is not None:
         if not admin_token or not hmac.compare_digest(mark, token_mark(admin_token, key)):
             return None
-        return Identity(None, None, org_admin=True)
+        return ADMIN
     if user is None:
         return None
     return Identity(user, workspace)
@@ -217,8 +217,13 @@ async def slack_identity(login: SlackLogin, code: str) -> tuple[str, str]:
         if not isinstance(access_token, str) or not access_token:
             raise SignInFailed(f"openid.connect.token: {exchanged.get('error') or 'no token'}")
         info = await AsyncWebClient(token=access_token, logger=QUIET).openid_connect_userInfo()
+    except SignInFailed:
+        raise
     except SlackApiError as exc:
         raise SignInFailed(f"Slack refused the sign-in: {exc.response.get('error')}") from None
+    except Exception as exc:
+        # Slack out of reach (a timeout, a connection error): its text may hold the request.
+        raise SignInFailed(f"Slack could not be reached: {type(exc).__name__}") from None
     if not info.get("ok"):
         raise SignInFailed(f"openid.connect.userInfo: {info.get('error')}")
     user, team = info.get(USER_CLAIM), info.get(TEAM_CLAIM)
