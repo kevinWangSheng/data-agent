@@ -35,3 +35,7 @@ agent 现在只有查数的 MCP 工具和读文件工具；dbt 任务的 Bash �
 ## Update 2026-11-27：使用者的 MCP 例外；云端默认不联网
 
 见 ADR-0011。使用者自己配置的 MCP 服务器可能带写库凭据：产品允许，文档写明不在只读保证之内；评测一律不加载。`[server].mode = "cloud"` 时默认不联网、沙箱必须是 Docker 后端（挂 Docker socket），本地模式照旧默认联网。
+
+## Update 2026-11-29：试运行写操作（人确认）
+
+第 3 条和第 5 条的"写只走 `dbt_execute`"改为"持久写只走 `dbt_execute`；试运行写操作默认关，在事务内执行后回滚，写库凭据只在隔离的一侧"。试运行写操作是给 LiveSQLBench 管理题加的产品功能（`.scratch/lsb-leaderboard/issues/170-trial-write-tool.md`）：一组修改语句和检查查询在一个事务里执行，返回检查结果后回滚，不留下改动。隔离指 agent 和沙箱命令从环境变量、文件、`/proc` 都拿不到写库凭据。

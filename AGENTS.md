@@ -55,7 +55,7 @@ runs/             运行产出，不进 git
 
 - **MUST**：改文件前先读；只改工单 `Authority` 允许的范围。
 - **MUST**：新行为配测试；bug 修复配一个修复前会失败的测试。
-- **MUST**：沙箱和 agent 拿不到写库凭据；对数据源的写只走 `dbt_execute`（产品里写到每次运行的临时 schema）（ADR-0010）。
+- **MUST**：沙箱和 agent 拿不到写库凭据；持久写只走 `dbt_execute`（产品里写到每次运行的临时 schema）；试运行写操作默认关，在事务内执行后回滚，写库凭据只在隔离的一侧（ADR-0010）。
 - **MUST**：跑榜和评测的入口一律不开 `--network`。
 - **MUST**：从上游复制的文件保留原版权头，并登记到 `NOTICE`（MIT 和 Apache-2.0 都要求保留版权与许可声明；上游自带 `NOTICE` 的，如 data-eng-bench，相关内容一并带上）。
 - **MUST NOT**：从没有许可证的仓库（DataAgentBench）或 nao 里标 `@license Enterprise` 的文件复制代码，只能参考思路。

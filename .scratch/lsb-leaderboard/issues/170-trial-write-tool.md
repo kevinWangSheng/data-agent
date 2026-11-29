@@ -13,7 +13,7 @@ Branch: —
    - **方案 A：数据库里的 SECURITY DEFINER 函数（主会话推荐）**。函数的属主是 `NOLOGIN`、非超级用户的角色，根本没有口令可泄漏；不加容器；产品工具用现有的读连接调用函数。代价：函数里的语句以属主身份执行（`current_user` 是属主，不能 `SET ROLE`，不能调用自己提交的存储过程），函数是 LSB 镜像专用的 PL/pgSQL。推荐依赖两个未核实的前提：表属于同一个非超级用户角色（大概率是 `root`，`evals/livesqlbench_images/bootstrap-db-image.sh:55`，`未确认`）；Lite 管理题的 `sol_sql` 不用带事务控制的存储过程，也不依赖 `current_user`。派工前主会话可在服务器上用现有镜像查 `tableowner` 分布（只出计数）作为依据；权限计数（Context 6）推翻其中一条就改回方案 B。
    - **方案 B：单独的服务容器**。LSB 任务的 compose 里加一个服务，试运行写操作在那里执行，写库口令只在这个服务的环境里；主容器只拿到服务地址。代价：要新服务、它的代码或镜像（服务容器里没有 data-agent，Harbor 只把 agent 装进 `main`，`evals/harbor_agent.py:279`），口令要走宿主 secret，产品工具要对一个远端服务说话（`src/` 里多一个客户端和协议）；如果用产品已有的 http 外部 MCP（`src/data_agent/external_mcp.py:51-53`），又碰到"评测不挂外部 MCP"（`tests/acceptance/test_mcp_eval_unchanged.py:1-3`），要人另外点头。
    - 两种方案下，沙箱命令都能绕过工具自己调用试运行（直连服务，或用读连接调函数），但都提交不了改动。这和工具本身的能力一样，可以接受，写进 README 的隔离说明。
-2. **规则文字**：AGENTS.md 的 MUST"对数据源的写只走 `dbt_execute`"和 ADR-0010 第 3 条（`docs/adr/0010-sandbox-and-credentials.md:14`）。decisions.md 第 3 项定了"产品功能，默认关"，但只为 LSB 放开了 ADR-0010；这个工具默认关、只回滚，在产品里仍是一条新的写路径。要人确认规则改成什么样（审查建议："持久写只走 `dbt_execute`；试运行写操作默认关、事务内执行后回滚、凭据只在隔离一侧"），由主会话改 ADR-0010 和 AGENTS.md；本工单不改这两个文件。
+2. **规则文字（已定，人 2026-11-29 确认；主会话已改 AGENTS.md 和 ADR-0010）**：AGENTS.md 的 MUST"对数据源的写只走 `dbt_execute`"和 ADR-0010 第 3 条（`docs/adr/0010-sandbox-and-credentials.md:14`）。decisions.md 第 3 项定了"产品功能，默认关"，但只为 LSB 放开了 ADR-0010；这个工具默认关、只回滚，在产品里仍是一条新的写路径。要人确认规则改成什么样（审查建议："持久写只走 `dbt_execute`；试运行写操作默认关、事务内执行后回滚、凭据只在隔离一侧"），由主会话改 ADR-0010 和 AGENTS.md；本工单不改这两个文件。
 
 ## Goal
 
