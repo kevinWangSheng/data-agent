@@ -33,6 +33,11 @@
 4. 实验顺序和预算
 5. Full 的最终跑法和提交
 
+## 第 1 项定（2026-11-29，人确认）：提分方向与优先级
+- 起点：按榜单口径（查询 + 管理合计）Lite 约 27%（180 道查询题约 41%，管理题 0）；目标 40% 以上。
+- P0 读懂旧留出集 120 题的失败（$0，已做，见下"P0 结果"）；P1 支持管理题（占 Lite 33%、Full 32%）；P2 LSB 专用规则 Skill + 资料进提示词；P3 多候选按执行结果投票；P4 `deepseek-v4-pro`（先 1 题量单价）。
+- 不做：verifier（沿用 `no-verifiers`）、effort max、上下文工具层、针对判分清洗缺陷改写法。
+
 ## P0 结果：旧留出集 120 题的失败归类（2026-11-29，主会话派 8 个 sonnet 子 agent）
 
 - 数据：`lsb-holdout-1` 的 `no-verifiers`，120 题 × 3 = 360 个 trial；有失败的 86 题（68 题 3 次全错、18 题有对有错）、233 个失败 trial。子 agent 只读轨迹、提交的 SQL、判分结果（只有 outcome）和公开资料，没有标准答案。逐题报告在会话临时目录，不进 git。
@@ -41,6 +46,9 @@
 - 子 agent 提的通用规则（交给 P2 的 Skill）：只按题目给的键排序、不加次排序键、不自行改排序方向；问"ID"取主键、问"关联的 X"取名称列；知识库定义的每个条件和公式照原样用、不缩放、不换成名字相近的列；按定义的粒度先算再汇总、排名在过滤前算；不加题目没要求的过滤、去重、`COALESCE`、`NULLS LAST`；只输出问到的列，日期类保持原生类型；两参数 `ROUND` 先转 `numeric`，交答案前把最终 SQL 原样执行一次；结果整列相同、几乎全表、或空结果时回头重读定义。
 
 ## 第 2 项定（2026-11-29，人确认）：一份 LSB 配置的四层
+
+> **实现已改（2026-11-29，主会话）**：下面第 2 层"每道题的项目级配置"不再做。显式 `--config` 时产品不读项目级配置（`src/data_agent/config.py:877-878`），docs 在工作区内会被拒绝（`src/data_agent/agent.py:3064-3078`）。改为冲榜专用层 `evals/profiles/layers/lsb/sources.toml`（固定数据源名，`docs = "/lsb_docs"`，只在冲榜运行用 `--layer` 叠加）。以 `../lsb-leaderboard/spec.md` "主会话已定" 为准。意图不变：数据源用产品的 `[sources.*]` 声明。
+
 1. 基础配置 `evals/profiles/livesqlbench.toml`：模型、轮数上限、答案格式、不联网、`no-verifiers`。
 2. 每道题的项目级配置 `/app/.data-agent/config.toml`（题目生成器写）：`[sources.<库名>]` 的连接、一句话说明、`docs = "/app/db_assets"`。
 3. LSB 专用 Skill 放 `evals/profiles/livesqlbench/skills/`，用 `[skills].dirs` 引用，预加载；短（60 行内），交答案前再提醒。规则来自 P0 结果。

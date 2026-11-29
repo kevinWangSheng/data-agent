@@ -1,7 +1,7 @@
 # 170 — 产品功能：试运行写操作工具；LSB 任务给工具服务器一个可写连接（spec D）
 
-Status: ready-for-agent
-Blocked by: 168
+Status: needs-info
+Blocked by: 168；人定 `--sandbox local` 下写库 URL 可被沙箱读到是否接受（HANDOFF 2026-11-29 LSB 冲榜交接）
 主会话已定（spec "主会话已定" 6、7）：新建非超级用户角色、只对本题的库有写权限，不用 `lsb_writer`；`--sandbox local` 下的 `/proc` 暴露接受为已知限制。
 Spec: ../spec.md
 Claimed by: —
