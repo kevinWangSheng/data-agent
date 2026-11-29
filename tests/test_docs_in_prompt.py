@@ -203,6 +203,20 @@ def test_with_the_files_in_the_system_prompt_goes_as_a_file(tmp_path: Path) -> N
     assert "GLOSSARY" in prompt_file.read_text()
 
 
+def test_a_relative_prompt_file_is_passed_absolute(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """da-review P1: the CLI runs in the workspace, so a path relative to the launching
+    directory (`--events-dir events`) would name another file there."""
+    docs = docs_of(tmp_path, {"glossary.md": b"GLOSSARY\n"})
+    task, config = task_of(tmp_path), config_of(tmp_path, docs, ON)
+    monkeypatch.chdir(tmp_path)
+    options = options_of(task, config, Path("events") / "prompts" / "run-x.md")
+    written = (tmp_path / "events" / "prompts" / "run-x.md").resolve()
+    assert options.system_prompt == {"type": "file", "path": str(written)}
+    assert "GLOSSARY" in written.read_text()
+
+
 def test_a_prompt_longer_than_one_argument_goes_as_a_file(tmp_path: Path) -> None:
     docs = docs_of(tmp_path, {"kb.jsonl": b'{"k": "v"}\n' * 15000})
     limit = "docs_in_prompt_max_bytes = 200000\n"

@@ -2535,9 +2535,11 @@ def prompt_option(
         for files in map(docs_in_prompt, source_contexts(task, config))
     ):
         return prompt
-    prompt_file.parent.mkdir(parents=True, exist_ok=True)
-    prompt_file.write_bytes(prompt.encode())
-    return SystemPromptFile(type="file", path=str(prompt_file))
+    # Absolute: the CLI runs in the workspace, not where the run started (`cwd` below).
+    path = prompt_file.resolve()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(prompt.encode())
+    return SystemPromptFile(type="file", path=str(path))
 
 
 def build_options(
