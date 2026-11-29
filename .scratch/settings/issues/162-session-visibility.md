@@ -160,3 +160,91 @@ Branch: worktree-162-session-visibility
 - 2026-11-29（主会话）：PR #170 CI 绿；Codex 1 条 P2（性能）。**退回（第 1 轮）：在原分支 `worktree-162-session-visibility` 上接着修**：
   1. **列表可见性按运行逐个查，平方级**（`src/data_agent/web/runs.py:76`）：非管理员时两个列表端点对每个运行调 `Store.run_entry()` → `session_of_run()` → `session()`，后者 `SELECT run_id FROM session_runs WHERE thread = ? ORDER BY rowid` 因 `thread` 没有索引而全表扫描，还为拿属主和作用域把整个会话的运行历史读出来；N 个运行就是 N 次全表扫描，对话页定时刷新列表时反复发生。改成一次批量 join 取所需的运行与会话元数据（不读 `Session.runs`），并给 `session_runs(thread)` 加索引（新迁移）。授权本工单改 `src/data_agent/settings/store.py`：加批量查询方法和这条迁移，不改已有方法的行为。配测试（批量结果与逐个查一致；迁移从旧版本升级）。
   - 先 merge origin/main。
+Warning: no stdin data received in 3s, proceeding without it. If piping from a slow command, redirect stdin explicitly: < /dev/null to skip, or wait longer.
+Warning: this sign-in ends between 2026-12-04 and 2026-12-07 (in 5 days at the earliest). Renewing it does not move those dates. Run claude auth login before then, or use claude setup-token for unattended jobs.
+Waiting for `make check` to finish.
+
+Still waiting on `make check` (the previous run took about 13 min).
+
+`make check` is running (about 13 min). I'll commit when it passes.
+
+Still waiting on `make check`.
+
+Final `make check` is running; I'll commit and write up once it finishes.
+
+第 1 轮退回已修完，提交在分支 `worktree-162-session-visibility` 上，`make check` 通过。两道审查都只看了 `98adc4f`，之后的两个修复提交没有审查过。下面是要抄进工单的内容。
+
+## 抄进工单
+
+**Status:** `in-review`
+
+**Ledger**
+- Attempts: 2
+- Review rounds: 2 (round 1: da-review 1 fix, eng:code-review 1 fix; returned round 1: one fix round, `d4c7788` + `198f018`)
+- Model spend: $0
+- Outcome: —
+
+**Comment**
+
+- 2026-11-29（工单 agent，退回第 1 轮）：
+  - **提交**：
+    - `cdf3953`：merge origin/main，没有冲突。
+    - `98adc4f`：退回的那条修复，批量查索引并给 `session_runs(thread)` 加索引。
+    - `d4c7788`：审查结果的修复。
+    - `198f018`：把只读规则收窄，保证 local 模式不变。
+  - **退回那条怎么修的**（`98adc4f`）：
+    - `Store.run_entries(run_ids)`：运行表和会话表 join 一次查完，每 500 个 id 一条语句，不读 `Session.runs`。
+    - 迁移 4：`CREATE INDEX session_runs_by_thread ON session_runs (thread)`，`SCHEMA_VERSION` 改为 4。
+    - `Viewing.entries` 改调 `run_entries`，两个列表端点对非管理员都只查一次索引。
+  - **`store.py` 的改动范围**：
+    - 加了两个批量方法：`run_entries`，和 `d4c7788` 加的 `thread_entries`。
+    - 加了一个共用的 `entry_of`，"作用域是频道才算频道"这条规则只写一处。
+    - `run_entry`、`session`、`session_of_run` 仍走原来的查询；`run_entry` 改为经 `entry_of` 拼结果，行为不变，有测试比对批量结果和逐个查的结果。
+  - **测试**（都先确认修复前失败）：
+    - `tests/test_settings_store.py`：
+      - 批量结果和逐个查一致，包括 4 万个 id、不存在的 id 和空列表；
+      - 50 个运行只发一条 SELECT；
+      - 迁移从版本 3 升级，运行保留，索引已建；
+      - `thread_entries` 不读 `session_runs`。
+    - `tests/test_web_visibility.py`：
+      - 运行列表只调一次 `run_entries`，不调 `run_entry`；
+      - 会话列表只调一次 `thread_entries`，不调 `session`。
+  - **真实运行**（`uv run python /tmp/claude-162/bench.py`，5000 个运行）：
+    - 输出：`N=5000: run_entry x500 0.071s; run_entries x5000 0.008s; equal=True`
+    - 查询计划：`SEARCH session_runs USING INDEX session_runs_by_thread (thread=?)`
+  - **`make check`**（`/tmp/claude-162/check5.txt`，最终提交 `198f018` 的代码）：exit 0。
+    - basedpyright：`0 errors, 0 warnings, 0 notes`。
+    - pytest：`4367 passed, 3 skipped, 92 deselected, 6 xfailed`。
+    - web：`Test Files 32 passed`，`Tests 465 passed`。
+  - **`uv run pytest tests/acceptance/test_settings_sessions.py -v`**：3 PASSED。`git diff main...HEAD --stat -- tests/acceptance tests/fixtures` 只有 `test_settings_sessions.py` 的 7 行删除。
+  - **da-review（审的是 `98adc4f`）**，3 条都修了（`d4c7788`），各配一个修复前失败的测试：
+    - **P1**：取消对话的响应返回整条对话，没有按轮过滤，会带出看不到的旧轮内容。修复前失败：`['…a240a4', '…508329'] != ['…508329']`。现在响应经 `shown` 过滤。
+    - **P2**：IM 对话里的轮都还没进索引时（索引之前的对话，或 adapter 发出到 `record_run` 之间），管理员能从网页发消息。修复前失败：`201 == 403`。现在有登录时，凡不是网页建的对话一律只读（规则 3 的范围放宽，见下）。
+    - **P2**：Slack 出错时不缓存，一次列表请求对同一频道的每个运行都问一次 Slack。修复前失败：`6 == 1`。现在 `Viewing.visible` 在一次请求内按（频道，所属人）只判断一次，下一次请求照常重试。
+  - **规则 3 的范围变了**（给主会话决定接受还是推翻）：
+    - 有登录（cloud）时，不是网页建的对话不论有没有轮都不能发消息；之前只限空对话。
+    - 副作用：162 之前在 cloud 上建的网页对话，有轮的也不能再发消息。
+    - local 模式也开 store（`cli.py:1527` 的 `web_store`），`d4c7788` 会让 local 里 162 之前的对话变只读。`198f018` 把这项检查限定在有登录时，配了 local 模式的测试（修复前 403）。
+    - 只用 admin token、不接 Slack 登录的部署也不做这项检查。
+    - 已进索引的 IM 轮在任何模式下仍只读。
+  - **eng:code-review，Spec 轴**（审的是 `98adc4f`）：
+    - (a) 没有缺项。`docs/deploy.md` 那段仍按之前的约定，由 160、162 中后合入的一方删掉。
+    - (b) 没有越权，`store.py` 只加了批量方法和迁移。
+    - (c)1：非管理员看会话列表时，仍对每个空的网页对话调一次 `store.session`。已修（`d4c7788`）：`Store.thread_entries` 加 `Viewing.conversation_entries`，一次读完，不读运行。
+    - (c)3：`allows` 对每个频道运行调一次 `is_member`。后来的 Slack 修复做了按请求的记忆，正好覆盖这条。
+  - **eng:code-review，Standards 轴**（审的是 `98adc4f`，没有硬性违规，都是判断题）：
+    1. 判断是否频道的逻辑写了两遍：已修，抽成 `entry_of`。
+    2. 空对话逐个查（同 Spec (c)1）：已修。
+    3. 一次请求会重复检查是不是管理员、重复读索引：不修。现在每步都是批量读或从内存判断，代价小。
+    4. `Viewing` 里解析 `Identity` 字符串，用 `web:` 前缀判断来源：不修。159 的模块本工单只能调用；来源单独成类型要改 158 的表结构或契约。
+    5. `web/runs.py` 同时管读运行目录和访问规则：不修。拆出 `web/viewing.py` 是纯结构调整，可另开工单。
+    6. `made_on_web`、`Viewing.entries` 基本只是转发：不修，它们给调用方起了表达意图的名字。
+    7. 所有者参数沿 launcher 和 conversations 一路传下去：不修，审查自己也说可以接受。
+    8. 版本断言从 `== 3` 放宽到 `>= 3`：这是让版本 3 的迁移测试在版本 4 下继续有效，版本 4 由新测试钉住。检查 SQL 文本里没有 `ORDER BY rowid` 那句：不修，它和"只发一条 SELECT"的断言一起，证明没读整个会话的运行。
+    9. 存储里的作用域格式坏了会让整个列表报错：本分支之前 `run_entry` 就是这样，不修。起跑失败后索引里留着条目：docstring 已写明。
+  - **审查覆盖范围**：两道审查都在 `98adc4f` 上跑。`d4c7788` 和 `198f018` 改了三处权限路径（取消响应的过滤、只读规则、按请求的记忆），都没有审查过；PR 上的 Codex 是第一次看到它们。
+  - **给主会话**：
+    - `SCHEMA_VERSION` 现在是 4，别的分支如果也加迁移，合并时要重新编号。
+    - 部署后的真实检查步骤和上一条 Comment 一样（频道成员看得到、非成员被拒、管理员能看私聊），另外可以试：频道成员取消对话时，响应里只有他能看的轮。
+
+- 2026-11-29（主会话）：规则 3 的范围变化（有登录时非网页建的对话一律只读；local 模式不变）接受（`decisions.md`"主会话定"第 21 条补）。160 已合入（PR #169）。**接着做：合并 origin/main、解冲突**（160 的设置 API、登录页、`/api/options` 与本工单的可见性规则两边都保留），并删掉 `docs/deploy.md` 里"162 合入前 cloud 部署不要接 Slack 登录"那一段（本工单验收标准）。不算退回轮次。
