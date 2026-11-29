@@ -1,10 +1,10 @@
 # 160 — 设置页（前端为主）：分层编辑、来源标注、锁定灰显、不一致提示与覆盖、改动历史；登录页；联网勾选跟随生效设置
 
-Status: ready-for-agent
+Status: in-review
 Blocked by: 158, 159
 Spec: ../spec.md（Implementation Decisions"设置的两类键（S7）""作用域与权限""网页登录"；"存储与审计"的改动记录）；cloud-deploy 156 的联网默认值部分（156 已作废，并入本工单）
-Claimed by: —
-Branch: —
+Claimed by: claude-code (Opus 5.5) 2026-11-28
+Branch: worktree-160-settings-page
 
 ## Goal
 
@@ -108,11 +108,9 @@ Branch: —
 
 ## Ledger
 
-- Attempts: 0
-- Review rounds: 0
-- Model spend: $0 (data-agent model calls only, read from run event files; Claude Code / Codex subscription usage is not recorded)
-- Outcome: — (accepted | returned)
-- Human review minutes: — (filled by the human at merge, optional)
+- Attempts: 1
+- Review rounds: 2
+- Model spend: $0
 
 ## Comments
 
@@ -121,3 +119,79 @@ Branch: —
 - 2026-11-28（主会话）：按 157 合并前契约复核补（`/api/me` 形状、lifespan）。
 - 2026-11-28（主会话）：按 158 交回补 Context：`/api/options` 按作用域列选项。
 - 2026-11-28（主会话）：按 159 交回补验收标准：`docs/deploy.md` 的登录配置和"162 前不接 Slack 登录"。
+- 2026-11-28（工单 agent；分支 `worktree-160-settings-page`，`8b5bea9`…`cf2cdc8`）：
+  **Real run** (local server, `data-agent web --config /tmp/da160/demo/local/config.toml`, with `[policy] network=false, max_budget_usd=2`; the store was seeded with `effort=high` and the file then changed to `low`):
+  - `PUT instructions.text` → 200.
+  - `PUT sandbox.network=true` → `{"detail":"sandbox.network: org sets it, but the config's [policy] locks it (policy)"}`.
+  - `/api/options` → `['shop'] network_default False`.
+  - `GET /api/settings?scope=org` → `mismatches [{'key':'limits.effort','file':'low','db':'high'}]`. `sandbox.network` came back `locked`, read-only; `server.port` came back `deployment`, read-only.
+  - History rows were attributed to `config:files`, then `local:web`.
+  - A cloud server with only the admin token: `/auth/methods` → `{"slack":false,"token":true}`, `/api/me` → 401. Signing in with the token went back to `/settings?scope=org`.
+  - This run and the screenshots were taken at `2166d7d`, before both review-fix rounds.
+
+  **Screenshots:** in `/tmp/da160/shots/` (copies also in the worktree's `.playwright-mcp/`; both go away with the worktree):
+  - `settings-local-org.png`: source labels, the locked row greyed out, the mismatch notice;
+  - `settings-local-history.png`, `settings-local-sources.png`;
+  - `login-cloud-token.png`;
+  - `cloud-after-token-signin.png`.
+
+  **Acceptance tests:** `uv run pytest tests/acceptance/test_settings_api.py tests/acceptance/test_settings_seed.py tests/test_web_settings.py -v` → 22 passed, including all 5 tests that were marked `TICKET_160`. In those two acceptance files, the only edit was removing the marker and its definition.
+
+  **Changes, backend:**
+  - `app.py`:
+    - the settings routes `GET`/`PUT /api/settings`, `/history` and `/use-file`;
+    - `/api/options` lists only the person's open sources and adds `network_default`;
+    - a new `GET /auth/methods` tells the sign-in page whether the server has Slack and/or the token form.
+  - `tests/test_web_settings.py`: 11 unit tests, including "a refusal leaves the store unchanged" and "no connection string or password in any response".
+
+  **Changes, frontend** (`web/src/`):
+  - the new `settings-page/` folder (settings page, sign-in page, `model.ts`);
+  - `App.tsx` (routes, 401 shows the sign-in page, the return address is kept across Slack sign-in);
+  - `source.ts` (account and settings calls, 401 handling);
+  - the network box in `NewRun.tsx` and `Conversation.tsx`;
+  - vitest files next to each.
+
+  **Changes, docs** (`docs/deploy.md`): the sign-in variables and the 159 table, https for cloud, the Slack app's redirect URL and scopes, the "before 162" paragraph, and a short settings-page section.
+
+  **Reviews:**
+  - `da-review main` (Codex) raised 5 P2s, all correct, all fixed in `16c67d6` with tests:
+    - use-file skipped the per-key permission check;
+    - a stored value that a later `[policy]` lock blocks couldn't be cleared from the page;
+    - saving an empty list sent `null`;
+    - the form's network box used the startup switch instead of the effective setting;
+    - a save answered after switching layers could overwrite the new layer.
+  - `eng:code-review main` fixes (`cf2cdc8`): a dead branch, an unused `signOut`, optional API fields made required, a wrong docstring, the docs wording for "162 前" and for `behavior_admins_only`, and a restored caveat in the "见后续" block.
+  - Not fixed, with reasons:
+    - Backend:
+      - `Overlay` subclasses `Store` (Refused Bequest): `resolve` takes a `Store`, and 158's code is outside Authority.
+      - `app.py` is about 920 lines: Authority only allows `app.py`, so no new module.
+      - Kind strings aren't a `Literal`: judgement call.
+    - Frontend:
+      - The textarea is chosen by hardcoding `instructions.text`: the schema has no long-text type.
+      - Duplicated busy/error blocks: judgement call.
+      - The 6-level page-title ternary in `App.tsx`: judgement call.
+  - The round-2 fixes have not been reviewed again.
+  - I did not run `web/e2e` or the online-site build; Playwright belongs to the main session's `make test-integration`.
+  - The frontend half still needs the clean-context Opus review of the PR's `web/src/` diff.
+
+  **Implementer choices** (to record in `decisions.md`):
+  1. A new `GET /auth/methods` route; nothing told the page whether Slack sign-in exists.
+  2. Writer labels in the history when no single person writes: `local:web` (local mode) and `admin:token` (the admin token).
+  3. Read rule: anyone signed in reads the org layer; a workspace and its channels are readable by people signed in from that workspace; a personal layer by its owner; org admins read everything. Otherwise 403.
+  4. `PUT` with `value: null` takes the layer's value away (Reset).
+  5. Extra fields: `type`, `choices` and `resettable` on each key, `errors` on the layer, `open` on each source.
+  6. Mismatches are returned only for the org layer.
+  7. The settings page lists all data sources with an `open` flag, against the ticket's "只列开放的": an editor needs the full set to change `chat.sources`. The run form lists only open sources.
+  8. `/api/options` has no MCP list; the form doesn't pick MCP servers.
+  9. The token form shows only when the server has no Slack sign-in.
+  10. Clearing a list that has items saves `[]` (opens nothing); taking the value away is Reset.
+
+  **Needs a human decision or follow-up:**
+  - **Slack before 162 is stricter than decision 16 says.** In cloud mode, configuring `[im.slack]` forces Slack sign-in. So until 162 merges, a cloud deployment can't run the Slack bot at all, not just skip Slack sign-in. Please put "delete the before-162 paragraph in `docs/deploy.md`" into 162's acceptance criteria.
+  - **Handoff step 3 can't be done in the run form.** With the network off, the form's box is disabled, so it can never send a run that gets a 409. Do step 3 from the chat page's network toggle instead.
+  - **Known limit:** the settings page checks permission once per key, and Slack errors aren't cached. During a Slack outage each page load makes about two failing Slack calls per key. The answer only depends on behaviour key vs access key, so it's a small follow-up.
+  **部署后的真实检查（交主会话）**：
+  1. In a browser, Sign in with Slack and open Settings; you should see your workspace's layers. As an ordinary member, changing the channel's `instructions.text` succeeds and changing `roles.main` is refused with 403.
+  2. After 161 merges: in Slack, `@bot !configure`; the link should open that channel's settings directly.
+  3. On cloud with the network not turned on, the form's network box starts unticked and is disabled. To see the 409, use the chat page: tick the network toggle and send a message. Screenshot both into Comments.
+- 2026-11-28（主会话）：实现者自定 1–10 接受（`decisions.md`"主会话定"第 19 条）；"162 之前"比第 16 条写的更严（cloud 配了 `[im.slack]` 就强制 Slack 登录，162 前 cloud 部署整个不能跑 Slack bot），第 16 条已改、删那段写进 162 验收标准。前端部分另派上下文干净的 Opus 审。
