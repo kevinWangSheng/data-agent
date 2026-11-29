@@ -1,6 +1,6 @@
 # 162 — 会话查看权限：运行详情页和运行列表按 S8 检查
 
-Status: in-review
+Status: in-progress
 Blocked by: 158, 159, 161
 Spec: ../spec.md（Implementation Decisions"会话查看（S8）"）
 Claimed by: Claude Code (Opus 5.5) 2026-11-28
@@ -157,3 +157,6 @@ Branch: worktree-162-session-visibility
   3. As an organisation admin, open a direct chat's run; the details should show.
   4. Optionally: in the web conversation list, a non-admin sees only their own web conversations and channels they're in.
 - 2026-11-29（主会话）：自定规则 1–3 接受（`decisions.md`"主会话定"第 21 条）。`docs/deploy.md` 的"162 合入前"那段只在 160 分支上：160、162 后合入的一方在合并时删掉。403 时运行页的前端提示进后续清单。
+- 2026-11-29（主会话）：PR #170 CI 绿；Codex 1 条 P2（性能）。**退回（第 1 轮）：在原分支 `worktree-162-session-visibility` 上接着修**：
+  1. **列表可见性按运行逐个查，平方级**（`src/data_agent/web/runs.py:76`）：非管理员时两个列表端点对每个运行调 `Store.run_entry()` → `session_of_run()` → `session()`，后者 `SELECT run_id FROM session_runs WHERE thread = ? ORDER BY rowid` 因 `thread` 没有索引而全表扫描，还为拿属主和作用域把整个会话的运行历史读出来；N 个运行就是 N 次全表扫描，对话页定时刷新列表时反复发生。改成一次批量 join 取所需的运行与会话元数据（不读 `Session.runs`），并给 `session_runs(thread)` 加索引（新迁移）。授权本工单改 `src/data_agent/settings/store.py`：加批量查询方法和这条迁移，不改已有方法的行为。配测试（批量结果与逐个查一致；迁移从旧版本升级）。
+  - 先 merge origin/main。
