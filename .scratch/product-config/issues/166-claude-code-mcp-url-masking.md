@@ -1,10 +1,10 @@
 # 166 — Claude Code MCP 服务器的连接串按组成部分打码（147 之后）
 
-Status: ready-for-agent
+Status: in-review
 Blocked by: 147
 Spec: ../spec.md
-Claimed by: —
-Branch: —
+Claimed by: claude-code (opus-5-5) 2026-11-28
+Branch: worktree-166-claude-code-mcp-url-masking
 
 ## Goal
 
@@ -41,12 +41,20 @@ Branch: —
 
 ## Ledger
 
-- Attempts:
-- Review rounds:
-- Model spend:
-- Outcome:
-- Human review minutes:
+- Attempts: 1
+- Review rounds: 1 fix round (da-review ×2, eng:code-review ×1)
+- Model spend: $0 (no paid model runs; reviews only)
+- Outcome: in-review
+- Human review minutes: 0
 
 ## Comments
 
 - 2026-11-28（主会话建票）：147 退回两轮后 Codex 在 PR #157（`eba6f5e`）上的新 P2。
+- 2026-11-28 (ticket agent, branch worktree-166-claude-code-mcp-url-masking, commits 74efd49, 99360f7):
+  - Change: ClaudeCodeServer.secrets expands the server's env/headers values the way the CLI does, then adds each URL's password and dotted host (new url_secrets helper, also used by ExternalServers.secrets). ExternalServers.names also takes single-label hosts from claude_code_secrets.
+  - Failing before the fix: test_a_claude_code_url_value_has_its_password_and_host_masked_in_events. On the code before the fix, [referenced] and [literal] both failed: AssertionError 'pw-Qz71' not in events. After the first commit the new [template] case still failed (1 failed, 2 passed); it passes after the second commit.
+  - make check (output saved to runs/make-check-166-r2.txt): ruff "All checks passed!"; basedpyright "0 errors, 0 warnings, 0 notes"; pytest "3989 passed, 3 skipped, 81 deselected, 93 xfailed"; web "Tests 465 passed (465)"; exit 0.
+  - Real run: `uv run python runs/166-real/run.py runs/166-real/home` writes a fake ~/.claude.json with a server whose env holds a referenced URL (${DB_URL}), a literal URL with host mongo-1, and a template mysql://u:${PW}@tpl.example/x, then emits one event. Output: "stderr_tail": "auth failed for [REDACTED] / [REDACTED] at [REDACTED] and [REDACTED]; [REDACTED] at [REDACTED]" (all six passwords/hosts masked).
+  - Review: da-review main, round 1: no findings. eng:code-review: Standards flagged duplicated URL-splitting (fixed with url_secrets) and other judgement-call smells (bare tuple, names() re-parsing claude_code_secrets; kept to stay in scope). Spec flagged a templated env URL whose host leaks (fixed, [template] case added). da-review main after the fix: "No actionable regressions".
+  - Not fixed, with reasons: (1) The "ticket 166" mention in the docstring stays; the repo cites tickets that way throughout. (2) ExternalServers.names() was edited, which is outside the "about :139" line range; it is needed for "主机名单独出现时也打码" on single-label hosts. (3) Known limitation: for [mcp].file servers, a literal host written around a ${VAR} is still not masked, because that path's rule says literal values are not secrets. This ticket did not change that; a follow-up ticket can decide it if wanted.
+- 2026-11-28（主会话）：`ExternalServers.names()` 的改动（超出 `:139` 附近）接受；`[mcp].file` 里写在 `${VAR}` 周围的字面主机不打码记为已知限制（那条路径的规矩是字面值不算密钥）。
