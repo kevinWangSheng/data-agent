@@ -1,6 +1,6 @@
 # 160 — 设置页（前端为主）：分层编辑、来源标注、锁定灰显、不一致提示与覆盖、改动历史；登录页；联网勾选跟随生效设置
 
-Status: in-progress
+Status: in-review
 Blocked by: 158, 159
 Spec: ../spec.md（Implementation Decisions"设置的两类键（S7）""作用域与权限""网页登录"；"存储与审计"的改动记录）；cloud-deploy 156 的联网默认值部分（156 已作废，并入本工单）
 Claimed by: claude-code (Opus 5.5) 2026-11-28
@@ -108,8 +108,8 @@ Branch: worktree-160-settings-page
 
 ## Ledger
 
-- Attempts: 2
-- Review rounds: 3
+- Attempts: 3
+- Review rounds: 4
 - Model spend: $0
 
 ## Comments
@@ -288,3 +288,31 @@ Branch: worktree-160-settings-page
   1. **should-fix**：列表最后一项是空串时丢掉（`web/src/settings-page/model.ts:77-78`、`:86`）：`editText(['a', ''])` 得 `'a\n'`，`parseValue` 去掉末尾空行回来成 `['a']`，原样保存就悄悄改了值；只有空串或空白项的列表（`['']`、`[' ']`）被 `:61` 的 `trimmed === ''` 分支变成 `[]`。`editText` 在最后一项是空串时多加一个换行，列表在文字有换行或非空时不走 trim 捷径；加 `['a', '']`、`['']`、`[' ']` 的往返测试。
   2. 可选：只读原因的 `title` 和 `sr-only` 可能被读两遍（`SettingsPage.tsx:308-312`），去掉 `title` 或用 `aria-describedby`；列表编辑框高度封顶约 8 行（`:355`）。
 - 2026-11-29（主会话）：Codex 在 `2a2677a` 上无新意见。**退回（第 2 轮，最后一轮）：在原分支上修上一条 Comment 的第 1 条（可选第 2 条）**；先 merge origin/main。
+- (2026-11-29, ticket agent; returned round 2; branch `worktree-160-settings-page`, `34d1812`…`7540029`):
+
+- **Merge.** Merged origin/main (`34d1812`) with no conflicts. It only brought in changes to `.scratch/` and `decisions.md`.
+- **Item 1: a list's empty last item was dropped** (`885445e`, `web/src/settings-page/model.ts`).
+  - `editText` adds a newline after an empty last item, so `['a','']` becomes `'a\n\n'` and `['']` becomes `'\n'`.
+  - `parseValue` now handles lists first, before any trimming. Only text with no characters at all means "no items": `[]` when the value is a list now, otherwise unset. Blank lines count as items.
+  - Test: `model.test.ts` "a list whose last item is empty, or whose items are all blank, comes back the same". It covers `['a','']`, `['']`, `[' ']`, `['','']`, `['a',' ']` and `[]`. Before the fix it failed with `expected [ 'a' ] to deeply equal [ 'a', '' ]`.
+  - I changed one assertion in this ticket's own unit test. `parseValue('list[str]', ' ', ['shop'])` was expected to give `[]` and now gives `[' ']`. That old expectation was the bug the return described ("列表在文字有换行或非空时不走 trim 捷径").
+- **Item 2, optional** (`885445e`, `7540029`, `SettingsPage.tsx`).
+  - **Read-only reason.** The value no longer has a `title` repeating the reason. It is now said once, as screen-reader-only text. Sighted users still see the lock icon, "held by [policy]", the separate Deployment section, and the absence of an input box.
+  - **List editor height.** The list editor is at most 8 lines tall; longer lists scroll.
+  - **Tests.** In `SettingsPage.dom.test.ts`, the no-tooltip check and "a long list's editor stops growing at 8 lines" both failed before the fix. I also confirmed the narrowed no-tooltip check fails again when the `title` is put back.
+- **Checks:**
+  - `pnpm --dir web test` → `Test Files 38 passed (38)`, `Tests 511 passed (511)`.
+  - `pnpm --dir web typecheck` → 0 errors.
+  - Not run, as instructed: full `make check`, `da-review` (frontend change), and a browser check.
+- **Review** (`eng:code-review`, one run):
+  - Standards: no hard violations.
+    - Fixed (`7540029`): the new test's check for no `[title]` covered the whole row, and the Reset button has a title. It now checks only the value.
+    - Not fixed, with reasons:
+      - The "newline ends the last item" rule lives in both `editText` and `parseValue`. They are inverses, and the round-trip test holds them together.
+      - The magic numbers 2 and 8 are explained in the comment.
+      - `['a','']` gets 3 editor lines: cosmetic.
+      - An item ending in `\r` or holding `\n` can't round-trip. This is old behaviour and inherent to one item per line; nobody asked for it.
+  - Spec: items 1 and 2 are fully done, each with a test that failed before the fix. Authority respected, no scope creep.
+- **Known behaviour change, for the main session:**
+  - Text of only whitespace or blank lines is now saved as items, as the return asked. For example, a stray Enter in a cleared `chat.sources` saves `['']`, not `[]`. I haven't checked how the server's validation treats an empty source name.
+  - Sighted users no longer get a tooltip with the read-only reason. The return allowed removing the `title`; using `aria-describedby` would have kept the tooltip.
