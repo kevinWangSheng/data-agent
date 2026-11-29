@@ -1,6 +1,6 @@
 # 159 — 平台身份：Sign in with Slack、Slack 角色与频道成员、管理令牌、按 S1 的权限检查、浏览器会话
 
-Status: in-review
+Status: done
 Blocked by: cloud-deploy 153, 157, 158
 Spec: ../spec.md（Implementation Decisions"作用域与权限（S1、S2、S5、S6）""网页登录（S5、S6）"）
 Claimed by: claude (2026-11-28)
@@ -178,3 +178,4 @@ Branch: worktree-159-platform-identity
 另外两点：
 - 运行子进程拿不到这些变量（会话密钥、两个 OIDC 变量），也拿不到管理令牌。
 - 部署文档要写明：Cookie 总是带 `Secure`，所以 cloud 必须经 https 访问。没接 Slack 时不强制填 `public_url`，如果用 http 访问，浏览器会悄悄丢掉 Cookie，令牌登录就不成功。
+- 2026-11-28（主会话）：CI 绿、Codex 无意见（`0039ff4`）。PR #167 squash 合并（`4c13999f8be38ca0153bdc075761010572937f6d`）。Status done。真实 Slack 应用的登录检查等部署时做（见上）。
