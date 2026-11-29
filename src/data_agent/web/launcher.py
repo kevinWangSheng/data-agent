@@ -41,6 +41,7 @@ from data_agent.config import (
     parts_of,
     table_depth,
     toml_text,
+    with_pulls,
 )
 from data_agent.sandbox import Backend
 from data_agent.settings.resolve import Where, opened, resolve
@@ -192,7 +193,9 @@ class Launcher:
         its `chat.sources` and `chat.mcp` open. Refused (400) naming the key when a stored
         value is outside the policy."""
         try:
-            return opened(resolve(self.config, self.store, where).config)
+            # The store holds git values as written (seeded from the files); the run gets the
+            # server's latest pull of each (ticket 154).
+            return opened(with_pulls(resolve(self.config, self.store, where).config, self.config))
         except SettingsError as exc:
             raise Refused(400, f"the settings of this run: {exc}") from exc
 
@@ -287,37 +290,40 @@ class Launcher:
                 f"config {config!r}: a web run gets the server's config; only evaluations "
                 "run an ablation",
             )
-        # Resolved once for the run: its network and its config file agree (ticket 158).
-        settings = self.settings(where)
-        network = self.network_for(network, settings)
-        source = self.check(task, task_type, source_name)
-
-        def prepare(run_dir: Path) -> tuple[list[str], Path]:
-            workspace = run_dir / WORKSPACE
-            database = prepare_workspace(workspace, source, task_type, self.runs.path)
-            args = [
-                f"--task={task}",
-                "--type",
-                task_type,
-                *self.config_args(run_dir, network, settings, source.name),
-                "--events-dir",
-                str(run_dir),
-                "--workspace",
-                str(workspace),
-                *database,
-                "--data-source-name",
-                source.name,
-                # The web backend runs only in a container (spec "`sandbox_exec`"), and its dbt
-                # writes only to a schema of the run's own.
-                *("--sandbox", SANDBOX),
-                *(("--dbt-target", "scratch") if task_type == "dbt" else ()),
-                *(("--network",) if network else ()),
-                # Every run from the form may chart its answer (charts spec "开关"), dbt too.
-                "--charts",
-            ]
-            return args, workspace
-
+        # Read under the lock, as a conversation's turn is: a git refresh (`refresh_git`) swaps
+        # the server's config and sources and prunes the pulls they no longer name, so the run
+        # reads its paths and starts before the next one can (ticket 154).
         with self.lock:
+            # Resolved once for the run: its network and its config file agree (ticket 158).
+            settings = self.settings(where)
+            network = self.network_for(network, settings)
+            source = self.check(task, task_type, source_name)
+
+            def prepare(run_dir: Path) -> tuple[list[str], Path]:
+                workspace = run_dir / WORKSPACE
+                database = prepare_workspace(workspace, source, task_type, self.runs.path)
+                args = [
+                    f"--task={task}",
+                    "--type",
+                    task_type,
+                    *self.config_args(run_dir, network, settings, source.name),
+                    "--events-dir",
+                    str(run_dir),
+                    "--workspace",
+                    str(workspace),
+                    *database,
+                    "--data-source-name",
+                    source.name,
+                    # The web backend runs only in a container (spec "`sandbox_exec`"), and its dbt
+                    # writes only to a schema of the run's own.
+                    *("--sandbox", SANDBOX),
+                    *(("--dbt-target", "scratch") if task_type == "dbt" else ()),
+                    *(("--network",) if network else ()),
+                    # Every run from the form may chart its answer (charts spec "开关"), dbt too.
+                    "--charts",
+                ]
+                return args, workspace
+
             return self.launch(task, task_type, prepare).run_id
 
     def active(self) -> Running | None:

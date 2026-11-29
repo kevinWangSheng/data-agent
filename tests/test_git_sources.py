@@ -41,7 +41,7 @@ from data_agent.git_sources import (
     server_root,
 )
 from data_agent.settings.resolve import resolve
-from data_agent.settings.store import open_store
+from data_agent.settings.store import SettingsError, open_store
 from data_agent.web.app import refresh_git
 from data_agent.web.conversations import Conversations
 from data_agent.web.launcher import Launcher
@@ -862,17 +862,35 @@ def test_the_layers_over_a_pulled_config_get_its_paths(repo: Repo, tmp_path: Pat
     assert "git+" not in layered.text
     # Kept for `config show`'s note.
     assert layered.git["skills.dirs"] == [repo.value()]
-    # A git value the server has not pulled stays as written.
-    other = f"git+file://{tmp_path}/elsewhere@main#skills"
-    store.set("org", "skills.dirs", [other], by="slack:U0ROOT001")
-    assert with_pulls(resolve(pulled, store).config, pulled).raw["skills.dirs"] == [other]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="web/launcher.py `Launcher.settings` is outside ticket 154's Authority: it needs "
-    "`with_pulls(..., self.config)` after `resolve`",
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("skills.dirs", ["git+file:///elsewhere@main#skills"]),
+        ("instructions.files", ["/abs/notes.md", "git+file:///elsewhere@main#notes.md"]),
+    ],
 )
+@pytest.mark.parametrize("scope", ["org", "workspace:slack:T0WS00001"])
+def test_the_store_refuses_a_git_value_naming_its_key(
+    repo: Repo, tmp_path: Path, scope: str, key: str, value: Any
+) -> None:
+    """decisions.md "主会话定" 15: the server pulls only the files' git values, so a store layer
+    takes none (any scope); the files' git values it was seeded with stay as written.
+    `sources.*.docs` is no settings key: the store refuses it already."""
+    written = load_effective_config(
+        [write_config(tmp_path, f'[skills]\ndirs = ["{repo.value()}"]\n')], {}, {}
+    )
+    (tmp_path / "runs").mkdir()
+    store = seeded_store(repo, tmp_path, written)
+    with pytest.raises(SettingsError, match=r"git") as caught:
+        store.set(scope, key, value, by="slack:U0ROOT001")
+    assert caught.value.key == key and key in str(caught.value)
+    assert "config file" in str(caught.value)
+    seeded = [repo.value()] if (scope, key) == ("org", "skills.dirs") else None
+    assert store.get(scope, key) == seeded
+
+
 def test_a_web_run_with_a_seeded_store_gets_the_pull_paths(repo: Repo, tmp_path: Path) -> None:
     repo.commit({"docs/shop.md": "# shop v1"})
     config, git_sources, launcher, conversations = web_config(repo, tmp_path)
@@ -884,6 +902,31 @@ def test_a_web_run_with_a_seeded_store_gets_the_pull_paths(repo: Repo, tmp_path:
     args = launcher.config_args(tmp_path / "runs" / "b-run", False, launcher.settings())
     text = Path(args[1]).read_text()
     assert git_sources.resolve(repo.value()) in text and "git+" not in text
+
+
+def test_a_web_run_reads_its_settings_and_source_under_the_lock(
+    repo: Repo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A refresh (`refresh_git`, under the lock) between reading a run's settings and starting
+    it would prune the pull those settings name: the run reads them under the lock too."""
+    repo.commit({"docs/shop.md": "# shop v1"})
+    _, _, launcher, _ = web_config(repo, tmp_path)
+    held: list[tuple[str, bool]] = []
+    settings, check = launcher.settings, launcher.check
+
+    def locked_settings(where: Any = None) -> Any:
+        held.append(("settings", launcher.lock.locked()))
+        return settings(where)
+
+    def locked_check(*args: Any) -> Any:
+        held.append(("check", launcher.lock.locked()))
+        return check(*args)
+
+    monkeypatch.setattr(launcher, "settings", locked_settings)
+    monkeypatch.setattr(launcher, "check", locked_check)
+    monkeypatch.setattr(launcher, "launch", lambda *args, **kwargs: argparse.Namespace(run_id="r"))
+    assert launcher.submit("how many orders?", "query", "shop") == "r"
+    assert held == [("settings", True), ("check", True)]
 
 
 def test_a_web_refresh_keeps_old_pulls_while_a_run_goes(
