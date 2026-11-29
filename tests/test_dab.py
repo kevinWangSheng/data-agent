@@ -39,7 +39,7 @@ from mcp.client.stdio import stdio_client
 from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import CallToolResult, TextContent
-from run_configs import layer_path, load_config
+from run_configs import layer_path, load_config, tool_off_config
 
 from data_agent import agent, run_config
 from data_agent.config import load_effective_config
@@ -894,7 +894,8 @@ async def run_dab(
     seen: list[dict[str, Any]] = []
     monkeypatch.setattr(dab, "query", scripted([f"answer {i}" for i in range(runs)], seen))
     query = dab.load_query(dab_root, "toyset", "1", hints=True)
-    await dab.run_query(dab_root, query, load_config(CONFIG), out, runs, ENV, **kwargs)
+    # The Skill tool off, as `evals/profiles/dab.toml` has it.
+    await dab.run_query(dab_root, query, tool_off_config(CONFIG), out, runs, ENV, **kwargs)
     return seen
 
 

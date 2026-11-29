@@ -69,6 +69,8 @@ MODE_KEY = "server.mode"
 # The `version` event's `config` when no file is read (decisions.md Q8).
 DEFAULT_NAME = "default"
 DEFAULT_SOURCE = "default"
+# The local plugin the built-in Skill directory is (`skills/.claude-plugin/`, ticket 147).
+BUILTIN_PLUGIN = "data-agent"
 CLI = "cli"
 POLICY = "policy"
 
@@ -786,6 +788,7 @@ def load_effective_config(
     # Only what the environment's value still holds: a command-line override replaced both.
     overridden = {key: was for key, was in overridden.items() if sources[key] == f"env:{MODEL_ENV}"}
     values = {key: expand(key, value, environ) for key, value in raw.items()}
+    check_skill_keys(values, sources)
     text = toml_text(raw)
     return EffectiveConfig(
         files=tuple(files),
@@ -796,6 +799,31 @@ def load_effective_config(
         raw=raw,
         overridden=overridden,
     )
+
+
+def check_skill_keys(values: Mapping[str, Any], sources: Mapping[str, str]) -> None:
+    """`[skills]` and `[plugins]` beyond their types (ticket 147): each directory is there (a
+    comma in its path is refused: the docker sandbox mounts it with `--mount`, whose fields
+    commas separate), and no Skill is both preloaded and disabled."""
+
+    def error(key: str, reason: str) -> ConfigFileError:
+        source = sources.get(key, DEFAULT_SOURCE)
+        path = None if source in (DEFAULT_SOURCE, CLI) or source.startswith("env:") else source
+        return ConfigFileError(f"{source}: {key}: {reason}", Path(path) if path else None, key)
+
+    for key in ("skills.dirs", "plugins.dirs"):
+        for item in values.get(key) or ():
+            if "," in str(item):
+                raise error(key, f"a directory's path may not hold a comma: {item}")
+            if not Path(item).is_dir():
+                raise error(key, f"no directory {item}")
+    # A preloaded Skill is a built-in one; disabled may name it with its plugin too.
+    disabled = {
+        name.removeprefix(f"{BUILTIN_PLUGIN}:") for name in values.get("skills.disabled") or ()
+    }
+    both = sorted(set(values.get("skills.preload") or ()) & disabled)
+    if both:
+        raise error("skills.preload", f"{', '.join(both)} is also in skills.disabled")
 
 
 def is_cloud(config: EffectiveConfig) -> bool:

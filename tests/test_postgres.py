@@ -13,7 +13,7 @@ from typing import Any
 
 import pytest
 from claude_agent_sdk import AssistantMessage, ResultMessage, TextBlock
-from run_configs import layer_path, load_config
+from run_configs import layer_path, load_config, tool_off_config
 
 from data_agent import agent
 from data_agent.agent import DBT_SKILLS, QUERY_SKILLS, SKILLS_DIR, ConfigError, Task
@@ -110,7 +110,8 @@ async def run_postgres(
     monkeypatch.setattr(agent.shutil, "which", lambda *_, **__: "/usr/bin/dbt")
     task = Task(text="q", type=task_type, workspace=tmp_path, postgres_env="DA_TEST_URL")  # pyright: ignore[reportArgumentType]
     env = {"DATA_AGENT_API_KEY": "sk-test", "DA_TEST_URL": url}
-    outcome = await agent.run(task, load_config("full"), tmp_path / "events", env)
+    # The Skill tool off (the evaluations'): the dialect Skill is preloaded.
+    outcome = await agent.run(task, tool_off_config("full"), tmp_path / "events", env)
     events = [json.loads(line) for line in outcome.events_path.read_text().splitlines()]
     return seen[0], events
 

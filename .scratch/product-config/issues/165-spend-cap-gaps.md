@@ -1,6 +1,6 @@
 # 165 — 花费上限的两个缺口与模型设置的遗留（145 之后）
 
-Status: in-progress
+Status: in-review
 Blocked by: 145
 Spec: ../spec.md
 Claimed by: claude (opus 5.5, ticket agent)
@@ -45,10 +45,10 @@ Branch: worktree-165-spend-cap-gaps
 
 ## Ledger
 
-- Attempts: 1
-- Review rounds: 1 (da-review: 3 fixed; eng:code-review: 3 fixed, 1 not fixed with reason)
+- Attempts: 2
+- Review rounds: 2 (round 1: da-review 3 fixed, eng:code-review 3 fixed / 1 not fixed; round 2: da-review 1 fixed, eng:code-review 0 fixed / 6 not fixed with reasons)
 - Model spend: $0 (no model calls)
-- Outcome: in-review; one Authority exception (`web/launcher.py`) for the main session to accept or drop
+- Outcome: in-review (return round 1 fixed)
 - Human review minutes: —
 
 ## Comments
@@ -93,3 +93,27 @@ Branch: worktree-165-spend-cap-gaps
 - 2026-11-28（主会话）：PR #161 CI 绿；Codex GitHub app 1 条 P1（`web/launcher.py` 超出 Authority）：不是代码缺陷，主会话已接受这处例外（上一条 Comment），不修。**退回（第 1 轮）：在原分支 `worktree-165-spend-cap-gaps` 上接着修**：
   1. **第 1 条没达到验收标准**（"两件同时发生，花费超过预算时运行停下"）：现在转录读不到时价格表上限仍开，但不计那个验证器自己的花费，主调用便宜、验证器贵且转录一直读不到时会超出预算。改成：**没有 SDK 备用上限、又有验证器转录读不到时，停下运行**（`terminal_reason` 写明原因，事件和 stderr 说清"验证器 X 的花费读不到、这次运行没有别的上限"）；有 SDK 备用上限时行为不变。配修复前会失败的单元测试；`docs/setup.md` 的已知限制改成这一行为。
   - 先 merge origin/main（153 已合入）。
+- 2026-11-28 (ticket agent, return round 1; branch `worktree-165-spend-cap-gaps`, `2a22d64`…`15fdad8`):
+  - **merge:** merged `origin/main` (153 included) with no conflicts (`2a22d64`).
+  - **Return item 1** (`22afeaa`): when there is no SDK backup cap and a verifier's transcript can't be read, the run stops at its next message.
+    - `result` has `subtype: "error_during_execution"` and `terminal_reason: "verifier_spend_unread"`. Cost is priced from what the price table counted.
+    - The `source: "spend"` error event and the stderr line (`error: …`, via `outcome.errors`) both say "the spend of verifier <id> cannot be read and this run has no other cap (no SDK cap: the model has a free rate)".
+    - With an SDK backup cap, behaviour is unchanged (the price-table cap goes off and the run ends through the SDK).
+    - `docs/setup.md` "花费": the old known limit is replaced by this behaviour.
+    - In IM this shows as the generic "The run failed (verifier_spend_unread)." `im/progress.py` is outside Authority, so it gets no specific sentence.
+  - **Red before the fix:** `test_transcript_failure_without_an_sdk_backstop_stops_the_run` gave `AssertionError: assert 'verifier v7' in "...so the price-table cap stays on, counting the spend it can read: this verifier's is not counted"`. It now passes, with spend under budget and the run still stopped.
+  - **Real run:** not done (it would need a free-rate model plus an unreadable transcript); the unit test above is the evidence. The real run falls to the main session.
+  - **`da-review main`**, one finding, fixed in `15fdad8`:
+    - P2: with a priced `main` and an unpriced verifier, DAB had no cap but recorded `cost_basis: "price_table"` at the main model's price, which the batch budget guard would count.
+    - Fix: `evals/dab.py`'s `sdk_result` applies `unknown_cost` when there is no cap, the same as `data-agent run` (decisions.md Q8). It covers the normal end and the database-load failure.
+    - Red: `test_a_run_with_an_unpriced_role_records_its_cost_as_unknown[ran]` and `[load-failed]` both gave `assert (0.0, 'sd[REDACTED]') == (None, 'unknown')`.
+    - Beyond "只改模型设置的来源" for the same reason as round 1's Codex fixes. The Spec reviewer called this acceptable.
+  - **`eng:code-review main`, Standards:** no hard violations. Smells, none fixed:
+    - `sdk_result` duplicates the Q8 rule at `agent.py:3164`. A shared helper would mean editing `agent.run`, which is outside Authority (only `backstop_usd`, `Spend`, `build_options`), and the rule is two lines.
+    - `transcript_failed` plus `unread` encode three states. `transcript_failed` is still needed for the SDK-cap path and `unmetered`, and merging them would be a refactor beyond the return.
+    - `Spend.backstop` delegation, the name `mains`, and resolving the models twice in DAB are round-1 code and were already explained then.
+  - **`eng:code-review main`, Spec:** the return requirement is met. Not fixed:
+    - The stopped result's `cost_usd` leaves out the unread verifier's spend but is still labelled `price_table`. It is a lower bound, the error event and `errors` say which verifier is missing, and `setup.md` documents it. Marking it `unknown` would throw away the counted spend and stop every eval batch with `SpendUnknown`. The undercount is at most one verifier per stopped run.
+    - `unread` could print "None" if `agent_id` is missing. The hook only runs for verifier `agent_type`s, so this is cosmetic.
+    - The item-3 note sits in `setup.md` under "评测配置文件". That was round 1, and item 3 required writing the choice down.
+  - **Final:** `make check` exit 0 (3917 passed, 3 skipped, 101 xfailed; basedpyright 0 errors; web 465 passed). Output is in `runs/165/check-r2b.txt`.
