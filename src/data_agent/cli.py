@@ -594,8 +594,8 @@ def pull_git(
 ) -> EffectiveConfig:
     """`config` with its git values pulled and replaced by their local paths (`resolve_git`);
     exit 2 naming the key and the repository when a first pull fails: the key of the value
-    whose path the pull failed for (a pull checks every value's of its repository, `expect`),
-    else the key being resolved."""
+    whose path the pull failed for (a pull checks the paths of all its repository's values,
+    `expect`), else the key being resolved."""
     items = [
         (key, item)
         for key, written in config.git.items()

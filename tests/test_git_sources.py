@@ -379,6 +379,30 @@ def test_a_link_out_of_the_repository_below_a_values_path_is_refused(
     assert not any(git_sources.root.iterdir())
 
 
+@pytest.mark.parametrize("loop", ["ancestor", "each-other"])
+def test_a_directory_link_a_copy_would_follow_forever_is_refused(
+    repo: Repo, tmp_path: Path, loop: str
+) -> None:
+    skills = repo.path / "skills"
+    if loop == "ancestor":
+        (skills / "demo" / "up").symlink_to("..")
+    else:
+        (skills / "a").mkdir()
+        (skills / "b").mkdir()
+        (skills / "a" / "to-b").symlink_to(Path("..") / "b")
+        (skills / "b" / "to-a").symlink_to(Path("..") / "a")
+    repo.commit({})
+    with pytest.raises(PullError, match=r"skills/\S+ is a link loop"):
+        sources(tmp_path).resolve(repo.value())
+
+
+def test_a_link_to_a_sibling_directory_is_taken(repo: Repo, tmp_path: Path) -> None:
+    (repo.path / "skills" / "alias").symlink_to("demo")
+    repo.commit({})
+    path = Path(sources(tmp_path).resolve(repo.value()))
+    assert (path / "alias" / "SKILL.md").read_text() == "v1"
+
+
 def test_a_link_inside_the_repository_below_a_values_path_is_taken(
     repo: Repo, tmp_path: Path
 ) -> None:

@@ -233,15 +233,7 @@ class GitSources:
 
     def recorded(self, parsed: GitValue) -> Path | None:
         """The pull directory the clone's `current` file names, None when there is none."""
-        record = self.clone_dir(parsed) / CURRENT
-        try:
-            name = record.read_text(encoding="utf-8").strip()
-        except OSError:
-            return None
-        directory = self.clone_dir(parsed) / name
-        if not name or "/" in name or not directory.is_dir():
-            return None
-        return directory
+        return current_pull(self.clone_dir(parsed))
 
     def inside(self, directory: Path, parsed: GitValue) -> Path:
         return directory / parsed.path if parsed.path else directory
@@ -306,18 +298,14 @@ class GitSources:
             dirs, self.pulled_dirs = self.pulled_dirs, []
             self.current.clear()
             self.values.clear()
+            self.expected.clear()
         for directory in dirs:
             shutil.rmtree(directory, ignore_errors=True)
         for clone_dir in {directory.parent for directory in dirs}:
             # `current` never names a pull that is gone; a clone's directory with nothing left
             # in it goes too (`rmdir` leaves it to another run pulling into it meanwhile).
-            record = clone_dir / CURRENT
-            try:
-                name = record.read_text(encoding="utf-8").strip()
-            except OSError:
-                name = None
-            if name is not None and not (name and "/" not in name and (clone_dir / name).is_dir()):
-                record.unlink(missing_ok=True)
+            if current_pull(clone_dir) is None:
+                (clone_dir / CURRENT).unlink(missing_ok=True)
             with suppress(OSError):
                 clone_dir.rmdir()
 
@@ -429,6 +417,19 @@ class GitSources:
         return text.replace(self.token, "***") if self.token else text
 
 
+def current_pull(clone_dir: Path) -> Path | None:
+    """The pull directory `clone_dir`'s `current` file names, None when there is none (no
+    file, or it names no pull directory there)."""
+    try:
+        name = (clone_dir / CURRENT).read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+    directory = clone_dir / name
+    if not name or "/" in name or not directory.is_dir():
+        return None
+    return directory
+
+
 def check_paths(directory: Path, where: str, paths: Iterable[str]) -> None:
     """PullError when a path is not in the checkout `directory`, or it or any link below it
     leads out of the checkout (a repository's link to a host file would put that file in a
@@ -438,37 +439,39 @@ def check_paths(directory: Path, where: str, paths: Iterable[str]) -> None:
         target = directory / path if path else directory
         if not target.exists():
             raise PullError(f"git pull of {where}: no {path} in it", path)
-        link = link_out(directory, top, target)
-        if link is not None:
-            raise PullError(f"git pull of {where}: {link}", path)
+        problem = link_problem(directory, top, target)
+        if problem is not None:
+            raise PullError(f"git pull of {where}: {problem}", path)
 
 
-def link_out(directory: Path, top: Path, target: Path) -> str | None:
-    """What is wrong with the first of `target` and the links below it whose target, after
-    every link on the way, is not under `top` or is never reached (a loop), naming it by its
-    path in the checkout `directory`; None when there is none. A link to a directory in the
-    checkout has the links below that directory checked too (a copy that follows links reaches
-    them)."""
-    seen: set[Path] = set()
-    pending = [target]
+def link_problem(directory: Path, top: Path, target: Path) -> str | None:
+    """What is wrong with the first of `target` and the links below it, followed as a copy
+    that follows links does (`agent.packaged_skills`), named by its path in the checkout
+    `directory`: a link whose target, after every link on the way, is not under `top`, or one
+    the copy would never finish (a loop, or a link to a directory holding the link); None when
+    there is none."""
+    # (path the copy reaches, the real directories holding the links followed to reach it)
+    pending: list[tuple[Path, tuple[Path, ...]]] = [(target, ())]
     while pending:
-        entry = pending.pop()
+        entry, holders = pending.pop()
         name = entry.relative_to(directory).as_posix()
         try:
             real = entry.resolve()
         except (OSError, RuntimeError):
             return f"{name} is a link loop"
+        if not real.exists():
+            # A loop on a Python whose resolve() does not raise, or a link to nothing.
+            return f"{name} is a link loop or leads nowhere"
         if not real.is_relative_to(top):
             return f"{name} is a link out of the repository"
-        if real in seen or not real.is_dir():
+        if not real.is_dir():
             continue
-        seen.add(real)
+        if any(holder.is_relative_to(real) for holder in holders):
+            return f"{name} is a link loop"
         for parent, dirs, files in os.walk(real):
-            for name in (*dirs, *files):
-                found = Path(parent) / name
+            for found in (Path(parent) / found_name for found_name in (*dirs, *files)):
                 if found.is_symlink():
-                    # Named by where it is below `target`, the path the copy follows.
-                    pending.append(entry / found.relative_to(real))
+                    pending.append((entry / found.relative_to(real), (*holders, found.parent)))
     return None
 
 
