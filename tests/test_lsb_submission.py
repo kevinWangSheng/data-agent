@@ -345,3 +345,31 @@ def test_an_existing_out_dir_is_refused(tmp_path: Path):
     out.mkdir()
     assert export(make_job(tmp_path), out, "--no-credential-check") != 0
     assert list(out.iterdir()) == []
+
+
+def test_an_undecodable_event_file_fails_with_a_count_and_no_path(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+):
+    job = make_job(tmp_path)
+    events_dir = job / f"{MGMT_TASK}__2" / "agent" / "events"
+    (events_dir / "run-20261129T000000Z-y.jsonl").write_bytes(b"\xff\xfe not utf-8\n")
+    out = tmp_path / "submission"
+    assert export(job, out, "--no-credential-check") != 0
+    assert not out.exists()
+    assert list(tmp_path.iterdir()) == [job]
+    captured = capsys.readouterr()
+    assert "1 trial(s) have an unreadable event file" in captured.err
+    assert "beta" not in captured.out + captured.err
+
+
+def test_attempts_order_by_start_time_not_by_its_text(tmp_path: Path):
+    """10:30+02:00 is 08:30 UTC, before 09:00Z, though it sorts after it as text."""
+    job = tmp_path / "job"
+    job.mkdir()
+    starts = ["2026-11-28T09:00:00Z", "2026-11-28T10:30:00+02:00", "2026-11-28T11:00:00Z"]
+    for n, start in enumerate(starts, start=1):
+        trial(job, QUERY_TASK, f"{QUERY_TASK}__{n}", start, pred=[sql(QUERY_TASK, n)])
+    out = tmp_path / "submission"
+    assert export(job, out, "--no-credential-check") == 0
+    assert read(out, 1)[0]["pred_sqls"] == [sql(QUERY_TASK, 2)]
+    assert read(out, 2)[0]["pred_sqls"] == [sql(QUERY_TASK, 1)]

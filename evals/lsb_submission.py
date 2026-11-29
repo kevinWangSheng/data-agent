@@ -21,6 +21,7 @@ import statistics
 import sys
 import tempfile
 from collections import Counter, defaultdict
+from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -66,12 +67,14 @@ def add_parser(commands: "argparse._SubParsersAction[argparse.ArgumentParser]") 
     parser.set_defaults(run=run)
 
 
-def started_at(trial: Trial) -> str | None:
+def started_at(trial: Trial) -> datetime | None:
+    """The trial's `started_at` (result.json) as a time with a zone; None when there is none."""
     try:
         value = json.loads((trial.dir / "result.json").read_text()).get("started_at")
+        started = datetime.fromisoformat(value) if isinstance(value, str) else None
     except (OSError, ValueError, AttributeError):
         return None
-    return value if isinstance(value, str) and value else None
+    return started if started is not None and started.utcoffset() is not None else None
 
 
 def attempts(trials: list[Trial]) -> tuple[list[list[Trial]], int]:
@@ -82,7 +85,9 @@ def attempts(trials: list[Trial]) -> tuple[list[list[Trial]], int]:
     infra = len(trials) - len(valid)
     starts = {t.dir: started_at(t) for t in valid}
     if unknown := sum(1 for s in starts.values() if s is None):
-        raise ExportError(f"{unknown} valid trial(s) have no started_at in result.json")
+        raise ExportError(
+            f"{unknown} valid trial(s) have no started_at with a time zone in result.json"
+        )
     tasks: dict[str, list[Trial]] = defaultdict(list)
     for trial in valid:
         tasks[trial.task].append(trial)
@@ -124,7 +129,7 @@ def row(trial: Trial, counts: Counter[str]) -> dict[str, Any]:
         counts["no_trajectory"] += 1
     try:
         usd = cost(trial)
-    except SpendUnknown:
+    except (SpendUnknown, OSError, ValueError):  # ValueError: an undecodable file
         counts["cost_unknown"] += 1
         usd = Decimal(0)
     return {
@@ -188,7 +193,7 @@ def gzip_file(src: Path, dst: Path) -> None:
         shutil.copyfileobj(f_in, f_out)
 
 
-def export(
+def write_attempts(
     groups: list[list[Trial]], stage: Path, args: argparse.Namespace, counts: Counter[str]
 ) -> None:
     """Write, scrub, check and compress every attempt's file in `stage`; only the `.jsonl.gz`
@@ -294,7 +299,7 @@ def run(args: argparse.Namespace) -> int:
     out.parent.mkdir(parents=True, exist_ok=True)
     stage = Path(tempfile.mkdtemp(prefix=f".{out.name}.partial-", dir=out.parent))
     try:
-        export(groups, stage, args, counts)
+        write_attempts(groups, stage, args, counts)
         stage.rename(out)
     except ExportError as e:
         print(f"lsb-submission: {e}; nothing written", file=sys.stderr)
