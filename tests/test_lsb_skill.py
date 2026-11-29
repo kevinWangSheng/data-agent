@@ -90,7 +90,7 @@ def test_the_skill_has_no_rule_for_modifying_statements():
         ("grain first, then aggregate", ["grain", "then aggregate"]),
         ("rank before filtering", ["rank", "before filtering"]),
         ("no unasked filter or dedup", ["no filter, deduplication"]),
-        ("no unasked COALESCE or NULLS LAST", ["`coalesce`", "`nulls last`", "win"]),
+        ("no unasked COALESCE or NULLS LAST", ["`coalesce`", "`nulls last`", "these rules win"]),
         ("only the asked columns, native dates", ["only the columns", "native"]),
         ("ROUND on numeric", ["`round", "numeric"]),
         ("run the final SQL once", ["run the final sql exactly"]),
@@ -146,7 +146,6 @@ def test_the_skill_layer_gives_the_skill_and_the_answer_rule_with_the_reminder(
     session = support.assert_session(run, capture)
     assert skill_text().strip() in support.system_prompt_of(session.options)
     last = last_paragraph(session.prompt)
-    print(last)
     assert last == f"{base_answer_rule()} {REMINDER}"
 
 
@@ -161,6 +160,7 @@ def later_layers() -> list[str]:
 
 
 def test_no_other_leaderboard_layer_sets_prompts():
+    # A guard for the layers merged later (169, 170): none exists yet, so it loops over nothing.
     for layer in later_layers():
         assert "prompts" not in tomllib.loads((PROFILES_DIR / layer).read_text()), layer
 

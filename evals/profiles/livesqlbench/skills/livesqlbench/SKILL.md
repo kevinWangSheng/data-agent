@@ -5,16 +5,16 @@ description: "Rules for tasks whose answer is the result of a SELECT query on a 
 
 # Query-result tasks: rules for the final SQL
 
-These rules are for tasks whose answer is the result of a query (a SELECT). Where they differ
-from the other Skills, these rules win for such tasks: add no `COALESCE` and no `NULLS LAST`
-that the task does not ask for.
+These rules are for tasks whose answer is the result of a query (a SELECT). For such tasks
+these rules win over the other Skills: add no `COALESCE` and no `NULLS LAST` that the task
+does not ask for.
 
 ## Read the task literally
 
 - Sort only by the keys the task gives, in the direction it gives. Add no tie-breaking sort key
   and do not flip a direction.
 - When the task asks for an "ID", return the primary key column. When it asks for "the
-  associated X" (an entity related to the row), return that entity's name column, not its key.
+  associated X", return that entity's name column, not its key.
 - Return only the columns the task asks for. Keep date and timestamp values in their native
   types: do not format them as text.
 - Add no filter, deduplication, `COALESCE` or `NULLS LAST` that the task does not ask for.
@@ -24,8 +24,7 @@ that the task does not ask for.
 - Apply every condition and formula the knowledge base defines exactly as written: no scaling
   (percent vs fraction) and no swapping in a column with a similar name.
 - Compute each value at the grain the definition gives first, then aggregate.
-- Compute a rank or a window value before filtering rows, unless the task ranks only the
-  filtered rows.
+- Compute a rank before filtering rows.
 
 ## Dates and ages
 
@@ -36,6 +35,6 @@ that the task does not ask for.
 ## Before submitting
 
 - Two-argument `ROUND` needs `numeric`: write `ROUND(x::numeric, 2)`.
-- Run the final SQL exactly as you will submit it, once, and read its result.
+- Run the final SQL exactly as you will submit it, once.
 - If a column has the same value on every row, the result is nearly the whole table, or the
-  result is empty, re-read the task and the definitions before submitting.
+  result is empty, re-read the definitions before submitting.
