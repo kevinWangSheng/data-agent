@@ -1,6 +1,6 @@
 # 160 — 设置页（前端为主）：分层编辑、来源标注、锁定灰显、不一致提示与覆盖、改动历史；登录页；联网勾选跟随生效设置
 
-Status: in-review
+Status: in-progress
 Blocked by: 158, 159
 Spec: ../spec.md（Implementation Decisions"设置的两类键（S7）""作用域与权限""网页登录"；"存储与审计"的改动记录）；cloud-deploy 156 的联网默认值部分（156 已作废，并入本工单）
 Claimed by: claude-code (Opus 5.5) 2026-11-28
@@ -287,3 +287,4 @@ Branch: worktree-160-settings-page
 - 2026-11-29（主会话）：第 1 轮前端由上下文干净的 Opus 子 agent 复审（`cf2cdc8..2a2677a`）：返回的 1–6 都修好、都有修复前会失败的测试，一次只改一处的锁不会卡住；无 must-fix。第 2 轮（最后一轮）要修的前端项（等 Codex 当前 head 的意见一起）：
   1. **should-fix**：列表最后一项是空串时丢掉（`web/src/settings-page/model.ts:77-78`、`:86`）：`editText(['a', ''])` 得 `'a\n'`，`parseValue` 去掉末尾空行回来成 `['a']`，原样保存就悄悄改了值；只有空串或空白项的列表（`['']`、`[' ']`）被 `:61` 的 `trimmed === ''` 分支变成 `[]`。`editText` 在最后一项是空串时多加一个换行，列表在文字有换行或非空时不走 trim 捷径；加 `['a', '']`、`['']`、`[' ']` 的往返测试。
   2. 可选：只读原因的 `title` 和 `sr-only` 可能被读两遍（`SettingsPage.tsx:308-312`），去掉 `title` 或用 `aria-describedby`；列表编辑框高度封顶约 8 行（`:355`）。
+- 2026-11-29（主会话）：Codex 在 `2a2677a` 上无新意见。**退回（第 2 轮，最后一轮）：在原分支上修上一条 Comment 的第 1 条（可选第 2 条）**；先 merge origin/main。
