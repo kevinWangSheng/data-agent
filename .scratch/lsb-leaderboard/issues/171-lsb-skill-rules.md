@@ -1,10 +1,10 @@
 # 171 — LSB 冲榜：LSB Skill 正文和交答案前的提醒（spec E）
 
-Status: ready-for-agent
+Status: in-review
 Blocked by: 167
 Spec: ../spec.md
-Claimed by: —
-Branch: —
+Claimed by: claude (ticket agent, worktree 171-lsb-skill-rules)
+Branch: worktree-171-lsb-skill-rules
 
 ## Goal
 
@@ -60,13 +60,22 @@ Branch: —
 
 ## Ledger
 
-- Attempts: 0
-- Review rounds: 0
+- Attempts: 1
+- Review rounds: 1
 - Model spend: $0
-- Outcome: —
+- Outcome: Skill body + static reminder implemented and reviewed; effect to be measured in E2
 - Human review minutes: —
 
 ## Comments
 
 - 2026-11-29（对齐会话建票）：依据 `../../livesqlbench/decisions.md` 第 2–5 项；spec 见 `../spec.md`。
 - 2026-11-29（主会话，审查之后）：照审查改（spec "主会话已定" 21）：P0 每条规则都写进 LSB Skill，重复的也写；去掉 `RANK()` 冲突的错例（D4 补充已撤回），写明真正的冲突 `COALESCE`、`NULLS LAST`，`ROUND` 是重复不是冲突；加 P0 有证据的"当前日期作锚点算天数、整年"一条；Skill 只管 SELECT；防泄露测试加 Full 库名和管理题题号、按整词匹配；提醒先用层里的一句静态英文，E2 不够再开 `src/` 工单；测试运行时读基础配置的 `answer_rule`，并防后面的层替换它。
+- 2026-11-29 (ticket agent): Skill body (40 lines) and the layer's answer_rule + reminder written; tests in tests/test_lsb_skill.py.
+  - make check: passed (ruff, format, basedpyright 0 errors; pytest 4449 passed, 3 skipped, 92 deselected in 15:00; web 38 files / 511 tests passed). Snapshot acceptance tests: `uv run pytest tests/acceptance -q -k snapshot` → 27 passed (base config unchanged). After the review fixes (Skill text and test file only): `uv run pytest tests/test_lsb_skill.py tests/test_ablate_layers.py -q` → 63 passed; ruff and basedpyright clean.
+  - Stopped run (`data-agent run --type query` on no-verifiers + lsb/sources.toml + lsb/skill.toml, stopped at the SDK client): the system prompt holds the whole Skill; the last paragraph of the task prompt is:
+    "End with a final message that gives the answer first. The answer holds only what the task asks for: no rows, columns or entities it did not ask about. Put each value right after its name, with no other column between them. Write names and text exactly as they appear in the data; do not shorten them or add an ellipsis. After the answer, state your assumptions in short sentences: no tables, no alternative answers or alternative methods. Before writing `/app/pred.json`, check your final SQL against each rule of the `livesqlbench` Skill."
+  - No real model run (Spend cap $0; E2 is the main session's).
+  - da-review main (Codex): no actionable defects. Its sandbox could not make temp dirs, so pytest errored there; it ran the static checks directly and they passed.
+  - eng:code-review main: no hard violations, no missing requirements; Context 2 checked (no knowledge-base terms such as PER/JDI/MJT/"content farms", no scoring rules). Fixed: the weak "win" phrase check → "these rules win"; precedence sentence narrowed to this task type; dropped wording not in P0 ("unless the task ranks only the filtered rows", "(an entity related to the row)", "and read its result", "the task and"); removed a debug print; commented the forward-guard test.
+  - Not fixed, with reasons: (1) the answer rule is copied into the layer — required, since a layer replaces the key whole; the test catches drift. (2) the later-layer guard tests are empty until 169/170 merge — kept as guards for spec "主会话已定" 23. (3) test functions lack `-> None` — same as existing repo tests. (4) "do not format them as text" kept as the plain meaning of "keep native type". (5) the reminder also reaches management tasks — the Skill's first paragraph limits it to SELECT tasks.
+  - Branch: worktree-171-lsb-skill-rules (c41af0c, fe8a1a5).
