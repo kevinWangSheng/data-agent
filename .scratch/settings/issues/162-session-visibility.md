@@ -1,6 +1,6 @@
 # 162 — 会话查看权限：运行详情页和运行列表按 S8 检查
 
-Status: in-review
+Status: done
 Blocked by: 158, 159, 161
 Spec: ../spec.md（Implementation Decisions"会话查看（S8）"）
 Claimed by: Claude Code (Opus 5.5) 2026-11-28
@@ -279,3 +279,4 @@ Final `make check` is running; I'll commit and write up once it finishes.
     - `SCHEMA_VERSION` 是 4，别的分支加迁移时要重新编号。
     - 部署后的真实检查照前一条 Comment 做：频道成员看得到、非成员被拒（403）、管理员能看私聊、取消对话的响应里只有本人能看的轮。
     - 160 合入后，cloud 部署可以接 Slack 登录了。
+- 2026-11-29（主会话）：CI 绿、Codex 当前 head 无新意见（`426da4a`）。PR #170 squash 合并（`5c98b3425efc6f0b5865119342f7e92535e6ece7`）。Status done。部署后的真实检查见上。
