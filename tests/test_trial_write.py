@@ -553,6 +553,63 @@ def test_the_switch_takes_one_backend_and_an_address_without_a_credential(tmp_pa
         assert SECRET not in str(caught.value)
 
 
+def test_a_connection_string_as_the_variable_is_refused_without_repeating_it(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from data_agent.cli import trial_write_entry
+
+    pasted = settings_of(tmp_path, f'trial_write_env = "{WRITE_URL}"\n')
+    with pytest.raises(ValueError, match="variable name, not a connection string") as caught:
+        trial_write_entry(pasted, "shop")
+    assert SECRET not in str(caught.value)
+    capture = support.stop_sessions(monkeypatch, support.fake_home(tmp_path))
+    monkeypatch.setenv("SHOP_URL", "postgresql://reader@db.example/shop")
+    config = support.write_config(
+        tmp_path,
+        f'[sources.shop]\nkind = "postgres"\nenv = "SHOP_URL"\ntrial_write_env = "{WRITE_URL}"\n',
+    )
+    argv, _ = support.query_args(tmp_path, "--config", str(config), database=False)
+    argv[argv.index("--sandbox") + 1] = "docker"
+    run = support.run_cli(capsys, argv)
+    support.assert_refused_before_session(run, capture, "not a connection string")
+    assert SECRET not in run.stderr + run.stdout
+
+
+ONE_DATABASE = ["--postgres-env", "SHOP_URL"]
+TWO_DATABASES = [
+    *("--source", "shop", "postgres", "SHOP_URL"),
+    *("--source", "other", "postgres", "SHOP_URL"),
+]
+
+
+@pytest.mark.parametrize("database", [ONE_DATABASE, TWO_DATABASES], ids=["one", "several"])
+def test_a_server_started_on_its_own_refuses_the_direct_backend_with_a_local_sandbox(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    database: list[str],
+) -> None:
+    from data_agent import cli
+
+    def built(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("the server was built")
+
+    monkeypatch.setattr(cli, "build_server", built)
+    monkeypatch.setattr(cli, "build_multi_server", built)
+    monkeypatch.setenv("SHOP_URL", "postgresql://reader@db.example/shop")
+    monkeypatch.setenv(WRITE_ENV, WRITE_URL)
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    argv = [
+        *("mcp-server", "--config", str(direct_config(tmp_path)), *database),
+        *("--sandbox", "local", "--workspace", str(workspace)),
+    ]
+    run = support.run_cli(capsys, argv)
+    assert run.code == 2
+    assert "trial_write_env" in run.stderr and "/proc" in run.stderr
+    assert SECRET not in run.stderr + run.stdout
+
+
 def direct_config(root: Path, backend: str = "") -> Path:
     sandbox = f'[sandbox]\nbackend = "{backend}"\n\n' if backend else ""
     return support.write_config(

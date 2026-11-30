@@ -346,7 +346,7 @@ docs = "docs/shop"                 # 字段说明、口径文档
 `trial_write` 让 agent 预览一组修改：`statements`（INSERT、UPDATE、DELETE、CREATE、ALTER……）在一个事务里按顺序执行，再执行 `checks`（同一事务里的查询，看得到改动），返回每条语句的命令状态（如 `UPDATE 3`）和每条检查的行（最多 `row_limit`，默认 1000、上限 10000、再受数据源 `max_rows` 限制），然后回滚，库里什么也不留下。每条语句和检查用数据源的 `query_timeout_seconds`。不是只读工具（同一轮里和别的调用串行）；多个数据源时要 `database` 参数，没打开的库报错并列出打开的库。
 
 - **开关**：在 `[sources.<名字>]` 下写一个键（二选一，都写时退出 2）。都不写时工具列表、系统提示词都和以前一样。
-  - `trial_write_env = "<变量名>"`（直连）：变量里是一个能写库的 Postgres 连接串。它只走 `--postgres-env` 那条路：进 SDK 子进程和 MCP server 的环境，不进命令行参数、不进 local 沙箱命令保留的变量（变量名的检查同 Postgres URL），事件文件里遮盖它的口令和地址。和 `--sandbox local`（或 `sandbox.backend = "local"`，网页运行同样）一起时拒绝开跑：local 沙箱的命令和 MCP server 是同一个用户，能从 `/proc/<pid>/environ` 读到连接串。用 Docker 沙箱，或用下面的服务。
+  - `trial_write_env = "<变量名>"`（直连）：变量里是一个能写库的 Postgres 连接串。它只走 `--postgres-env` 那条路：进 SDK 子进程和 MCP server 的环境，不进命令行参数、不进 local 沙箱命令保留的变量（变量名的检查同 Postgres URL），事件文件里遮盖它的口令和地址。和 `--sandbox local`（或 `sandbox.backend = "local"`，网页运行同样）一起时拒绝开跑：local 沙箱的命令和 MCP server 是同一个用户，能从 `/proc/<pid>/environ` 读到连接串。单独启动的 `data-agent mcp-server --sandbox local` 同样拒绝。值必须是变量名，写成连接串时拒绝且不回显。用 Docker 沙箱，或用下面的服务。
   - `trial_write_url = "http://<主机>:<端口>"`（服务）：一个持有写库凭据的试运行服务（协议见 `src/data_agent/gateway.py` `ServiceTrialWriter`：`POST /trial`，JSON），地址里不能有用户、口令、查询串或片段。运行这边没有凭据，所以和 local 沙箱一起也可以。LSB 就用这个（见下）。
 - **拒绝和报错**（两种后端相同）：
   - 事务控制语句在执行前就整组拒绝，一条都不执行：`BEGIN`、`START TRANSACTION`、`COMMIT`、`END`、`ROLLBACK`、`ABORT`、`SAVEPOINT`、`RELEASE`、`PREPARE TRANSACTION`、`COMMIT/ROLLBACK PREPARED`、`SET TRANSACTION`、`SET SESSION CHARACTERISTICS`。一个列表项里拼了几条语句时，按 Postgres 的词法（sqlglot，跳过引号、`$$`、注释里的分号）拆开逐条判断，再逐条用扩展协议执行（服务器一次只收一条语句，拆漏的会报错而不是执行）；每条执行后再查事务还开着，没开着（漏判的提交）就报错停下。

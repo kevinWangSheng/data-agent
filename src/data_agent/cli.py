@@ -26,6 +26,7 @@ from typing import Any
 
 from data_agent.agent import (
     EFFORTS,
+    LOCAL_SANDBOX_REFUSAL,
     ConfigError,
     ConversationTurn,
     ModelSettings,
@@ -37,6 +38,7 @@ from data_agent.agent import (
     stdin_lines,
 )
 from data_agent.config import (
+    VARIABLE_NAME,
     ConfigFileError,
     EffectiveConfig,
     Key,
@@ -375,6 +377,12 @@ def trial_write_entry(settings: EffectiveConfig, name: str | None) -> tuple[str 
     env, url = entry.get("trial_write_env"), entry.get("trial_write_url")
     if env and url:
         raise ValueError(f"[sources.{name}]: set trial_write_env or trial_write_url, not both")
+    if env and not VARIABLE_NAME.fullmatch(env):
+        # Most likely the connection string itself; say so without repeating it.
+        raise ValueError(
+            f"[sources.{name}].trial_write_env must be an environment variable name, not a "
+            "connection string"
+        )
     if url:
         parts = urllib.parse.urlsplit(url)
         try:
@@ -397,13 +405,20 @@ def trial_write_entry(settings: EffectiveConfig, name: str | None) -> tuple[str 
 
 
 def trial_writer(
-    settings: EffectiveConfig, name: str | None, environ: Mapping[str, str], timeout: float
+    settings: EffectiveConfig,
+    name: str | None,
+    environ: Mapping[str, str],
+    timeout: float,
+    local_sandbox: bool = False,
 ) -> TrialWriter | None:
     """The trial_write backend of `[sources.<name>]` (ticket 170): the direct one on the write URL
     in the variable `trial_write_env` names, the service's client at `trial_write_url`, or None
     (the tool is off). Each statement may take `timeout` seconds. ValueError as
-    `trial_write_entry`, and when the variable is not set."""
+    `trial_write_entry`, when the variable is not set, and for the direct one beside a
+    `local_sandbox` (a server started on its own; `agent.run` refuses a run the same way)."""
     env, url = trial_write_entry(settings, name)
+    if env is not None and local_sandbox:
+        raise ValueError(LOCAL_SANDBOX_REFUSAL.format(envs=env))
     if env is not None:
         if not environ.get(env):
             raise ValueError(f"[sources.{name}].trial_write_env: variable {env} is not set")
@@ -506,10 +521,11 @@ def serve_sources(
         source.name: source_gateway(source, os.environ, limits[source.name]) for source in sources
     }
     writers: dict[str, TrialWriter] = {}
+    local = args.sandbox == "local"
     for source in sources:
         timeout = limits[source.name].query_timeout_seconds
         try:
-            writer = trial_writer(settings, source.name, os.environ, timeout)
+            writer = trial_writer(settings, source.name, os.environ, timeout, local)
         except ValueError as exc:
             parser.error(str(exc))
         if writer is not None:
@@ -1228,7 +1244,9 @@ def main(argv: list[str] | None = None) -> None:
             else PostgresGateway(os.environ[args.postgres_env], limits.query_timeout_seconds)
         )
         try:
-            trial = trial_writer(settings, name, os.environ, limits.query_timeout_seconds)
+            trial = trial_writer(
+                settings, name, os.environ, limits.query_timeout_seconds, args.sandbox == "local"
+            )
         except ValueError as exc:
             serve.error(str(exc))
         # Without the file (the server run on its own) build_server builds the dictionary.
