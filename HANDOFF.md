@@ -233,3 +233,9 @@ Harbor = Terminal-Bench 团队的容器化 agent 评测框架（Apache-2.0，`uv
 - 决策阶段不写代码；口径、验收、分期确认后再执行。
 - 简短优先；"最佳实践"类问题直接给一个答案。
 - 读过 README ≠ 验证过；未核的一律标"未确认"。
+
+## LSB 实验结果（Lite 270 × 3，dev）
+
+| 步 | 层 | 总分 | query | management | 计费 | 运行 |
+|---|---|---:|---:|---:|---:|---|
+| E0 | sources | 49.9 ± 0.8（404/810） | 41.7 | 66.3 | $9.74 | `runs/lsb-e0`，`ce7656f`，infra 0，readiness clean |
