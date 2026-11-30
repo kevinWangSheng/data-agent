@@ -1,16 +1,36 @@
-"""Ticket 170: the trial-write tool's LiveSQLBench side. Context 6's privilege count in the
-`livesqlbench-parity stats` probe: the gold again as the tables' owner role, on stand-in
-connections (no database, server or model).
+"""Ticket 170: the trial-write tool's LiveSQLBench side, with no database, server or model.
+
+Context 6's privilege count in the `livesqlbench-parity stats` probe: the gold again as the
+tables' owner role, on stand-in connections. Then plan B (the ticket's Comments: "改 B"): the
+generated task's trial-write service, the only place that names the trial role's password (by
+its host variable, which compose resolves into that service alone); the leaderboard layer that
+points the tool at it; the images that create the role and run the service; the server checks;
+and `da-remote benchmarks`, which writes the password once.
 """
 
+import importlib
+import importlib.util
 import io
 import json
+import os
+import subprocess
 import sys
+import tomllib
 import types
+from pathlib import Path
 from typing import Any
 
 import pytest
+import test_da_remote
+import yaml
+from harbor.models.task.task import Task
+from test_da_remote import Env, calls
+from test_livesqlbench import PASSWORD, FakeDocker, ProbeDocker
+from test_livesqlbench import empty_answers as no_answers
+from test_livesqlbench import generate as generate_fixture
 
+from data_agent.run_config import PROFILES_DIR, REPO_ROOT
+from evals import livesqlbench, livesqlbench_server
 from evals.livesqlbench_parity import (
     OWNER_PASSES,
     TaskStats,
@@ -21,6 +41,12 @@ from evals.livesqlbench_parity import (
 )
 
 SECRET = "SOLSQL-" + "never-printed"
+
+sys.path.insert(0, str(Path(__file__).parent / "acceptance"))
+lsb_support: Any = importlib.import_module("livesqlbench_support")
+# `da-remote`'s test server (tests/test_da_remote.py), for `benchmarks`.
+env = test_da_remote.env
+bench = test_da_remote.bench
 
 
 class Refused(Exception):
@@ -372,3 +398,286 @@ def test_the_gold_uses_name_identity_procedures_and_transaction_control(
     sql: str, uses: list[str]
 ) -> None:
     assert gold_uses([sql]) == uses
+
+
+# --- plan B: the trial-write service ------------------------------------------------------------
+
+
+TRIAL_PASSWORD = "lsb-trial-" + "Hk52" + "-standin"
+LAYER = PROFILES_DIR / "layers" / "lsb" / "trial-write.toml"
+IMAGES = livesqlbench.IMAGES_DIR
+
+
+def services(task_dir: Path) -> dict[str, Any]:
+    compose = yaml.safe_load((task_dir / "environment" / "docker-compose.yaml").read_text())
+    return compose["services"]
+
+
+def test_the_trial_password_and_its_variable_reach_only_the_trial_service(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Acceptance "生成任务的接缝测试" (plan B): neither the trial password nor its host variable
+    is in what the agent sees (`agent_visible`, its container's variables included) but for the
+    compose file, where only the trial-write service names the variable."""
+    monkeypatch.setenv(livesqlbench.TRIAL_PASSWORD_ENV, TRIAL_PASSWORD)
+    generated = lsb_support.generate(tmp_path)
+    assert generated.tasks
+    reference = f"${{{livesqlbench.TRIAL_PASSWORD_ENV}"
+    for task_dir in generated.tasks:
+        for path in lsb_support.files_under(task_dir):
+            assert TRIAL_PASSWORD not in lsb_support.read(path), path
+        seen = lsb_support.agent_visible(task_dir)
+        compose_key = "environment/docker-compose.yaml"
+        others = {where: text for where, text in seen.items() if where != compose_key}
+        needles = [TRIAL_PASSWORD, livesqlbench.TRIAL_PASSWORD_ENV]
+        assert lsb_support.leaks(others, needles) == []
+        assert livesqlbench.TRIAL_PASSWORD_ENV not in json.dumps(
+            lsb_support.agent_container_env(task_dir)
+        )
+        found = services(task_dir)
+        naming = sorted(name for name, svc in found.items() if reference in json.dumps(svc))
+        assert naming == [livesqlbench.TRIAL_SERVICE]
+        assert seen[compose_key].count(livesqlbench.TRIAL_PASSWORD_ENV) == 1
+        # Nor the writer's credential or variable, as before.
+        assert lsb_support.leaks(seen, [lsb_support.WRITE_PASSWORD, "LSB_PG_WRITE_PASSWORD"]) == []
+
+
+def test_the_trial_service_runs_the_main_images_script_as_the_trial_role(tmp_path: Path) -> None:
+    task = {t.name: t for t in generate_fixture(tmp_path, no_answers(tmp_path))}["lsb-tide_q1"]
+    found = services(task)
+    trial = found[livesqlbench.TRIAL_SERVICE]
+    assert trial["image"] == livesqlbench.main_image() and trial["pull_policy"] == "never"
+    assert trial["command"] == ["python3", livesqlbench.TRIAL_SCRIPT]
+    environment = trial["environment"]
+    assert environment["PGUSER"] == livesqlbench.TRIAL_ROLE != livesqlbench.WRITER_ROLE
+    assert environment["PGHOST"] == livesqlbench.DB_SERVICE
+    assert environment["PGDATABASE"] == "tide_gauges"
+    assert environment["PGPASSWORD"].startswith(f"${{{livesqlbench.TRIAL_PASSWORD_ENV}:?")
+    assert trial["depends_on"] == {livesqlbench.DB_SERVICE: {"condition": "service_healthy"}}
+    assert "/health" in " ".join(trial["healthcheck"]["test"])
+    main = found["main"]
+    assert main["depends_on"][livesqlbench.TRIAL_SERVICE] == {"condition": "service_healthy"}
+    assert "environment" not in main
+    # The main container gets no address variable either: the layer names the service.
+    assert set(Task(task).config.environment.env) == {livesqlbench.DATABASE_URL_ENV}
+
+
+def test_the_leaderboard_layer_points_the_tool_at_the_service() -> None:
+    layer = tomllib.loads(LAYER.read_text())
+    assert layer == {"sources": {"database": {"trial_write_url": livesqlbench.TRIAL_URL}}}
+    port = service_port()
+    assert port == livesqlbench.TRIAL_PORT
+    assert livesqlbench.TRIAL_URL.endswith(f"//{livesqlbench.TRIAL_SERVICE}:{port}")
+
+
+def test_a_leaderboard_trial_with_the_layer_serves_trial_write_through_the_service(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The layer as a leaderboard trial stacks it (`_query_command`: `--postgres-env`,
+    `--data-source-name database`, `--sandbox local`): the run starts (no direct backend, so a
+    local sandbox is fine), and the MCP server it starts, run on that run's own arguments, gets
+    the service's client for the one database, so the tool is on."""
+    from test_ablate_layers import SOURCES_LAYER, stopped_lsb_run
+
+    from data_agent import cli
+    from data_agent.gateway import ServiceTrialWriter
+
+    product_support: Any = importlib.import_module("product_config_support")
+    served: list[Any] = []
+
+    class Stub:
+        def run(self, transport: str) -> None:
+            pass
+
+    def build_server(*args: Any, **kwargs: Any) -> Stub:
+        served.append(kwargs.get("trial_writer"))
+        return Stub()
+
+    def serve(options: Any) -> None:
+        args = product_support.server_args(options)
+        with monkeypatch.context() as patch:
+            patch.setattr(cli, "build_server", build_server)
+            cli.main(args[args.index("mcp-server") :])
+
+    stop = product_support.stop_sessions
+
+    def stop_and_serve(*args: Any, **kwargs: Any) -> Any:
+        capture = stop(*args, **kwargs)
+        capture.probe = serve
+        return capture
+
+    monkeypatch.setattr(product_support, "stop_sessions", stop_and_serve)
+    docs = tmp_path / "lsb_docs"
+    docs.mkdir()
+    layers = [SOURCES_LAYER, f"layers/lsb/{LAYER.name}"]
+    run, capture, _ = stopped_lsb_run(tmp_path, capsys, monkeypatch, layers, docs)
+    session = product_support.assert_session(run, capture)
+    assert session.probed is None, session.probed
+    assert len(served) == 1 and isinstance(served[0], ServiceTrialWriter)
+    assert served[0].url == livesqlbench.TRIAL_URL
+
+
+def service_port() -> int:
+    spec = importlib.util.spec_from_file_location(
+        "trial_write_service", IMAGES / "trial_write_service.py"
+    )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.PORT
+
+
+def test_the_main_image_holds_the_service_and_pins_sqlglot_as_uv_lock_does() -> None:
+    dockerfile = (IMAGES / "Dockerfile.main").read_text()
+    assert f"COPY trial_write_service.py {livesqlbench.TRIAL_SCRIPT}" in dockerfile
+    lock = (REPO_ROOT / "uv.lock").read_text()
+    [version] = [
+        line.split('"')[1]
+        for line in lock.split('name = "sqlglot"\n', 1)[1].splitlines()[:1]
+        if line.startswith("version")
+    ]
+    assert f'"sqlglot=={version}"' in dockerfile
+    # A top-level file of the image directory, so a change to it changes the image tag.
+    assert (IMAGES / "trial_write_service.py").is_file()
+
+
+def test_the_database_image_makes_the_trial_role_from_its_own_build_secret() -> None:
+    bootstrap = (IMAGES / "bootstrap-db-image.sh").read_text()
+    assert "TRIAL_SECRET_FILE=/run/secrets/lsb_trial_password" in bootstrap
+    [create] = [line for line in bootstrap.splitlines() if "CREATE ROLE lsb_trial" in line]
+    assert "NOSUPERUSER" in create and "IN ROLE root" in create and ":'trial_password'" in create
+    assert "INHERIT" in create.replace("NOINHERIT", "")
+    dockerfile = (IMAGES / "Dockerfile.db").read_text()
+    assert "--mount=type=secret,id=lsb_trial_password,required=true" in dockerfile
+    # The role reaches the agent's clone only: the entrypoint opens it after cloning, and the
+    # template the verifier's process database is made from is never opened to it.
+    entrypoint = (IMAGES / "db-entrypoint.sh").read_text()
+    grants = entrypoint.index("TO lsb_trial;")
+    assert entrypoint.index('clone_template_to_agent_database "${selected_database}"') < grants
+    assert 'ON DATABASE "${selected_database}" TO lsb_trial' in entrypoint
+    assert "GRANT USAGE, CREATE ON SCHEMA %I TO lsb_trial" in entrypoint
+    assert "lsb_trial" not in bootstrap.split("create_template_database", 1)[1]
+
+
+def test_the_database_images_take_the_trial_password_as_a_second_secret(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(livesqlbench.WRITE_PASSWORD_ENV, PASSWORD)
+    monkeypatch.setenv(livesqlbench.TRIAL_PASSWORD_ENV, TRIAL_PASSWORD)
+    monkeypatch.setattr(livesqlbench_server, "EXPECTED_TABLES", 1)
+    monkeypatch.setattr(livesqlbench_server, "EXPECTED_COLUMNS", 2)
+    docker = FakeDocker({"dumps/alpha_template/t.sql": ""})
+    livesqlbench_server.images(docker, tmp_path, ["alpha"])
+    [db_build, _] = [c for c in docker.calls if c[:2] == ["docker", "build"]]
+    secrets = [db_build[i + 1] for i, arg in enumerate(db_build) if arg == "--secret"]
+    assert secrets == [
+        "id=lsb_write_password,env=LSB_PG_WRITE_PASSWORD",
+        f"id=lsb_trial_password,env={livesqlbench.TRIAL_PASSWORD_ENV}",
+    ]
+    assert not any(TRIAL_PASSWORD in " ".join(c) for c in docker.calls)
+
+
+def test_prepare_needs_the_trial_password(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(livesqlbench.WRITE_PASSWORD_ENV, PASSWORD)
+    monkeypatch.delenv(livesqlbench.TRIAL_PASSWORD_ENV, raising=False)
+    with pytest.raises(SystemExit, match="LSB_PG_TRIAL_PASSWORD is not set"):
+        livesqlbench_server.prepare(tmp_path, tmp_path / "answers.jsonl", FakeDocker({}))
+
+
+class TrialProbeDocker(ProbeDocker):
+    """ProbeDocker that also keeps the trial-write container's command and environment."""
+
+    def __init__(self, env: str, probe_stderr: str) -> None:
+        super().__init__(env)
+        self.probe_stderr = probe_stderr
+        self.trial_env: dict[str, str] = {}
+
+    def __call__(self, cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        if cmd[:3] == ["docker", "run", "-d"] and "PGPASSWORD" in cmd:
+            self.trial_env = kwargs.get("env") or {}
+        done = super().__call__(cmd, **kwargs)
+        if cmd[:3] == ["docker", "run", "-i"] and "--rm" not in cmd:
+            done.stderr = self.probe_stderr
+        return done
+
+
+def test_readonly_runs_the_trial_service_and_looks_for_both_passwords_in_main(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv(livesqlbench.WRITE_PASSWORD_ENV, PASSWORD)
+    monkeypatch.setenv(livesqlbench.TRIAL_PASSWORD_ENV, TRIAL_PASSWORD)
+    task = {t.name: t for t in generate_fixture(tmp_path, no_answers(tmp_path))}["lsb-tide_q1"]
+    docker = TrialProbeDocker("[]", "PATH=/usr/bin")
+    assert livesqlbench_server.readonly(task, docker) == 0
+    [trial] = [c for c in docker.calls if c[:3] == ["docker", "run", "-d"] and "PGPASSWORD" in c]
+    assert trial[trial.index("--network-alias") + 1] == livesqlbench.TRIAL_SERVICE
+    assert f"PGUSER={livesqlbench.TRIAL_ROLE}" in trial and trial[-1] == livesqlbench.TRIAL_SCRIPT
+    assert docker.trial_env["PGPASSWORD"] == TRIAL_PASSWORD
+    assert not any(TRIAL_PASSWORD in " ".join(c) for c in docker.calls)
+    [made] = [c for c in docker.calls if c[:2] == ["docker", "exec"] and "psql" in c]
+    assert made[-1] == livesqlbench_server.PROBE_TABLE_SQL and "tide_gauges" in made
+    probe = next(c for c in docker.calls if c[:3] == ["docker", "run", "-i"] and "--rm" not in c)
+    assert f"LSB_TRIAL_URL={livesqlbench.TRIAL_URL}" in probe
+    for needed in ("lsb_trial", "trial-write service: the UPDATE is gone afterwards", "/proc"):
+        assert needed in livesqlbench_server.PROBE
+    assert "PASS no write or trial password in main's processes" in capsys.readouterr().out
+
+    for leaked in (TRIAL_PASSWORD, PASSWORD, ""):
+        docker = TrialProbeDocker("[]", leaked)
+        assert livesqlbench_server.readonly(task, docker) == 1
+        printed = capsys.readouterr().out
+        assert "FAIL no write or trial password in main's processes" in printed
+        assert TRIAL_PASSWORD not in printed and PASSWORD not in printed
+    docker = TrialProbeDocker(json.dumps([f"X={TRIAL_PASSWORD}"]), "PATH=/usr/bin")
+    assert livesqlbench_server.readonly(task, docker) == 1
+
+
+def test_the_probe_reads_main_and_previews_through_the_service() -> None:
+    probe = livesqlbench_server.PROBE
+    compile(probe, "<probe>", "exec")
+    assert 'os.environ["LSB_TRIAL_URL"]' in probe
+    assert "UPDATE lsb_trial_probe SET x = 4; COMMIT" in probe
+    for ddl in ("CREATE TABLE public.", "CREATE FUNCTION public.", "ALTER TABLE lsb_trial_probe"):
+        assert ddl in probe
+
+
+# --- da-remote benchmarks writes the trial password once ----------------------------------------
+
+LSB_ENV = Path(".config") / "data-agent" / "livesqlbench.env"
+
+
+def env_values(bench: Env) -> dict[str, str]:
+    lines = (bench.server / LSB_ENV).read_text().splitlines()
+    return dict(line.split("=", 1) for line in lines if line and not line.startswith("#"))
+
+
+def test_benchmarks_writes_the_trial_password_once_and_keeps_it(bench: Env) -> None:
+    proc = bench.run("benchmarks")
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    values = env_values(bench)
+    trial = values[livesqlbench.TRIAL_PASSWORD_ENV]
+    assert len(trial) == 32 and trial.isalnum() and trial != values["LSB_PG_WRITE_PASSWORD"]
+    assert trial not in proc.stdout + proc.stderr
+    assert not any(trial in c for c in calls(bench, "uv") + calls(bench, "docker"))
+    assert (bench.server / LSB_ENV).stat().st_mode & 0o777 == 0o600
+    assert "LiveSQLBench trial-write credential: written to" in proc.stdout
+
+    before = (bench.server / LSB_ENV).read_text()
+    proc = bench.run("benchmarks")
+    assert (bench.server / LSB_ENV).read_text() == before
+    assert "LiveSQLBench trial-write credential: kept in" in proc.stdout
+
+
+def test_benchmarks_adds_the_trial_password_to_an_older_file(bench: Env) -> None:
+    path = bench.server / LSB_ENV
+    path.parent.mkdir(parents=True, exist_ok=True)
+    old = "# Written by da-remote benchmarks.\nLSB_PG_WRITE_PASSWORD=" + "a" * 32
+    path.write_text(old + "\n")
+    os.chmod(path, 0o600)
+    proc = bench.run("benchmarks")
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    values = env_values(bench)
+    assert values["LSB_PG_WRITE_PASSWORD"] == "a" * 32
+    assert len(values[livesqlbench.TRIAL_PASSWORD_ENV]) == 32
+    assert path.read_text().startswith(old + "\n")
+    assert path.stat().st_mode & 0o777 == 0o600

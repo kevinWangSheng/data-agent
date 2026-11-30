@@ -5,6 +5,9 @@
 # template/environment/requirements.txt pins it (its evaluator.py repairs pred.json with it), and
 # psycopg2-binary as the same file pins it: a management task's test cases and the upstream
 # helpers they call are psycopg2 code (ticket 168 Context 3).
+# The same image runs a task's trial-write service (ticket 170, trial_write_service.py, its own
+# compose service): sqlglot, pinned to uv.lock's version, splits statements as data-agent's
+# gateway does.
 # The verifier runs in a fresh container of this image (separate mode). No credential, no
 # database client, no data; the database's public assets are mounted at /app/db_assets by the
 # task's compose file.
@@ -12,6 +15,7 @@
 FROM python:3.12-slim
 COPY --from=ghcr.io/astral-sh/uv:0.10.8 /uv /usr/local/bin/uv
 RUN uv pip install --system --no-cache "psycopg[binary]==3.3.6" "json-repair==0.58.5" \
-    "psycopg2-binary==2.9.9" \
+    "psycopg2-binary==2.9.9" "sqlglot==30.8.0" \
     && rm /usr/local/bin/uv
+COPY trial_write_service.py /opt/livesqlbench/trial_write_service.py
 WORKDIR /app

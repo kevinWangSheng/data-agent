@@ -7,14 +7,21 @@ connection.
 
 import contextlib
 import hashlib
+import json
 import threading
+import urllib.error
+import urllib.request
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
 
 import duckdb
 import psycopg
+import sqlglot
+import sqlglot.errors
 from psycopg.conninfo import conninfo_to_dict
+from sqlglot.tokenizer_core import TokenType
 
 from data_agent.engine import inject_limit, validate_sql
 
@@ -355,6 +362,288 @@ class PostgresSession:
 
     def close(self) -> None:
         self._con.close()
+
+
+# --- Trial writes (ticket 170) ------------------------------------------------------------------
+#
+# The trial_write tool runs changes in one transaction and rolls it back. Here: the direct backend
+# (`PostgresTrialWriter`, a write URL the run holds in a variable) and the client of the service
+# backend (`ServiceTrialWriter`, which holds the credential itself: LiveSQLBench's
+# evals/livesqlbench_images/trial_write_service.py). The service repeats `split_sql`,
+# `transaction_control`, `run_trial` and their messages word for word, as it has no data-agent;
+# tests/test_trial_write.py runs one table of cases against both copies.
+
+# The words that open a statement changing the transaction's state; PREPARE TRANSACTION and SET
+# TRANSACTION / SET SESSION CHARACTERISTICS are matched by their first words too.
+TRANSACTION_WORDS = frozenset(
+    {"BEGIN", "START", "COMMIT", "END", "ROLLBACK", "ABORT", "SAVEPOINT", "RELEASE"}
+)
+
+
+class TrialRefused(Exception):
+    """The trial was refused before any statement ran; the message says why."""
+
+
+class TrialFailed(Exception):
+    """A statement or check failed; the transaction was rolled back. The message names which."""
+
+
+@dataclass(frozen=True)
+class TrialResult:
+    """Each statement's command status (`UPDATE 3`) and each check's rows, every value as text
+    (None stays None) so both backends return the same thing."""
+
+    statements: list[str]
+    checks: list[QueryResult]
+
+
+class TrialWriter(Protocol):
+    def trial(
+        self, statements: Sequence[str], checks: Sequence[str], row_limit: int
+    ) -> TrialResult:
+        """Run `statements`, then `checks`, in one transaction, and roll it back. Raises
+        TrialRefused before anything runs, or TrialFailed."""
+        ...
+
+
+def split_sql(text: str) -> list[str]:
+    """The statements of `text`, split at the semicolons Postgres's tokenizer (sqlglot's) finds
+    outside quotes, dollar quotes and comments; a part with no token (blank, or a comment) is
+    dropped. Raises TrialRefused when the text cannot be tokenized."""
+    try:
+        tokens = sqlglot.tokenize(text, read="postgres")
+    except sqlglot.errors.TokenError as exc:
+        raise TrialRefused(f"cannot split into statements: {exc}") from exc
+    parts: list[str] = []
+    start, seen = 0, False
+    for token in tokens:
+        if token.token_type == TokenType.SEMICOLON:
+            if seen:
+                parts.append(text[start : token.start].strip())
+            start, seen = token.end + 1, False
+        else:
+            seen = True
+    if seen:
+        parts.append(text[start:].strip())
+    return parts
+
+
+def transaction_control(statement: str) -> str | None:
+    """The opening words of `statement` when they change the transaction's state (COMMIT,
+    SAVEPOINT, PREPARE TRANSACTION, SET TRANSACTION, ...); None otherwise."""
+    tokens = sqlglot.tokenize(statement, read="postgres")
+    words = " ".join(token.text for token in tokens[:4]).upper().split()[:3]
+    if not words:
+        return None
+    if words[0] in TRANSACTION_WORDS:
+        return words[0]
+    if words[:2] == ["PREPARE", "TRANSACTION"]:
+        return "PREPARE TRANSACTION"
+    if words[0] == "SET" and (
+        "TRANSACTION" in words[1:3] or words[1:3] == ["SESSION", "CHARACTERISTICS"]
+    ):
+        return " ".join(words[:2])
+    return None
+
+
+def trial_plan(statements: Sequence[str], checks: Sequence[str]) -> list[tuple[str, str]]:
+    """(label, SQL) of every statement, then every check, each list item split into its
+    statements (`split_sql`): `statement 2`, or `statement 2, part 1` for an item of several.
+    Raises TrialRefused, before anything runs, when any of them controls the transaction."""
+    plan: list[tuple[str, str]] = []
+    for kind, items in (("statement", statements), ("check", checks)):
+        for number, item in enumerate(items, start=1):
+            parts = split_sql(item)
+            if not parts:
+                raise TrialRefused(f"{kind} {number} is empty")
+            for part_number, part in enumerate(parts, start=1):
+                label = f"{kind} {number}" + (f", part {part_number}" if len(parts) > 1 else "")
+                if (words := transaction_control(part)) is not None:
+                    raise TrialRefused(
+                        f"{label} is transaction control ({words}): the tool runs everything in "
+                        "one transaction and rolls it back itself. Nothing was run."
+                    )
+                plan.append((label, part))
+    if not any(label.startswith("statement") for label, _ in plan):
+        raise TrialRefused("no statements to run")
+    return plan
+
+
+def text_row(row: Sequence[Any]) -> tuple[str | None, ...]:
+    return tuple(None if value is None else str(value) for value in row)
+
+
+# How long past the server's statement timeout the trial cancels a statement itself: a statement
+# may lift the server's (`SET statement_timeout = 0`), the trial's own limit holds anyway.
+CANCEL_SLACK_SECONDS = 1.0
+
+
+def watched_execute(con: Any, sql: str, timeout_seconds: float) -> Any:
+    """`sql` on `con` over the extended protocol, cancelled from here when it runs
+    CANCEL_SLACK_SECONDS past `timeout_seconds` (psycopg then raises QueryCanceled)."""
+    timer = threading.Timer(timeout_seconds + CANCEL_SLACK_SECONDS, con.cancel_safe)
+    timer.daemon = True
+    timer.start()
+    try:
+        return con.execute(sql, prepare=True)
+    finally:
+        timer.cancel()
+
+
+def run_trial(
+    con: Any,
+    statements: Sequence[str],
+    checks: Sequence[str],
+    row_limit: int,
+    timeout_seconds: float,
+) -> TrialResult:
+    """`trial_plan`'s statements and checks on `con` (a psycopg connection outside a transaction,
+    not autocommit), one at a time over the extended protocol (`prepare=True`: the server takes
+    one statement per call, so a part the split missed fails instead of running), in the one
+    transaction psycopg opens; then the transaction is rolled back, whatever happened. A check
+    returns at most `row_limit` rows; a statement running past `timeout_seconds` is cancelled
+    (`watched_execute`) even when it lifted the server's timeout. After each call the transaction
+    must still be open: one that is not (a commit the refusal missed) ends the trial with an
+    error."""
+    plan = trial_plan(statements, checks)
+    limit = max(1, min(row_limit, MAX_ROWS))
+    done: list[str] = []
+    results: list[QueryResult] = []
+    try:
+        for label, sql in plan:
+            try:
+                cursor = watched_execute(con, sql, timeout_seconds)
+                status = cursor.statusmessage or ""
+                rows = cursor.fetchmany(limit) if cursor.description else []
+            except psycopg.errors.QueryCanceled as exc:
+                raise TrialFailed(
+                    f"{label} timed out after {timeout_seconds:g}s. The transaction was rolled "
+                    "back: nothing was kept."
+                ) from exc
+            except psycopg.Error as exc:
+                raise TrialFailed(failure_text(label, exc)) from exc
+            if con.info.transaction_status != psycopg.pq.TransactionStatus.INTRANS:
+                raise TrialFailed(
+                    f"{label} ended the transaction ({status}); what ran before it may have "
+                    "been kept."
+                )
+            if label.startswith("check"):
+                columns = [column.name for column in cursor.description or []]
+                results.append(QueryResult(columns, [text_row(row) for row in rows]))
+            else:
+                done.append(status)
+    finally:
+        if not con.closed:
+            con.rollback()
+    return TrialResult(done, results)
+
+
+def failure_text(label: str, exc: psycopg.Error) -> str:
+    if exc.sqlstate == "25001":
+        return (
+            f"{label} cannot run inside a transaction block (as VACUUM, CREATE INDEX "
+            "CONCURRENTLY and CREATE DATABASE cannot), so it cannot be previewed. The "
+            "transaction was rolled back: nothing was kept."
+        )
+    message = " ".join(str(exc).split())
+    return f"{label} failed: {message}. The transaction was rolled back: nothing was kept."
+
+
+class PostgresTrialWriter:
+    """The direct backend: each trial on a connection of its own to `url` (a role that may
+    write), every statement under the server's `timeout_seconds` statement timeout."""
+
+    def __init__(self, url: str, timeout_seconds: float = TIMEOUT_SECONDS) -> None:
+        self._url = url
+        self.timeout_seconds = timeout_seconds
+
+    def trial(
+        self, statements: Sequence[str], checks: Sequence[str], row_limit: int
+    ) -> TrialResult:
+        trial_plan(statements, checks)  # refused before a connection is opened
+        con = connect_writer(self._url, self.timeout_seconds)
+        try:
+            return run_trial(con, statements, checks, row_limit, self.timeout_seconds)
+        finally:
+            con.close()
+
+
+def connect_writer(url: str, timeout_seconds: float) -> psycopg.Connection[tuple[Any, ...]]:
+    """A read-write connection whose statements the server stops after `timeout_seconds`."""
+    timeout_ms = max(1, int(timeout_seconds * 1000))
+    try:
+        given = str(conninfo_to_dict(url).get("options") or "")
+        options = f"{given} -c statement_timeout={timeout_ms}".strip()
+        con = psycopg.connect(
+            url, options=options, connect_timeout=POSTGRES_CONNECT_TIMEOUT_SECONDS
+        )
+    except psycopg.Error as exc:
+        raise TrialFailed(f"Could not connect to the Postgres database: {reason(exc)}") from exc
+    con.read_only = False
+    return con
+
+
+# How long the service may take beyond its statements' own timeouts.
+SERVICE_SLACK_SECONDS = 30.0
+
+
+class ServiceTrialWriter:
+    """The client of a trial-write service at `url` (`POST <url>/trial`, JSON): the service holds
+    the write credential and does the work of `run_trial` itself; this sends the trial and reads
+    the answer. 200: `{"statements": [...], "checks": [{"columns", "rows"}]}`; 422:
+    `{"error": {"kind": "refused" | "failed", "message"}}`."""
+
+    def __init__(self, url: str, timeout_seconds: float = TIMEOUT_SECONDS) -> None:
+        self.url = url.rstrip("/")
+        self.timeout_seconds = timeout_seconds
+
+    def trial(
+        self, statements: Sequence[str], checks: Sequence[str], row_limit: int
+    ) -> TrialResult:
+        body = {
+            "statements": list(statements),
+            "checks": list(checks),
+            "row_limit": row_limit,
+            "timeout_seconds": self.timeout_seconds,
+        }
+        request = urllib.request.Request(
+            f"{self.url}/trial",
+            data=json.dumps(body).encode(),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        # Refused here as there, before a request; the wait counts each split part.
+        parts = len(trial_plan(statements, checks))
+        wait = (self.timeout_seconds + CANCEL_SLACK_SECONDS) * parts + SERVICE_SLACK_SECONDS
+        try:
+            with urllib.request.urlopen(request, timeout=wait) as response:
+                answer = json.loads(response.read())
+        except urllib.error.HTTPError as exc:
+            answer = service_error(exc)
+        except (OSError, ValueError) as exc:
+            raise TrialFailed(f"The trial-write service did not answer: {exc}") from exc
+        if "error" in answer:
+            error = answer["error"]
+            kind = TrialRefused if error.get("kind") == "refused" else TrialFailed
+            raise kind(str(error.get("message", "")))
+        return TrialResult(
+            [str(s) for s in answer["statements"]],
+            [
+                QueryResult(list(c["columns"]), [tuple(row) for row in c["rows"]])
+                for c in answer["checks"]
+            ],
+        )
+
+
+def service_error(exc: urllib.error.HTTPError) -> dict[str, Any]:
+    """The service's error answer; a status without one is a failure in its own words."""
+    try:
+        answer = json.loads(exc.read())
+    except ValueError:
+        answer = None
+    if isinstance(answer, dict) and isinstance(answer.get("error"), dict):
+        return answer  # pyright: ignore[reportUnknownVariableType]
+    return {"error": {"kind": "failed", "message": f"The trial-write service answered {exc}"}}
 
 
 def file_stamp(path: Path) -> tuple[int, int] | None:

@@ -409,12 +409,21 @@ Under the layers, in every config (DataAgentBench runs swap the data tools for t
 own):
 
 - **Read-only gateway.** Every SQL statement of the data tools is parsed first; DDL, DML and
-  dangerous functions are rejected, and the connection itself is read-only.
+  dangerous functions are rejected, and the connection itself is read-only. The one exception is
+  `trial_write` (off by default, below), which runs changes in a transaction it always rolls back.
 - **Sandbox and dbt_execute.** Shell commands and code run through `sandbox_exec` in an isolated
   environment with no database credentials and no database file: a Docker container per run, or the
   benchmark's own task container. Query results reach it as CSV files. The only way the agent
-  changes data is by editing the dbt project and running it with `dbt_execute`, the one tool that
-  holds the connection profile (ADR-0010).
+  changes data for good is by editing the dbt project and running it with `dbt_execute`, the one
+  tool that holds the connection profile (ADR-0010).
+- **Trial writes.** When a data source turns it on, `trial_write` previews a set of changes: the
+  statements and some check queries run in one transaction, the checks' rows come back, and the
+  transaction is rolled back. Transaction control is refused before anything runs. The write
+  credential stays on an isolated side: in a product run it reaches only the MCP server's
+  environment (never argv, the event file or a sandbox command; with a local sandbox, which could
+  read it from `/proc`, the run is refused); in LiveSQLBench it lives only in a separate
+  trial-write service container of the task, and the agent's container holds just its address.
+  A sandbox command can call that service itself, but every trial is rolled back there too.
 - **Base tools.** `list_tables`, `describe_table`, `query_database` and `explain_query`; for
   questions that need rows labelled by meaning, `classify_text` labels them with a model call and
   `query_labels` queries the result. Outputs are capped and say what was left out.

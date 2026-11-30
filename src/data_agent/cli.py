@@ -18,6 +18,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.parse
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from functools import partial
 from pathlib import Path
@@ -65,7 +66,15 @@ from data_agent.external_mcp import (
     with_claude_code,
 )
 from data_agent.external_mcp import load as load_mcp_servers
-from data_agent.gateway import DuckDBGateway, Gateway, PostgresGateway, SourceLimits
+from data_agent.gateway import (
+    DuckDBGateway,
+    Gateway,
+    PostgresGateway,
+    PostgresTrialWriter,
+    ServiceTrialWriter,
+    SourceLimits,
+    TrialWriter,
+)
 from data_agent.git_sources import (
     GitSources,
     GitValueError,
@@ -339,18 +348,80 @@ def located_source(
     return None
 
 
+def config_source(settings: EffectiveConfig, source: DataSource) -> str | None:
+    """The `[sources.<name>]` of one of a run's databases: by its name, else (`--duckdb`/
+    `--postgres-env`) the source at its location, as the MCP server finds it (`served_source`)."""
+    if settings.value(Key(("sources", source.name))) is not None:
+        return source.name
+    return located_source(settings, source.duckdb, source.postgres_env)
+
+
 def run_source_limits(settings: EffectiveConfig, task: Task) -> dict[str, SourceLimits]:
-    """The limits of each of the run's databases, by the name the run knows it by: its
-    `[sources.<name>]` by that name, else (`--duckdb`/`--postgres-env`) the source at its
-    location, as the MCP server finds it (`served_source`), so the run's dictionary and deadline
-    and the server's tools take the same limits."""
-    limits: dict[str, SourceLimits] = {}
+    """The limits of each of the run's databases, by the name the run knows it by
+    (`config_source`), so the run's dictionary and deadline and the server's tools take the same
+    limits."""
+    return {
+        source.name: source_limits(settings, config_source(settings, source))
+        for source in task.databases
+    }
+
+
+def trial_write_entry(settings: EffectiveConfig, name: str | None) -> tuple[str | None, str | None]:
+    """`[sources.<name>]`'s trial_write_env and trial_write_url (ticket 170), at most one of
+    them; the address is http(s) with a host and no user, password, query or fragment (the
+    service holds the credential, so its address holds none). ValueError otherwise; the message
+    never repeats the address."""
+    entry = (settings.value(Key(("sources", name))) or {}) if name is not None else {}
+    env, url = entry.get("trial_write_env"), entry.get("trial_write_url")
+    if env and url:
+        raise ValueError(f"[sources.{name}]: set trial_write_env or trial_write_url, not both")
+    if url:
+        parts = urllib.parse.urlsplit(url)
+        try:
+            _ = parts.port  # a port that is not a number raises
+        except ValueError:
+            parts = parts._replace(scheme="")
+        if parts.scheme not in ("http", "https") or not parts.hostname:
+            raise ValueError(f"[sources.{name}].trial_write_url: not an http(s) address")
+        if (
+            parts.username is not None
+            or parts.password is not None
+            or parts.query
+            or parts.fragment
+        ):
+            raise ValueError(
+                f"[sources.{name}].trial_write_url: the service's address holds no user, "
+                "password or query; the service holds the credential"
+            )
+    return env or None, url or None
+
+
+def trial_writer(
+    settings: EffectiveConfig, name: str | None, environ: Mapping[str, str], timeout: float
+) -> TrialWriter | None:
+    """The trial_write backend of `[sources.<name>]` (ticket 170): the direct one on the write URL
+    in the variable `trial_write_env` names, the service's client at `trial_write_url`, or None
+    (the tool is off). Each statement may take `timeout` seconds. ValueError as
+    `trial_write_entry`, and when the variable is not set."""
+    env, url = trial_write_entry(settings, name)
+    if env is not None:
+        if not environ.get(env):
+            raise ValueError(f"[sources.{name}].trial_write_env: variable {env} is not set")
+        return PostgresTrialWriter(environ[env], timeout)
+    if url is not None:
+        return ServiceTrialWriter(url, timeout)
+    return None
+
+
+def run_trial_write_envs(settings: EffectiveConfig, task: Task) -> tuple[str, ...]:
+    """The variables holding the write URLs of the run's direct trial_write backends, each once;
+    ValueError as `trial_write_entry`."""
+    envs: list[str] = []
     for source in task.databases:
-        name: str | None = source.name
-        if settings.value(Key(("sources", source.name))) is None:
-            name = located_source(settings, source.duckdb, source.postgres_env)
-        limits[source.name] = source_limits(settings, name)
-    return limits
+        env, _ = trial_write_entry(settings, config_source(settings, source))
+        if env is not None and env not in envs:
+            envs.append(env)
+    return tuple(envs)
 
 
 def dictionary_origins(settings: EffectiveConfig, task: Task) -> dict[str, str]:
@@ -434,6 +505,15 @@ def serve_sources(
     gateways = {
         source.name: source_gateway(source, os.environ, limits[source.name]) for source in sources
     }
+    writers: dict[str, TrialWriter] = {}
+    for source in sources:
+        timeout = limits[source.name].query_timeout_seconds
+        try:
+            writer = trial_writer(settings, source.name, os.environ, timeout)
+        except ValueError as exc:
+            parser.error(str(exc))
+        if writer is not None:
+            writers[source.name] = writer
     build_multi_server(
         gateways,
         config,
@@ -443,6 +523,7 @@ def serve_sources(
         charts=args.charts,
         own_schema=own,
         limits=limits,
+        trial_writers=writers,
     ).run("stdio")
 
 
@@ -1146,6 +1227,10 @@ def main(argv: list[str] | None = None) -> None:
             if args.duckdb is not None
             else PostgresGateway(os.environ[args.postgres_env], limits.query_timeout_seconds)
         )
+        try:
+            trial = trial_writer(settings, name, os.environ, limits.query_timeout_seconds)
+        except ValueError as exc:
+            serve.error(str(exc))
         # Without the file (the server run on its own) build_server builds the dictionary.
         dictionary = Dictionary.load(args.dictionary) if args.dictionary is not None else None
         build_server(
@@ -1159,6 +1244,7 @@ def main(argv: list[str] | None = None) -> None:
             charts=args.charts,
             own_schema=own_schema(args),
             limits=limits,
+            trial_writer=trial,
         ).run("stdio")
         return
 
@@ -1295,6 +1381,10 @@ def run_task(
         # reads it. A cancelled run is stopped by signal, so its stdin is read no more.
         steering = None if turn is None else stdin_lines(STDIN_FD)
         limits = run_source_limits(settings, task)
+        try:
+            trial_envs = run_trial_write_envs(settings, task)
+        except ValueError as exc:
+            parser.error(str(exc))
         # A product run reuses its value dictionaries; an evaluation (`--no-dictionary-cache`,
         # which every evaluation entry passes) builds each afresh.
         cache = None if args.no_dictionary_cache else dictionary_cache_dir(os.environ)
@@ -1319,6 +1409,7 @@ def run_task(
                 source_limits=limits,
                 dictionary_cache=cache,
                 dictionary_origins=dictionary_origins(settings, task),
+                trial_write_envs=trial_envs,
             )
         )
     except ConfigError as exc:

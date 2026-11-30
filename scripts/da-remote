@@ -534,6 +534,21 @@ if [ ! -f "$LSBENV" ]; then
 else
   echo "LiveSQLBench write credential: kept in $LSBENV"
 fi
+# The trial-write role's password (ticket 170), which the database images take at build time
+# too: added to an existing file once, never replaced (the images of this version need it to
+# build, so none can hold another one).
+if ! grep -q '^LSB_PG_TRIAL_PASSWORD=' "$LSBENV"; then
+  lsb_trial_password=$(LC_ALL=C tr -dc A-Za-z0-9 </dev/urandom | head -c 32)
+  (
+    umask 077
+    printf '# Written by da-remote benchmarks: the trial-write role of the LiveSQLBench tasks.\n%s=%s\n' \
+      LSB_PG_TRIAL_PASSWORD "$lsb_trial_password" >>"$LSBENV"
+  )
+  unset lsb_trial_password
+  echo "LiveSQLBench trial-write credential: written to $LSBENV"
+else
+  echo "LiveSQLBench trial-write credential: kept in $LSBENV"
+fi
 [ -f "$LSB_ANSWERS" ] && echo "LiveSQLBench answers: $LSB_ANSWERS" ||
   echo "LiveSQLBench answers: none at $LSB_ANSWERS (no gold answers: the tasks can only be smoke-tested)"
 mkdir -p "$LSB" || exit 1

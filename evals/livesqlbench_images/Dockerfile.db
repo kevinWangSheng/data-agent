@@ -3,7 +3,8 @@
 # (ticket 128, .scratch/livesqlbench/spec.md U6): no POSTGRES_PASSWORD (upstream bakes 123123 into
 # ENV) and POSTGRES_USER is the local superuser `postgres`; the write role's password is the build
 # secret lsb_write_password (`docker build --secret`), mounted for the bootstrap step only and in
-# no ENV, build argument or layer; the health check runs as `postgres`.
+# no ENV, build argument or layer, and so is the trial-write role's, lsb_trial_password (ticket
+# 170); the health check runs as `postgres`.
 # Built by `python -m evals livesqlbench prepare` (evals/livesqlbench_server.py) with this
 # directory as `environment/` and the database's dump as `db_seed/` in the build context.
 ARG POSTGRES_BASE_IMAGE=postgres:14.12
@@ -30,6 +31,7 @@ RUN chmod +x /usr/local/bin/livesqlbench-init-db.sh \
         /docker-entrypoint-initdb.d \
         /var/lib/postgresql
 RUN --mount=type=secret,id=lsb_write_password,required=true,mode=0444 \
+    --mount=type=secret,id=lsb_trial_password,required=true,mode=0444 \
     gosu postgres /usr/local/bin/livesqlbench-bootstrap-db-image.sh
 
 USER postgres

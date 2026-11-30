@@ -46,6 +46,12 @@ def query_records() -> list[dict[str, Any]]:
 PASSWORD = "unitTestWrite" + "Credential0001"
 
 
+@pytest.fixture(autouse=True)
+def trial_password(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The trial role's password (ticket 170), which building a database image needs too."""
+    monkeypatch.setenv(livesqlbench.TRIAL_PASSWORD_ENV, "unitTestTrial" + "Credential0001")
+
+
 def empty_answers(tmp_path: Path) -> Path:
     path = tmp_path / "answers.jsonl"
     path.write_text("")
@@ -753,9 +759,16 @@ def test_check_flags_tasks_of_another_image_and_a_main_image_without_the_verifie
     printed = capsys.readouterr().out
     main = livesqlbench.main_image()
     assert f"FAIL  LiveSQLBench tasks naming another image than {main}: 1" in printed
-    assert f"ok    LiveSQLBench image {main} imports psycopg, psycopg2 and json_repair" in printed
+    imports = (
+        "imports psycopg, psycopg2, json_repair and sqlglot, and holds the trial-write service"
+    )
+    assert f"ok    LiveSQLBench image {main} {imports}" in printed
     probe = next(c for c in docker.calls if c[:2] == ["docker", "run"])
-    assert probe[-2:] == ["-c", "import psycopg, psycopg2, json_repair"]
+    assert probe[-2:] == [
+        "-c",
+        "import psycopg, psycopg2, json_repair, sqlglot, runpy; "
+        f"runpy.run_path({livesqlbench.TRIAL_SCRIPT!r})",
+    ]
     assert probe[probe.index("--network") + 1] == "none"
 
     def no_packages(cmd: list[str], **kw: Any) -> subprocess.CompletedProcess[str]:
@@ -765,9 +778,7 @@ def test_check_flags_tasks_of_another_image_and_a_main_image_without_the_verifie
         return done
 
     livesqlbench_server.check(tmp_path / "root", no_packages)
-    assert f"FAIL  LiveSQLBench image {main} imports psycopg, psycopg2 and json_repair" in (
-        capsys.readouterr().out
-    )
+    assert f"FAIL  LiveSQLBench image {main} {imports}" in capsys.readouterr().out
 
 
 class Column:
@@ -852,7 +863,8 @@ class ProbeDocker(FakeDocker):
             return subprocess.CompletedProcess(cmd, 0, "PASS the write role clones\n", "")
         if cmd[:3] == ["docker", "run", "-i"]:
             self.calls.append(cmd)
-            return subprocess.CompletedProcess(cmd, 0, "PASS read-only role reads\n", "")
+            # The probe's stderr: what it read of `main` (ticket 170), here the inspected env.
+            return subprocess.CompletedProcess(cmd, 0, "PASS read-only role reads\n", self.env)
         if cmd[:2] == ["docker", "inspect"]:
             self.calls.append(cmd)
             return subprocess.CompletedProcess(cmd, 0, self.env, "")
@@ -863,6 +875,7 @@ def test_readonly_runs_the_tasks_own_environment_and_cleans_up(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     monkeypatch.setenv(livesqlbench.WRITE_PASSWORD_ENV, PASSWORD)
+    monkeypatch.setenv(livesqlbench.TRIAL_PASSWORD_ENV, "trial-" + PASSWORD)
     task = {t.name: t for t in generate(tmp_path, empty_answers(tmp_path))}["lsb-tide_q1"]
     url = Task(task).config.environment.env[livesqlbench.DATABASE_URL_ENV]
     docker = ProbeDocker(json.dumps([f"{livesqlbench.DATABASE_URL_ENV}={url}"]))
@@ -873,7 +886,7 @@ def test_readonly_runs_the_tasks_own_environment_and_cleans_up(
     probe = next(c for c in docker.calls if c[:3] == ["docker", "run", "-i"] and "--rm" not in c)
     assert f"{livesqlbench.DATABASE_URL_ENV}={url}" in probe
     assert not any(PASSWORD in " ".join(c) for c in docker.calls)
-    assert sum(c[:3] == ["docker", "rm", "-f"] for c in docker.calls) == 2
+    assert sum(c[:3] == ["docker", "rm", "-f"] for c in docker.calls) == 3  # and trial-write
     assert any(c[:3] == ["docker", "network", "rm"] for c in docker.calls)
     printed = capsys.readouterr().out
     assert "PASS the main container's environment holds no write credential" in printed
@@ -882,7 +895,8 @@ def test_readonly_runs_the_tasks_own_environment_and_cleans_up(
     assert "PGPASSWORD" in writer and docker.writer_env["PGPASSWORD"] == PASSWORD
 
     leaky = ProbeDocker(json.dumps([f"PGPASSWORD={PASSWORD}"]))
-    assert livesqlbench_server.readonly(task, leaky) == 1
+    # Both the inspect and the probe's own reading of `main` (ticket 170) find it.
+    assert livesqlbench_server.readonly(task, leaky) == 2
     assert PASSWORD not in capsys.readouterr().out
 
 

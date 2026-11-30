@@ -18,6 +18,8 @@ from pydantic import Field
 READ_ONLY = ToolAnnotations(read_only_hint=True)
 # sandbox_exec (ticket 97) changes the workspace and the sandbox, so its calls run one at a time.
 SANDBOX = ToolAnnotations(read_only_hint=False)
+# trial_write (ticket 170) writes, if only inside a transaction it rolls back: one at a time too.
+TRIAL_WRITE = ToolAnnotations(read_only_hint=False)
 
 DATABASE_ARGUMENT = inspect.Parameter(
     "database",
