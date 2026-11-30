@@ -99,6 +99,8 @@ class Session:
                 self.saved = self.role
             self.role = sql.split()[-1].strip('"')
         elif upper.startswith("RESET ROLE"):
+            if self.in_transaction and self.saved is None:
+                self.saved = self.role
             self.role = "lsb_writer"
         elif word == "BEGIN":
             self.in_transaction, self.saved = True, None
@@ -209,6 +211,19 @@ def test_a_rollback_in_the_gold_does_not_return_the_pass_to_the_superuser(
     owner = found["owner_passes"]["owner"]
     assert owner["statements"][1] == ["CREATE TABLE", "42501"]
     assert owner["role_kept"] is False  # the gold's RESET ROLE left the role: reported
+
+
+@pytest.mark.parametrize("leave", ["RESET ROLE", 'SET ROLE "lsb_writer"'])
+def test_a_role_change_the_final_rollback_undoes_is_still_reported(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], leave: str
+) -> None:
+    # Inside the transaction, so the probe's own ROLLBACK puts the session back on root; the
+    # CREATE TABLE after it ran as the superuser, which the pass must not pass off as root's.
+    server = Server()
+    found = run_probe(monkeypatch, capsys, server, [leave, "CREATE TABLE audit (id int)"])
+    owner = found["owner_passes"]["owner"]
+    assert owner["statements"][1] == ["CREATE TABLE", None]
+    assert owner["role_kept"] is False
 
 
 def test_a_pass_that_cannot_take_the_role_is_not_measured_and_the_rest_still_count(
@@ -324,6 +339,14 @@ def test_the_old_probe_line_still_reads_as_unmeasured_owner_passes() -> None:
         ("SET SESSION AUTHORIZATION admin", ["SET SESSION AUTHORIZATION"]),
         ("CALL refresh_totals()", ["CALL"]),
         ("UPDATE t SET v = 1; call p()", ["CALL"]),
+        ("DO $$ BEGIN CALL refresh_totals(); END $$", ["CALL"]),
+        ('DO $$ BEGIN IF true THEN call app.p(1); ELSE CALL "Q"(); END IF; END $$', ["CALL"]),
+        # A comment marker inside a literal or a quoted name does not hide what follows it.
+        ("SELECT '--'; SELECT current_user", ["current_user"]),
+        ("SELECT \"a--b\" FROM t WHERE session_user = 'x'", ["session_user"]),
+        ("SELECT 'it''s /*'; SET ROLE admin", ["SET ROLE"]),
+        # Dynamic SQL in a literal counts, so a name only quoted as text does too.
+        ("DO $$ BEGIN EXECUTE 'SELECT current_user'; END $$", ["current_user"]),
         ("COMMIT", ["transaction control"]),
         ("start transaction", ["transaction control"]),
         ("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE", ["transaction control"]),

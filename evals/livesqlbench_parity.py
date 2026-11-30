@@ -812,7 +812,9 @@ OWNER_PASSES = ("owner", "owner_schema_create")
 TRANSACTION_KINDS = {"BEGIN", "START", "END", "COMMIT", "ROLLBACK", "ABORT", "SAVEPOINT", "RELEASE"}
 # What a statement run as the function's owner cannot do as the agent's own session would:
 # name the session's identity, change it, or call a procedure (which may control the
-# transaction). Matched on the gold's text without comments; counts leave the server, no text.
+# transaction). Matched on the gold's text without comments (`without_comments`), string literals
+# kept: dynamic SQL (`EXECUTE 'SELECT current_user'`) counts, so a name only quoted as text does
+# too, erring toward plan B. Counts leave the server, no text.
 IDENTITY_USES = {
     "current_user": r"\bcurrent_user\b",
     "session_user": r"\bsession_user\b",
@@ -820,7 +822,8 @@ IDENTITY_USES = {
     "SET ROLE": r"\bSET\s+(?:SESSION\s+|LOCAL\s+)?ROLE\b",
     "RESET ROLE": r"\bRESET\s+ROLE\b",
     "SET SESSION AUTHORIZATION": r"\bSET\s+(?:SESSION\s+|LOCAL\s+)?SESSION\s+AUTHORIZATION\b",
-    "CALL": r"(?:^|;)\s*CALL\b",
+    # A procedure call anywhere, PL/pgSQL blocks too (`BEGIN CALL p(); END`): CALL, a name, `(`.
+    "CALL": r"\bCALL\s+[A-Za-z_\"][\w.\"]*\s*\(",
 }
 # The ticket's line for plan B counts these four (Context 6); the others are counted beside it.
 GATE_USES = ("current_user", "session_user", "SET ROLE", "CALL")
@@ -833,8 +836,7 @@ def gold_uses(sqls: Sequence[str]) -> list[str]:
     table's)."""
     found: set[str] = set()
     for sql in sqls:
-        text = re.sub(r"/\*.*?\*/", " ", sql, flags=re.DOTALL)
-        text = re.sub(r"--[^\n]*", " ", text)
+        text = without_comments(sql)
         for name, pattern in IDENTITY_USES.items():
             if re.search(pattern, text, flags=re.IGNORECASE):
                 found.add(name)
@@ -853,13 +855,25 @@ def gold_uses(sqls: Sequence[str]) -> list[str]:
     return sorted(found)
 
 
+def without_comments(sql: str) -> str:
+    """`sql` with its `--` and `/* */` comments blanked, read left to right so a comment marker
+    inside a quoted literal or identifier (`'--'`, `"a--b"`) is left as it is; the quoted text
+    is kept. Runs in the probe container too (`stats_probe`), so it needs nothing beyond `re`."""
+    token = r"'(?:[^']|'')*'|\"(?:[^\"]|\"\")*\"|--[^\n]*|/\*.*?\*/"
+    return re.sub(
+        token,
+        lambda m: m.group(0) if m.group(0)[0] in "'\"" else " ",
+        sql,
+        flags=re.DOTALL,
+    )
+
+
 def statement_kind(sql: str) -> str:
     """A statement's group by its leading keywords, never more of its text: the first keyword,
     and for a DDL keyword the object kind after it (`CREATE INDEX`, `ALTER SYSTEM`, `DROP TABLE`;
     `OR REPLACE`, `UNIQUE`, `TEMP`, `IF [NOT] EXISTS` skipped), with `CONCURRENTLY` when it is
     among the first words. Comments are skipped; a statement without a keyword is `OTHER`."""
-    text = re.sub(r"/\*.*?\*/", " ", sql, flags=re.DOTALL)
-    text = re.sub(r"--[^\n]*", " ", text)
+    text = without_comments(sql)
     words = [w.upper() for w in re.findall(r"[A-Za-z_]+", text)[:8]]
     if not words:
         return "OTHER"
@@ -877,13 +891,15 @@ def statement_kind(sql: str) -> str:
     return kind + (" CONCURRENTLY" if "CONCURRENTLY" in words[:6] else "")
 
 
-def transaction_counts(sqls: list[str], execute: Any) -> list[list[Any]]:
+def transaction_counts(sqls: list[str], execute: Any, after: Any = None) -> list[list[Any]]:
     """Run `sqls` in one transaction that is rolled back, each statement under a savepoint
     (`execute` runs one statement on an autocommit connection and raises on an error, its
     `sqlstate` set): an error is rolled back to the savepoint and recorded by SQLSTATE, and the
     next statement runs. A statement that ends the transaction (the gold's own COMMIT) leaves
     the next savepoint without one: a new transaction begins. Returns `[kind, sqlstate or None]`
-    per statement (`statement_kind`), never a statement. Runs in the probe container too
+    per statement (`statement_kind`), never a statement. `after`, if given, is called after each
+    statement that ran, inside the transaction (the owner pass reads the role there, before a
+    ROLLBACK can undo the gold's own role change). Runs in the probe container too
     (`stats_probe`), so it needs nothing beyond `statement_kind`, `re` and `contextlib`."""
     found: list[list[Any]] = []
     execute("SET statement_timeout = '60s'")
@@ -897,6 +913,8 @@ def transaction_counts(sqls: list[str], execute: Any) -> list[list[Any]]:
         try:
             execute(sql)
             found.append([statement_kind(sql), None])
+            if after is not None:
+                after()
         except Exception as exc:
             found.append([statement_kind(sql), getattr(exc, "sqlstate", None) or "unknown"])
             try:
@@ -982,7 +1000,9 @@ TABLE_OWNERS = (
 
 def owner_pass(schema_create):
     # The gold again on a fresh copy as the tables' owner role (ticket 170 Context 6). The role
-    # is set for the session before the transaction, so no ROLLBACK reverts it; with
+    # is set for the session before the transaction, so no ROLLBACK reverts it; the role is read
+    # after each statement that ran, so a gold that leaves it (RESET ROLE, SET ROLE, SET SESSION
+    # AUTHORIZATION) is reported even when its transaction's ROLLBACK undoes that; with
     # `schema_create` it first gets USAGE and CREATE on every schema (the image grants neither).
     # Not measured: `failed` holds the SQLSTATE or the exception's class, never its message.
     try:
@@ -997,9 +1017,14 @@ def owner_pass(schema_create):
                         )
                     )
             conn.execute(q.SQL("SET ROLE {}").format(q.Identifier(OWNER_ROLE)))
-            found = transaction_counts(sql_list(payload.get("sol_sql")), conn.execute)
-            (role,) = conn.execute("SELECT current_user").fetchone()
-            return {"statements": found, "role_kept": role == OWNER_ROLE}
+            roles = []
+
+            def read_role():
+                roles.append(conn.execute("SELECT current_user").fetchone()[0])
+
+            found = transaction_counts(sql_list(payload.get("sol_sql")), conn.execute, read_role)
+            read_role()
+            return {"statements": found, "role_kept": all(r == OWNER_ROLE for r in roles)}
     except Exception as exc:
         return {"failed": str(getattr(exc, "sqlstate", None) or type(exc).__name__)}
 
@@ -1043,6 +1068,7 @@ def stats_probe() -> str:
             # What the two functions' bodies and annotations name (3.12 evaluates the latter).
             "import contextlib\nimport re\nfrom typing import Any",
             f"OWNER_ROLE = {OWNER_ROLE!r}\nOWNER_PASSES = {OWNER_PASSES!r}",
+            inspect.getsource(without_comments),
             inspect.getsource(statement_kind),
             inspect.getsource(transaction_counts),
             STATS_DRIVER,
