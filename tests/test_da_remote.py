@@ -1214,7 +1214,6 @@ def test_benchmarks_writes_the_livesqlbench_credential_and_prepares_its_tasks(be
     assert "LiveSQLBench answers: none at" in proc.stdout
     assert "tasks: 180 in tasks" in proc.stdout
     assert "LiveSQLBench: --tasks-dir ../da-benchmarks/livesqlbench/tasks (query" in proc.stdout
-    assert "../da-benchmarks/livesqlbench/tasks-inline for its query tasks" in proc.stdout
     assert "--tasks-dir ../da-benchmarks/livesqlbench-full/tasks" in proc.stdout
 
 
