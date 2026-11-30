@@ -246,3 +246,10 @@ agent 多一个 MCP 工具：给它一组修改语句和几条检查查询，它
     - A sandbox command can call the service directly, but everything is rolled back.
     - Statements run as `lsb_trial`, so superuser-only ones (the server count's 2 tasks with `SET`) return permission denied.
     - `livesqlbench leaks` counts only the write password, not the trial password: `leaks` is outside plan B's Authority.
+- 2026-11-30（主会话，服务器验证，子 agent 经 `da-remote`，`07a34f0`，花费 $0.0085）：
+  - `setup 07a34f0` 过；`benchmarks` exit 0：写库口令保留、`LSB_PG_TRIAL_PASSWORD` 新写入；18 个库镜像和 `da-lsb-main` 重建为 `48dd1fa3812a`；175 表 2286 列（同上游）；tasks 270（query 180 / management 90，都有答案）。
+  - `check`：全 ok（`da-lsb-main:48dd1fa3812a` 带 sqlglot 和 trial-write 服务）。
+  - `readonly --task lsb-alien_M_1`：26/26 PASS（只读角色拒写；5 个角色无口令/`123123` 都连不上；试运行 UPDATE、CREATE TABLE/FUNCTION、ALTER TABLE 预览后不留；COMMIT 单独和同串都拒；`main` 的环境、`/proc`、cmdline、`/app` 文件里没有两个口令）。
+  - 集成测试（一次性 `postgres:14.12`）：`tests/test_trial_write_postgres.py -m integration` 20 passed。
+  - 一道真实 Harbor 题 `lsb-alien_M_1`（dev 管理题；`ablate … --layer lsb/sources.toml --layer lsb/skill.toml --layer lsb/trial-write.toml --trials 1 --skip-smoke --budget 2`，`runs/lsb-170-trial1`）：`postgresql`、`trial-write` 都 healthy 后 `main` 才起（compose 替换、healthcheck、depends_on 都生效）；reward 1.0、1/1、exit 0；工具调用 7 次无报错，其中 `trial_write` 1 次；`main` 变量名只有 `LSB_DATABASE_URL` 和镜像自带的；`main` 的 inspect、`/proc` 里两个口令都 0 次，`leaks` 0，运行目录里 trial 口令 0 个文件；`trial-write` 容器有口令（照设计）。
+  - 注意：子 agent 为查 `/app` 曾在该题运行中把 trial 口令经一次短暂 `docker exec -e` 传进 `main`（验证手法问题，不是产品泄漏）；奖励与此无关，之后的口令检查不要这样做。另：主 checkout 和 `~/.local/bin` 的 `da-remote` 还没有 trial 口令那一步，合并后再用新版本。
