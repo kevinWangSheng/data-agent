@@ -639,6 +639,17 @@ app_token_env = "DATA_AGENT_SLACK_ACME_APP_TOKEN"
 - **E0 的命令**（168 合入后，主会话跑）：`ablate --benchmark livesqlbench --tasks-dir <重新生成的任务> --manifest evals/lsb-leaderboard.json --split dev --config no-verifiers --reference no-verifiers --layer evals/profiles/layers/lsb/sources.toml --trials 3 --out runs/lsb-e0 --budget <按 spec>`。E1–E3 在同样的命令上依次多加 `--layer`，各用自己的 `--out`。
 - **已知限制**：`evals attribute` 不认 `lsb/skill.toml` 的 Skill 目录（`evals/attribute.py:145-156`，叠了它的每个 trial 会记 "no Skill directory here has"）；`evals export` 按最后一个层文件名分组（`evals/export.py:466-484`），找不到参照组，且它的 `exportable`（`:182-189`）自己减去 `evals/manifest.json` 的 `holdout`，用冲榜清单时拒绝导出 120 道旧留出 Lite 题；`--trace` 的档按旧清单给（`evals/harbor_agent.py` `split_tier(task, MANIFEST)`），旧留出题和管理题是 `structure` 档。
 
+### LSB 提交导出（工单 172）
+
+- **导出**：`python -m evals lsb-submission --job <Harbor job 目录> --out <新目录>`，一次写出 `attempt-1.jsonl.gz`、`attempt-2.jsonl.gz`、`attempt-3.jsonl.gz`。每行一题：`instance_id`（Harbor 题名去掉 `lsb-`）、`pred_sqls`（trial 的 `agent/pred.json` 的 `predicted_sql`，按验证脚本 `read_prediction` 读：原样或修复后；没有或解析不了的是 `[]`，计数）、`agent_trajectory`（`agent/trajectory.json` 的 ATIF，作为 JSON 对象嵌进去；没有或不是 JSON 时为 `null`，计数）、`cost`（美元，实扣：trial 每个事件文件的 `evals.spend` `billed` 之和；DeepSeek 闲时按半价，邮件里写明"实扣成本"）。`--out` 已存在时拒绝。
+- **"第 i 次"的分组**：每题去掉基础设施错误的 trial（`evals.report.is_infra_error`），剩下的按 `result.json` 的 `started_at` 排序，第 i 个算第 i 次；每题必须正好 3 个有效 trial，少了或多了都退出非 0，只报题数。每一次是固定的一组 trial（各题的第 i 个），命令没有按题挑选的选项，不能从 3 次里按题挑最好的拼成一份（那是在测试集上挑结果）。`harbor job resume` 重跑过的 trial 开始时间更晚，排到后面的次序里。
+- **检查**（任何一步失败都不留输出，只报计数）：先写到 `--out` 旁边的临时目录，对它跑 `evals scrub`（`--hostname`、`--home`、`--user` 原样传给 scrub），scrub 查不干净就失败；scrub 之后逐行核对 `instance_id`、`pred_sqls` 和源文件一字不差（SQL 字面量里的 IP 或和用户名相同的词会被 scrub 改掉），不同就失败；设了 `LSB_PG_WRITE_PASSWORD` 时数它在导出文件里出现几次，大于 0 就失败；没设时要显式给 `--no-credential-check`（打印"口令检查已跳过"），否则退出 2。最后压成 gzip（头里不带文件名和时间，同样的导出得到同样的字节），打印压缩前后的字节数。
+- **打印**：只有计数、字节数和汇总分：每一次的查询、管理、合计准确率（括号里是题数），3 次的平均、标准差、最低和最高；类别用 `diagnostics.json` 的 `category`，没有时按题号的 `_M_`，打印兜底的 trial 数。有任何 trial 没有标准答案（`diagnostics.json` 的 `gold_answer: "missing"`）时不出分，只打印"未判分 N"，照常导出。
+- **服务器上导出 Full**（主会话做；加载口令文件，不用 `da-remote start`，免得覆盖 Full 运行的 `subcommand`）：`da-remote exec -- bash -c 'set -a && . ~/.config/data-agent/livesqlbench.env && set +a && uv run --no-sync python -m evals lsb-submission --job runs/<Full 运行>/jobs/<config> --out runs/<Full 运行>/submission'`。
+- **取回**：`da-remote pull-submission <Full 运行>`，只取服务器 `runs/<名字>/submission/` 下的 `*.jsonl.gz`（不取 job 目录、答案、逐题分），只打印文件名和字节数，本机已有同名文件时拒绝。主会话和工单 agent 都不打开这些文件，交给人发邮件。
+- **交哪一次**：交 3 次里汇总分（合计准确率）最好的一次；Full 开跑时标准答案还没到（汇总分是"未判分"）就交第 1 次，开跑前定，不看分。邮件和 README 写 3 次的平均、波动和每次分数。
+- **邮件标题**：`[livesqlbench-{split}][队名][方法名]`。
+
 ## 上游参考仓库
 
 放在仓库外 `~/dev/AI/data-agent-refs/`，按 `docs/research/` 里记录的 commit 检出：harbor、data-eng-bench、SignalPilot、signalpilot-plugin、ktx、DataAgentBench、BIRD-Interact。DAB 无 LICENSE，不复制进本仓库（ADR-0007）。已于 2026-10-14 clone。
