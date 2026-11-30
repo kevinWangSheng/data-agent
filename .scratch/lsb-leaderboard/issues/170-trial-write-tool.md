@@ -1,6 +1,6 @@
 # 170 — 产品功能：试运行写操作工具；LSB 里写库凭据只在隔离的一侧（spec D）
 
-Status: ready-for-agent
+Status: in-review
 Blocked by: 167、168
 依赖说明：层用 167 在 `lsb/sources.toml` 里定的固定数据源名和 `--layer`（167 Context 1、8）；方案 B 要改 167 拥有的 `compose()`，在 167 合入之后改；镜像改动在 168 之后，两次镜像改动各自合入后由主会话各重建一次（spec "主会话已定" 6）。和 169 改同一处 `SOURCE`（`src/data_agent/config.py:224-238`）和 `docs/setup.md` 的 `[sources]` 段：后合入的那张先合 main 再审查（spec "主会话已定" 23）。行号按 2026-11-29 的 main，以函数名为准。
 Spec: ../spec.md
@@ -111,10 +111,10 @@ agent 多一个 MCP 工具：给它一组修改语句和几条检查查询，它
 
 ## Ledger
 
-- Attempts: 1（中途 ENOSPC 断过一次，原 worktree 接着做）
-- Review rounds: 2
+- Attempts: 2 (the first did the Context 6 count; this one did plan B in the same worktree. The previous session was interrupted with plan B half-written; this one checked those uncommitted changes and finished them.)
+- Review rounds: 2 for this dispatch (Codex round 1 + eng:code-review round 2, both fixed). The Context 6 count's own 2 rounds are counted separately.
 - Model spend: $0
-- Outcome: Context 6 计数代码完成（`969bb93..186f857`），等服务器计数
+- Outcome: plan B done (`e7fd3cd`, `30d776b`, `9fb750b`). Waiting on the main session's server checks, integration tests and real run.
 - Human review minutes: —
 
 ## Comments
@@ -161,3 +161,88 @@ agent 多一个 MCP 工具：给它一组修改语句和几条检查查询，它
   - `gold uses`：CALL 1、事务控制 3；用 `current_user`/`session_user`/`SET ROLE`/`CALL` 的题 1（扩展后也是 1）。
   - **结论：改 B。** 照开跑前定的读法：线一 54 ≥ 5；另外"表属于同一个非超级用户角色"的前提也不成立（5 张表属 `lsb_writer`）。线二 1 < 5。只实现方案 B，方案 A 不做。参考：加 schema CREATE 授权后只剩 2 道（SET），这一数不进线。
   - Status 改回 `ready-for-agent`，原 worktree 接着做。
+- 2026-11-30 (ticket agent, plan B):
+  - **What was built**
+    - **Tool:** `trial_write(statements, checks, row_limit[, database])`, registered only when a source sets one of two keys (pick one):
+      - `trial_write_env` (direct): the name of a variable holding a write URL.
+      - `trial_write_url` (service): an http(s) address with no user, password or query.
+    - **Refused before anything runs:** transaction control is checked with sqlglot. Several statements in one string are split and judged one by one. Each part runs over the extended protocol, so a missed split fails instead of running. After each statement the tool checks the transaction is still open, as a fallback.
+    - **Other errors:**
+      - `25001` returns "cannot be previewed".
+      - A failure returns which statement it was (`statement 2` / `statement 2, part 1` / `check 1`) and rolls back.
+      - `DO` and `CALL` run as given; a commit inside them fails with "invalid transaction termination". The tool description says so.
+    - **Timeout:** the source's `query_timeout_seconds`. A client-side cancel 1 s after the timeout means `SET statement_timeout = 0` can't lift it.
+    - **Known limits** (in the description and docs): sequence positions (`nextval`, `setval`) are not rolled back; superuser-only statements return permission denied.
+    - **Direct backend:**
+      - The URL goes only to the SDK and MCP server environments, through the `database_env` path. The variable name is checked against what local sandbox commands keep, and the URL is masked in the event file.
+      - It is refused with `--sandbox local` in `run`, in web form and chat runs, and in a standalone `mcp-server` (one or several databases).
+      - The value must be a variable name; a connection string is refused without being echoed.
+    - **LSB side:**
+      - `compose()` adds a `trial-write` service running `trial_write_service.py` from the `main` image.
+      - The new role `lsb_trial`: not a superuser, a member of `root`. It can reach only the agent's clone (CONNECT, TEMPORARY, CREATE, plus USAGE and CREATE on its schemas). Tables the preprocess SQL created as `postgres` are handed to `root`.
+      - The password comes from the host variable `LSB_PG_TRIAL_PASSWORD`. `da-remote benchmarks` appends it to `livesqlbench.env` (never replaces it), and the database images take it as the build secret `lsb_trial_password`.
+      - The compose file holds only the reference `${LSB_PG_TRIAL_PASSWORD:?…}`, in the `trial-write` service alone.
+    - **Layer:** `layers/lsb/trial-write.toml` sets only `[sources.database] trial_write_url = "http://trial-write:8080"`.
+  - **Implementation choices**
+    - The address goes in the layer, not `[environment.env]`, so `main` gets no new variable at all.
+    - The service copies `split_sql`, `transaction_control`, `trial_plan`, `watched_execute`, `failure_text` and `reason` word for word; a test compares them, their constants, and both `run_trial`s on one table of cases.
+  - **Chat path checked:** `Launcher.config_args` (`src/data_agent/web/launcher.py:233-235`) is where the form, chat and IM runs all get their config. It copies each open source's whole `[sources.<名字>]` table, so chat turns carry `trial_write…` and the local-sandbox refusal applies there too.
+  - **`make check`:** passes (`runs/make-check-170-b4.log`): ruff clean, basedpyright 0 errors, pytest 4637 passed / 3 skipped, web 38 files / 511 tests passed.
+  - **Unit and seam tests:**
+    - `uv run pytest tests/test_trial_write.py tests/test_lsb_trial_write.py -q` → 101 passed.
+    - These cover the Acceptance items: default-off tool list, annotation, multi-database, the two transaction-control forms, the local-sandbox refusal, and the direct URL never reaching argv, sandbox environments or events.
+    - Seam tests import `agent_visible`, `agent_container_env` and `leaks`.
+    - One test runs the real LSB trial command with the layer stacked, then that run's own MCP server command, and asserts the service client is used.
+    - New fix tests were each shown to fail before their fix.
+  - **Integration tests:** `tests/test_trial_write_postgres.py`, 10 cases × 2 backends: create-and-gone, COMMIT refused, VACUUM and CONCURRENTLY, second statement fails, timeout, timeout can't be lifted, DO commit fails. They passed locally on a throwaway Postgres **17**: `DATA_AGENT_TEST_POSTGRES_URL=postgresql://tester@127.0.0.1:55470/shop uv run pytest tests/test_trial_write_postgres.py -m integration -q` → 20 passed. The image is 14.12, so the main session should run it once on the server.
+  - **Local real runs (no model):**
+    - The service as its own process, driven with curl: the preview check saw `shipped 2`, the table still had `new 2` afterwards, `UPDATE …; COMMIT` returned 422 refused, `VACUUM` returned "cannot be previewed".
+    - `data-agent mcp-server` over stdio, for both the direct and service configs: `Statement 1: UPDATE 2`, the check saw `shipped 2`, COMMIT was refused, and `query_database` afterwards saw `new 2 / paid 1`.
+    - With the keys unset, the tool list has no `trial_write`.
+  - **Real model run, for the main session:**
+    - Config:
+      ```
+      [sources.shop]
+      kind = "postgres"
+      env = "SHOP_URL"
+      trial_write_env = "SHOP_WRITE_URL"
+      ```
+    - Command: `data-agent run --type query --config <that file> --postgres-env SHOP_URL --sandbox docker --task "Preview what UPDATE orders SET status='shipped' WHERE status='new' would change, using trial_write, without keeping it."`
+    - Afterwards, query the table to confirm it is unchanged. With `--sandbox local` it must be refused.
+  - **Server order (main session):**
+    1. `da-remote setup 9fb750b`.
+    2. `da-remote benchmarks` (appends `LSB_PG_TRIAL_PASSWORD`).
+    3. `image_version` has changed: rebuild every image with `livesqlbench prepare`, then regenerate the tasks.
+    4. `livesqlbench check`.
+    5. `livesqlbench readonly` on one task. It starts a `trial-write` container and checks from `main`:
+       - `lsb_trial` can't connect with no password or `123123`;
+       - a previewed UPDATE is gone afterwards;
+       - CREATE TABLE, CREATE FUNCTION and ALTER TABLE preview and are gone afterwards;
+       - COMMIT (alone, and in one string with an UPDATE) is refused;
+       - neither password is in `main`'s environment, `/proc/*/environ`, `cmdline`, or files under `/app`.
+    6. Integration tests on the server.
+    7. **Run one real Harbor LSB task first:** `readonly` starts the service container by hand and doesn't exercise the compose `${…:?}` substitution, healthcheck or `depends_on`.
+    8. E1.
+  - **Reviews:**
+    - Round 1, `da-review main` (Codex):
+      - P1 (standalone `mcp-server --sandbox local` didn't refuse the direct backend): fixed in `30d776b`.
+      - P2 (`trial_write_env` not checked to be a variable name, so a pasted URL could be echoed): fixed in `30d776b`.
+    - Round 2, `eng:code-review main`:
+      - **Standards:** no hard violations.
+        - Fixed in `9fb750b`: the word-for-word docstrings now name exactly what the test compares (1), and `MAX_ROWS` is in the guard (2).
+        - Not fixed:
+          - Duplicate sets in parity (3): the probe scans differently.
+          - Unused defaults (4): they match `PostgresGateway`'s signature.
+          - `TRIAL_WRITE` vs `SANDBOX` (5): a separate name keeps the intent.
+          - Tuple return (6): small.
+          - No annotations in the probe script strings (7): they follow the existing script.
+      - **Spec:** no blocking findings, no edits outside Authority.
+        - Not fixed:
+          - (1) and (2) `readonly` doesn't exercise compose or the product client: handled by step 7 of the server order.
+          - (4) `SET transaction_read_only/isolation` is not refused: it can't commit, and the transaction-state check is the fallback.
+          - (5) The `--postgres-env` error text changed to "use another variable name": needed now that the check covers both variables.
+      - Fix rounds used up.
+  - **Known limits:**
+    - A sandbox command can call the service directly, but everything is rolled back.
+    - Statements run as `lsb_trial`, so superuser-only ones (the server count's 2 tasks with `SET`) return permission denied.
+    - `livesqlbench leaks` counts only the write password, not the trial password: `leaks` is outside plan B's Authority.
