@@ -11,6 +11,10 @@
 #   privileges (copied with each clone) give the reader SELECT on tables now and later;
 # - the template's table and column counts (upstream evaluation/check_db_metadata.py's) go to
 #   /opt/livesqlbench/counts.txt for `evals livesqlbench prepare` to check.
+# - the trial-write role lsb_trial (ticket 170): no superuser, a member of `root` (which owns the
+#   dumps' tables), its password the build secret lsb_trial_password, read as the writer's is; it
+#   reaches only the agent's clone, which db-entrypoint.sh opens to it. Only the task's
+#   trial-write service holds that password.
 set -euo pipefail
 
 export PGDATA="${PGDATA:-/var/lib/postgresql/livesqlbench-data}"
@@ -19,6 +23,7 @@ export DB_DUMP_DIR="${DB_DUMP_DIR:-/opt/livesqlbench/db_seed/db_dump}"
 export PREPROCESS_SQL_FILE="${PREPROCESS_SQL_FILE:-/opt/livesqlbench/db_seed/preprocess.sql}"
 export TABLE_ORDER_FILE="${TABLE_ORDER_FILE:-/opt/livesqlbench/db_seed/table_order.txt}"
 SECRET_FILE=/run/secrets/lsb_write_password
+TRIAL_SECRET_FILE=/run/secrets/lsb_trial_password
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=init-db.sh
@@ -28,6 +33,10 @@ selected_database="$(read_selected_database)"
 
 if ! grep -qE '^[A-Za-z0-9]{24,}$' "${SECRET_FILE}"; then
     echo "[bootstrap-db-image.sh] ERROR: the build secret lsb_write_password is missing or not 24+ alphanumerics" >&2
+    exit 1
+fi
+if ! grep -qE '^[A-Za-z0-9]{24,}$' "${TRIAL_SECRET_FILE}"; then
+    echo "[bootstrap-db-image.sh] ERROR: the build secret lsb_trial_password is missing or not 24+ alphanumerics" >&2
     exit 1
 fi
 
@@ -53,6 +62,8 @@ CREATE ROLE lsb_writer WITH LOGIN SUPERUSER PASSWORD :'writer_password';
 CREATE ROLE lsb_reader WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT PASSWORD 'lsb_reader';
 ALTER ROLE lsb_reader SET default_transaction_read_only = on;
 CREATE ROLE root WITH NOLOGIN;
+\\set trial_password \`cat ${TRIAL_SECRET_FILE}\`
+CREATE ROLE lsb_trial WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE INHERIT IN ROLE root PASSWORD :'trial_password';
 REVOKE CONNECT, TEMPORARY ON DATABASE postgres FROM PUBLIC;
 REVOKE CREATE ON SCHEMA public FROM PUBLIC;
 EOSQL

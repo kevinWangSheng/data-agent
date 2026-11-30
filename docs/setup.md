@@ -296,6 +296,8 @@ docs = "docs/shop"                 # 字段说明、口径文档
 | `sources.<名字>.docs_in_prompt_max_bytes` | `102400` | docs 全文进提示词的上限（字节，≥ 1）；超过时只写路径 |
 | `sources.<名字>.duckdb.memory_limit` / `.max_temp_directory_size` | `2GiB` / `4GiB` | 每个 DuckDB 连接的内存上限和溢写上限 |
 | `sources.<名字>.dbt_timeout_seconds` | `900` | 一条 dbt 命令的最长时间（> 0） |
+| `sources.<名字>.trial_write_env` | 无 | 打开 `trial_write`（直连）：存写库连接串的环境变量名；和 `--sandbox local` 一起时拒绝开跑（见"试运行写操作"） |
+| `sources.<名字>.trial_write_url` | 无 | 打开 `trial_write`（服务）：持有写库凭据的试运行服务地址，`http(s)://主机:端口`，不带用户、口令、查询串；和上一个键二选一 |
 | `policy.network` | 无 | `false` 锁住不联网：`web --network`、请求里 `network=true`、`run --network` 都拒绝 |
 | `policy.dbt_target` | `scratch` | dbt 写哪里；`--dbt-target` 和它不同就拒绝 |
 | `policy.disabled_models` | 无 | `[roles]` 里任何一个模型在这里就拒绝运行，不换别的模型 |
@@ -333,10 +335,34 @@ docs = "docs/shop"                 # 字段说明、口径文档
   dbt_project = "warehouse_dbt"  # 可选；dbt 类型的任务要求有
   ```
 
+- **`[sources.<名字>].trial_write…`**（工单 170）：试运行写操作 `trial_write`，默认关；写了 `trial_write_env` 或 `trial_write_url`（二选一）才注册这个工具，见下面"试运行写操作"一节。
 - 启动时校验：`kind` 只能是 `duckdb` 或 `postgres`；`duckdb` 要 `path`，`postgres` 要 `env`（必须是变量名，像连接串的拒绝）；`dbt_project` 给了就要存在；未知的表和键都拒绝；配了 `dbt_project` 的 DuckDB 数据源，库文件的路径必须写在 `dbt_project` 里面（按写的路径算，不跟符号链接：项目里的链接或链接目录下的文件都算在里面）；`--runs-dir` 和任何一个 `dbt_project` 互相包含（含相同）时拒绝启动，否则复制项目时会把工作目录复制进自己。提交时再查 DuckDB 文件存在、环境变量已设置。
 - 每条运行 `<runs-dir>/<id>/` 放事件文件，`<runs-dir>/<id>/workspace/` 是工作目录：查数运行是空目录，DuckDB 原地只读；dbt 运行复制 `dbt_project`（不含 `target/`、`logs/`；符号链接复制成它指向的内容），DuckDB 文件一起复制，留在原相对位置（`profiles.yml` 用相对路径才会指向副本）。复制会跟进目录链接，所以项目里有指向 `--runs-dir`（或它的上级、下级）的目录链接时，这次提交返回 400，不复制。
 - 同时只跑一条，再提交返回 409。取消只对本服务启动、还在跑的那条有效：按记录的进程号发 SIGTERM（运行在自己的进程组里，连同它起的工具进程），10 秒不退再 SIGKILL；返回运行结束时的概况。服务给自己启动的运行写 `<id>/web-run.json`（提交时的概况）；进程退出时组里剩下的进程一并停掉，没写 `result` 事件的记成"已取消"（本服务停的）或"失败"。服务正常退出时同样停掉在跑的那条。已知限制：服务被强杀时没机会记，那条运行一直显示运行中。
 - 对话（工单 93，接口见 `tests/acceptance/test_chat_api.py` 开头的契约）：新建对话不选类型和数据源，每一轮把服务器配置里的全部数据源交给 agent（写进这一轮的配置文件 `<runs-dir>/<run_id>/config/<名字>.toml`，数据源只有名字、种类、DuckDB 路径或环境变量名）。对话目录是 `<runs-dir>/conversations/<id>/`：`conversation.json` 索引、各轮共用的 `workspace/`、会话存档 `claude-config/`（不进 `~/.claude`）。一条消息一轮、一个运行目录，运行列表、读事件、三栏运行页照常能看；第二轮起接着上一轮的 session。某轮在跑时再发的消息写进那个子进程的 stdin（插话），不开新一轮；"同时只跑一条"对表单和所有对话一起算，取消、服务退出时停进程的办法同上。命令行和表单跑的单次运行在对话列表里显示成只有一轮、不能追问的对话。已知限制：子进程写完 `result`、还没退出时发的消息仍算插话（返回 202），送不到。
+
+### 试运行写操作（工单 170）
+
+`trial_write` 让 agent 预览一组修改：`statements`（INSERT、UPDATE、DELETE、CREATE、ALTER……）在一个事务里按顺序执行，再执行 `checks`（同一事务里的查询，看得到改动），返回每条语句的命令状态（如 `UPDATE 3`）和每条检查的行（最多 `row_limit`，默认 1000、上限 10000、再受数据源 `max_rows` 限制），然后回滚，库里什么也不留下。每条语句和检查用数据源的 `query_timeout_seconds`。不是只读工具（同一轮里和别的调用串行）；多个数据源时要 `database` 参数，没打开的库报错并列出打开的库。
+
+- **开关**：在 `[sources.<名字>]` 下写一个键（二选一，都写时退出 2）。都不写时工具列表、系统提示词都和以前一样。
+  - `trial_write_env = "<变量名>"`（直连）：变量里是一个能写库的 Postgres 连接串。它只走 `--postgres-env` 那条路：进 SDK 子进程和 MCP server 的环境，不进命令行参数、不进 local 沙箱命令保留的变量（变量名的检查同 Postgres URL），事件文件里遮盖它的口令和地址。和 `--sandbox local`（或 `sandbox.backend = "local"`，网页运行同样）一起时拒绝开跑：local 沙箱的命令和 MCP server 是同一个用户，能从 `/proc/<pid>/environ` 读到连接串。单独启动的 `data-agent mcp-server --sandbox local` 同样拒绝。值必须是变量名，写成连接串时拒绝且不回显。用 Docker 沙箱，或用下面的服务。
+  - `trial_write_url = "http://<主机>:<端口>"`（服务）：一个持有写库凭据的试运行服务（协议见 `src/data_agent/gateway.py` `ServiceTrialWriter`：`POST /trial`，JSON），地址里不能有用户、口令、查询串或片段。运行这边没有凭据，所以和 local 沙箱一起也可以。LSB 就用这个（见下）。
+- **拒绝和报错**（两种后端相同）：
+  - 事务控制语句在执行前就整组拒绝，一条都不执行：`BEGIN`、`START TRANSACTION`、`COMMIT`、`END`、`ROLLBACK`、`ABORT`、`SAVEPOINT`、`RELEASE`、`PREPARE TRANSACTION`、`COMMIT/ROLLBACK PREPARED`、`SET TRANSACTION`、`SET SESSION CHARACTERISTICS`。一个列表项里拼了几条语句时，按 Postgres 的词法（sqlglot，跳过引号、`$$`、注释里的分号）拆开逐条判断，再逐条用扩展协议执行（服务器一次只收一条语句，拆漏的会报错而不是执行）；每条执行后再查事务还开着，没开着（漏判的提交）就报错停下。
+  - `DO` 块和 `CALL` 的存储过程静态看不出里面有没有提交，照常执行：在事务里提交会被 Postgres 拒绝（"invalid transaction termination"），工具返回这个错误。
+  - 不能在事务里执行的语句（SQLSTATE `25001`：`VACUUM`、`CREATE INDEX CONCURRENTLY`、`CREATE DATABASE` 等）返回"cannot run inside a transaction block … so it cannot be previewed"，不重试、不换成自动提交。
+  - 超时：每条语句由服务器的 `statement_timeout` 停下；语句自己改掉它（`SET statement_timeout = 0`）也没用，超时后再过 1 秒由工具从客户端取消。
+  - 任何一条出错就停下回滚，返回是第几条（`statement 2`，一项拆成几条时 `statement 2, part 1`；检查是 `check 1`）和数据库的错误文字；超时返回 "timed out after Ns"。
+  - 回滚不了的：序列的位置（`nextval`、`setval`、serial 和 identity 列）。写库角色缺的权限（如只有超级用户能设的参数）报 permission denied。
+
+### LSB 试运行写操作（工单 170）
+
+- **隔离方式**（工单 170 已定 1 的方案 B，Comments 里服务器计数后定"改 B"）：每道 LSB 任务的 compose 多一个服务 `trial-write`（`evals/livesqlbench.py` `compose`），用 `main` 镜像跑 `evals/livesqlbench_images/trial_write_service.py`，以试运行角色 `lsb_trial` 连本题的库。`lsb_trial` 不是超级用户，是表属主 `root` 的成员（`bootstrap-db-image.sh`），只对 agent 的克隆库有 CONNECT、TEMPORARY、CREATE 和各 schema 的 USAGE、CREATE（`db-entrypoint.sh`，克隆之后；`_template` 不对它开放）；预处理 SQL 以 `postgres` 建的表在克隆库里交给 `root`，和 dump 的表一样能改。它的口令是密钥：宿主变量 `LSB_PG_TRIAL_PASSWORD`，`da-remote benchmarks` 生成一次、追加进 `livesqlbench.env`（不替换）；建库镜像时作为 build secret `lsb_trial_password` 传入（同 `lsb_writer`），任务的 compose 文件里只在 `trial-write` 服务的环境写变量引用 `${LSB_PG_TRIAL_PASSWORD:?…}`，由 Harbor 宿主进程的 compose 替换。`main` 容器只拿到服务地址，没有任何新变量。
+- **层**：`evals/profiles/layers/lsb/trial-write.toml`（E1）只写 `[sources.database] trial_write_url = "http://trial-write:8080"`，叠在 `lsb/sources.toml` 之后。地址是生成器的常量（`evals.livesqlbench.TRIAL_URL`），层不用知道库名；开跑前不连库、不要求别的变量。
+- **已知限制**：沙箱命令能绕过工具直接调用服务（和工具的能力一样），但改动照样回滚，提交不了。语句以 `lsb_trial` 执行：只有超级用户能做的（服务器计数里 2 道题的 `SET`）返回 permission denied；验证阶段照旧以 `lsb_writer` 在新环境里判分，agent 对库做的什么都不影响判分。
+- **改镜像**：`Dockerfile.main` 加 `sqlglot==30.8.0` 和服务脚本，`Dockerfile.db`、`bootstrap-db-image.sh`、`db-entrypoint.sh` 加角色：`image_version` 变了，所有镜像重建、任务重新生成。
+- **服务器检查**：`livesqlbench readonly` 另起 `trial-write` 容器（口令按变量名从宿主环境传），在 `main` 里查：`lsb_trial` 不带口令或用上游默认口令连不上；经服务预览一条 UPDATE 后另开连接查不到改动；预览 `CREATE TABLE`、`CREATE FUNCTION`（`public` 里）和对 `root` 的表 `ALTER TABLE` 能成功，之后表不在；`COMMIT`（单独一条、和 UPDATE 拼在一个字符串里）被拒绝且什么都没留下；`main` 的环境、各进程的环境和命令行、`/app` 下的文件里都没有写库口令和试运行口令。`check` 查 `main` 镜像能 import sqlglot、有服务脚本。
 
 ### 设置存储（工单 158）
 

@@ -1,0 +1,7 @@
+# LiveSQLBench leaderboard runs only (.scratch/lsb-leaderboard/spec.md E1, ticket 170): the
+# trial_write tool, through the task's trial-write service (evals.livesqlbench `compose`, TRIAL_URL),
+# which alone holds the trial role's password; the task container gets only this address, no
+# credential, so `--sandbox local` is fine. Always stacked after `layers/lsb/sources.toml`, whose
+# fixed source name it uses; it sets that one key only, so the source keeps the rest of its table.
+[sources.database]
+trial_write_url = "http://trial-write:8080"

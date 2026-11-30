@@ -239,6 +239,11 @@ SOURCE = Table(
         "max_rows": Leaf("int", minimum=1, maximum=MAX_ROWS),
         "duckdb": Table({"memory_limit": Leaf("str"), "max_temp_directory_size": Leaf("str")}),
         "dbt_timeout_seconds": Leaf("number", positive=True),
+        # Ticket 170: the trial_write tool, off unless one of these is set. The variable holding
+        # a write URL (a name, as `env`), or the address of a trial-write service that holds the
+        # credential itself (no credential in it: `cli.trial_writer` refuses one).
+        "trial_write_env": Leaf("str"),
+        "trial_write_url": Leaf("str"),
     }
 )
 # Ticket 116's fields (`external_mcp.FIELDS`), which `external_mcp` checks further.

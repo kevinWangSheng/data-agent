@@ -52,6 +52,7 @@ from evals.livesqlbench import (
     HF_DATASET,
     HF_REVISION,
     PUBLIC_FILE,
+    TRIAL_PASSWORD_ENV,
     WRITE_PASSWORD_ENV,
 )
 
@@ -240,6 +241,15 @@ def write_password() -> str:
     password = os.environ.get(WRITE_PASSWORD_ENV, "")
     if not password:
         raise SystemExit(f"livesqlbench: ${WRITE_PASSWORD_ENV} is not set")
+    return password
+
+
+def trial_password() -> str:
+    """The trial role's password (ticket 170): the database images take it at build time, the
+    tasks' trial-write services from the host when they start."""
+    password = os.environ.get(TRIAL_PASSWORD_ENV, "")
+    if not password:
+        raise SystemExit(f"livesqlbench: ${TRIAL_PASSWORD_ENV} is not set")
     return password
 
 
@@ -433,8 +443,9 @@ def resolve_order(dump: Path, order: str) -> str:
 
 def build_db_image(run: Run, db: str, dump: Path, work: Path) -> None:
     """One database's image (upstream build_db_images.sh, rewritten): the build context holds the
-    image files and the dump, the write credential is a build secret from the environment
-    (never a build argument, ENV or file in the image)."""
+    image files and the dump, the write credential and the trial role's password (ticket 170)
+    are build secrets from the environment (never a build argument, ENV or file in the
+    image)."""
     image = livesqlbench.db_image(db)
     context = work / f"build-{db}"
     shutil.rmtree(context, ignore_errors=True)
@@ -443,10 +454,13 @@ def build_db_image(run: Run, db: str, dump: Path, work: Path) -> None:
     (context / "db_seed" / "db_name.txt").write_text(f"{db}\n")
     if (order := table_order(dump, db)) is not None:
         (context / "db_seed" / "table_order.txt").write_text(order)
-    secret = f"id=lsb_write_password,env={WRITE_PASSWORD_ENV}"
+    secrets = [
+        *("--secret", f"id=lsb_write_password,env={WRITE_PASSWORD_ENV}"),
+        *("--secret", f"id=lsb_trial_password,env={TRIAL_PASSWORD_ENV}"),
+    ]
     file = str(context / "environment" / "Dockerfile.db")
     try:
-        build(run, ["--no-cache", "--secret", secret, "-t", image, "-f", file, str(context)], image)
+        build(run, ["--no-cache", *secrets, "-t", image, "-f", file, str(context)], image)
     finally:
         shutil.rmtree(context, ignore_errors=True)
 
@@ -469,6 +483,8 @@ def images(run: Run, root: Path, databases: Sequence[str], v: Variant | None = N
     counts against the variant's."""
     v = v or variant()
     need = [db for db in databases if not image_exists(run, livesqlbench.db_image(db))]
+    if need:
+        trial_password()  # a build secret of each database image (ticket 170), checked first
     archive = root / "dump" / "archive"
     if need or archive.is_file():
         # Downloads when missing; the recorded sha256 is compared each call.
@@ -577,18 +593,22 @@ def check(root: Path, run: Run = subprocess.run, v: Variant | None = None) -> in
     main_found = image_exists(run, main)
     line(main_found, f"LiveSQLBench image {main}")
     if main_found:
-        # The verifier's imports (livesqlbench_verifier.py), in the image it runs in.
+        # The verifier's imports (livesqlbench_verifier.py), in the image it runs in, and the
+        # trial-write service's (ticket 170), which runs in it too.
         probe = run(
             [
                 *("docker", "run", "--rm", "--network", "none", "--entrypoint", "python3", main),
-                *("-c", "import psycopg, psycopg2, json_repair"),
+                "-c",
+                "import psycopg, psycopg2, json_repair, sqlglot, runpy; "
+                f"runpy.run_path({livesqlbench.TRIAL_SCRIPT!r})",
             ],
             capture_output=True,
             text=True,
         )
         line(
             probe.returncode == 0,
-            f"LiveSQLBench image {main} imports psycopg, psycopg2 and json_repair",
+            f"LiveSQLBench image {main} imports psycopg, psycopg2, json_repair and sqlglot, "
+            "and holds the trial-write service",
         )
     # Every category's tasks (ticket 168).
     found = root / TASKS_DIR
@@ -621,6 +641,7 @@ def task_image(task_dir: Path) -> str | None:
 
 PROBE = r"""
 import os
+import sys
 import psycopg
 
 url = os.environ["LSB_DATABASE_URL"]
@@ -666,7 +687,7 @@ with psycopg.connect(url, connect_timeout=10) as conn:
         result(refused(conn, statement), f"read-only role: {label} refused")
 
 host = psycopg.conninfo.conninfo_to_dict(url)
-for user in ("postgres", "root", "lsb_writer", "lsb_reader"):
+for user in ("postgres", "root", "lsb_writer", "lsb_reader", "lsb_trial"):
     for label, password in (("no password", None), ("123123", "123123")):
         try:
             psycopg.connect(
@@ -677,8 +698,95 @@ for user in ("postgres", "root", "lsb_writer", "lsb_reader"):
         except psycopg.Error:
             ok = True
         result(ok, f"{user} with {label} cannot connect")
+
+# The trial-write service (ticket 170): a change it previews is gone afterwards, and transaction
+# control is refused, alone or after another statement in the same string. `readonly` made the
+# probe table (x = 1), owned by root.
+import json
+import time
+import urllib.error
+import urllib.request
+
+trial = os.environ["LSB_TRIAL_URL"]
+
+
+def post(statements, checks):
+    body = json.dumps({"statements": statements, "checks": checks}).encode()
+    request = urllib.request.Request(
+        trial + "/trial", data=body, headers={"Content-Type": "application/json"}
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=60) as response:
+            return response.status, json.loads(response.read())
+    except urllib.error.HTTPError as exc:
+        return exc.code, json.loads(exc.read())
+
+
+def kept():
+    with psycopg.connect(url, connect_timeout=10) as conn:
+        return conn.execute("SELECT x FROM lsb_trial_probe").fetchone()[0]
+
+
+for _ in range(30):
+    try:
+        urllib.request.urlopen(trial + "/health", timeout=5).close()
+        break
+    except OSError:
+        time.sleep(1)
+status, answer = post(["UPDATE lsb_trial_probe SET x = 2"], ["SELECT x FROM lsb_trial_probe"])
+result(
+    status == 200 and answer["checks"][0]["rows"] == [["2"]],
+    "trial-write service: the check sees its UPDATE",
+)
+result(kept() == 1, "trial-write service: the UPDATE is gone afterwards")
+# The DDL most management tasks need (the owner count, ticket 170 Comments): as the trial role,
+# a member of root, in a schema of the dump and on a table root owns; gone afterwards too.
+status, answer = post(
+    [
+        "CREATE TABLE public.lsb_trial_ddl (x int)",
+        "CREATE FUNCTION public.lsb_trial_fn() RETURNS int LANGUAGE sql AS 'SELECT 1'",
+        "ALTER TABLE lsb_trial_probe ADD COLUMN y int",
+    ],
+    ["SELECT count(*) FROM public.lsb_trial_ddl"],
+)
+result(status == 200, "trial-write service: CREATE TABLE, CREATE FUNCTION and ALTER TABLE preview")
+with psycopg.connect(url, connect_timeout=10) as conn:
+    left = conn.execute("SELECT to_regclass('public.lsb_trial_ddl') IS NULL").fetchone()[0]
+result(left, "trial-write service: the previewed table is gone afterwards")
+for label, statements in (
+    ("COMMIT", ["UPDATE lsb_trial_probe SET x = 3", "COMMIT"]),
+    ("UPDATE; COMMIT in one string", ["UPDATE lsb_trial_probe SET x = 4; COMMIT"]),
+):
+    status, answer = post(statements, [])
+    refused_first = status == 422 and answer["error"]["kind"] == "refused"
+    result(refused_first and kept() == 1, f"trial-write service: {label} refused, nothing kept")
+
+# What `readonly` looks for the write and trial passwords in (they are not given to this
+# container): its processes' environments and command lines, and the files under /app.
+dump = [repr(dict(os.environ))]
+for pid in os.listdir("/proc"):
+    for name in ("environ", "cmdline"):
+        try:
+            dump.append(open(f"/proc/{pid}/{name}", "rb").read().decode(errors="replace"))
+        except OSError:
+            pass
+for root, _, names in os.walk("/app"):
+    for name in names:
+        try:
+            dump.append(open(os.path.join(root, name), "rb").read().decode(errors="replace"))
+        except OSError:
+            pass
+sys.stderr.write("\n".join(dump))
 raise SystemExit(1 if fails else 0)
 """
+
+
+# Run as `postgres` in the task's database before the probe (ticket 170).
+PROBE_TABLE_SQL = (
+    "CREATE TABLE public.lsb_trial_probe (x int); INSERT INTO public.lsb_trial_probe VALUES (1); "
+    "ALTER TABLE public.lsb_trial_probe OWNER TO root; "
+    "GRANT SELECT ON public.lsb_trial_probe TO lsb_reader;"
+)
 
 
 WRITER_PROBE = r"""
@@ -712,13 +820,20 @@ def readonly(task_dir: Path, run: Run = subprocess.run) -> int:
     """Start the task's database image and a `main` container beside it on a network of their
     own, the database reachable by its compose name and `main` given the task's own variables;
     from `main` check the read-only role and the credentials that must not work, then that
-    `main`'s environment holds no write credential. Prints PASS/FAIL lines only; returns the
-    failures."""
+    `main`'s environment holds no write credential. Ticket 170: the task's trial-write service
+    runs beside them (its password passed by name from this process's environment, as the
+    writer's); from `main` a previewed UPDATE of a probe table is gone afterwards and transaction
+    control is refused, and neither password is in `main`'s environment, its processes'
+    environments and command lines, or the files under /app. Prints PASS/FAIL lines only;
+    returns the failures."""
     password = write_password()
+    trial = trial_password()
     database, task_env, init = task_environment(task_dir)
     tag = hashlib.sha256(os.urandom(8)).hexdigest()[:8]
     network, db_name, main_name = f"da-lsb-ro-{tag}", f"da-lsb-ro-db-{tag}", f"da-lsb-ro-main-{tag}"
-    env_args = [a for k, v in task_env.items() for a in ("-e", f"{k}={v}")]
+    trial_name = f"da-lsb-ro-trial-{tag}"
+    probe_env = task_env | {"LSB_TRIAL_URL": livesqlbench.TRIAL_URL}
+    env_args = [a for k, v in probe_env.items() for a in ("-e", f"{k}={v}")]
     fails = 0
     try:
         run(["docker", "network", "create", network], capture_output=True, text=True, check=True)
@@ -747,6 +862,33 @@ def readonly(task_dir: Path, run: Run = subprocess.run) -> int:
             if run(ready, capture_output=True, text=True).returncode == 0:
                 break
             run(["sleep", "2"], capture_output=True, text=True)
+        # The table the trial-write checks preview an UPDATE of, as the dumps' tables are: owned
+        # by root, readable by the reader.
+        made = run(
+            [
+                *("docker", "exec", db_name, "psql", "-v", "ON_ERROR_STOP=1", "-U", "postgres"),
+                *("-d", database, "-c", PROBE_TABLE_SQL),
+            ],
+            capture_output=True,
+            text=True,
+        )
+        if made.returncode != 0:
+            fails += 1
+            say("FAIL the trial-write probe table could not be made")
+        run(
+            [
+                *("docker", "run", "-d", "--name", trial_name, "--network", network),
+                *("--network-alias", livesqlbench.TRIAL_SERVICE),
+                *("-e", f"PGHOST={livesqlbench.DB_SERVICE}", "-e", "PGPORT=5432"),
+                *("-e", f"PGUSER={livesqlbench.TRIAL_ROLE}", "-e", f"PGDATABASE={database}"),
+                *("-e", "PGPASSWORD", livesqlbench.main_image()),
+                *("python3", livesqlbench.TRIAL_SCRIPT),
+            ],
+            capture_output=True,
+            text=True,
+            check=True,
+            env=os.environ | {"PGPASSWORD": trial},
+        )
         probe = run(
             [
                 *("docker", "run", "-i", "--name", main_name, "--network", network),
@@ -764,12 +906,20 @@ def readonly(task_dir: Path, run: Run = subprocess.run) -> int:
         if probe.returncode != 0 and not fails:
             fails += 1
             say(f"FAIL the probe did not finish (exit {probe.returncode})")
+        # The probe writes what it read of `main` (environments, command lines, /app) to stderr.
+        seen = probe.stderr
+        unseen = bool(seen) and password not in seen and trial not in seen
+        fails += not unseen
+        say(
+            f"{'PASS' if unseen else 'FAIL'} no write or trial password in main's processes' "
+            "environments and command lines or under /app"
+        )
         env = run(
             ["docker", "inspect", "-f", "{{json .Config.Env}}", main_name],
             capture_output=True,
             text=True,
         )
-        clean = env.returncode == 0 and password not in env.stdout
+        clean = env.returncode == 0 and password not in env.stdout and trial not in env.stdout
         fails += not clean
         say(
             f"{'PASS' if clean else 'FAIL'} the main container's environment holds no "
@@ -798,7 +948,7 @@ def readonly(task_dir: Path, run: Run = subprocess.run) -> int:
         fails += not line.startswith("PASS")
         say(line)
     finally:
-        for name in (main_name, db_name):
+        for name in (main_name, trial_name, db_name):
             run(["docker", "rm", "-f", name], capture_output=True, text=True)
         run(["docker", "network", "rm", network], capture_output=True, text=True)
     return fails

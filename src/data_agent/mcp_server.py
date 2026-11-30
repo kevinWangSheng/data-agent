@@ -59,6 +59,10 @@ from data_agent.gateway import (
     QueryResult,
     QueryTimedOut,
     SourceLimits,
+    TrialFailed,
+    TrialRefused,
+    TrialResult,
+    TrialWriter,
 )
 from data_agent.label_tables import LABELS_DIR, LabelTables
 from data_agent.run_config import RunConfig
@@ -70,7 +74,7 @@ from data_agent.sandbox import (
     execute_tool,
     tool_description,
 )
-from data_agent.tool_annotations import CHAT_ENV, READ_ONLY, SANDBOX, database_tools
+from data_agent.tool_annotations import CHAT_ENV, READ_ONLY, SANDBOX, TRIAL_WRITE, database_tools
 from data_agent.verifier_tools import register_verifier_tools
 
 # One row per table, column names in order; plain SELECTs, so they pass the gateway like any other.
@@ -270,6 +274,7 @@ def build_server(
     charts: bool = False,
     own_schema: str | None = None,
     limits: SourceLimits | None = None,
+    trial_writer: TrialWriter | None = None,
 ) -> MCPServer:
     """The base tools are served in every config. A layer's tools are registered only when
     `config` turns that layer on, so a run with it off cannot see them; `verifier_tools=False`
@@ -283,7 +288,8 @@ def build_server(
     `charts` (ticket 119) it serves display_chart (`register_chart_tool`). `own_schema` is the
     run's own scratch schema (ticket 140): it stays in the tools' view, and no other run's does
     (`context_tools.other_runs`). `limits` are the data source's (`[sources.<name>]`, ticket 144):
-    its row cap and schema choice; None, the code's."""
+    its row cap and schema choice; None, the code's. With `trial_writer` (ticket 170) it serves
+    trial_write (`register_trial_write_tool`); without it the tools are as before."""
     dictionaries = {"": dictionary} if dictionary is not None else {}
     server, databases = data_server(
         {"": gateway},
@@ -294,6 +300,7 @@ def build_server(
         charts,
         own_schema,
         {} if limits is None else {"": limits},
+        {} if trial_writer is None else {"": trial_writer},
     )
     if config.verifiers and verifier_tools:
         db = databases[""]
@@ -312,15 +319,24 @@ def build_multi_server(
     charts: bool = False,
     own_schema: str | None = None,
     limits: Mapping[str, SourceLimits] | None = None,
+    trial_writers: Mapping[str, TrialWriter] | None = None,
 ) -> MCPServer:
     """A server over several databases by name (ticket 89): every query and context tool takes
     a required `database` argument, one of the names, and works on that database alone; each
     database has its own catalog, facts, dictionary and label tables. As `build_server`
     otherwise, with a dictionary built now for a database `dictionaries` has none for. No
-    verifier tools: they check dbt runs, which have one database. `limits` by name, as
-    `build_server`'s."""
+    verifier tools: they check dbt runs, which have one database. `limits` and `trial_writers`
+    by name, as `build_server`'s."""
     server, _ = data_server(
-        gateways, config, workspace, dictionaries or {}, sandbox, charts, own_schema, limits or {}
+        gateways,
+        config,
+        workspace,
+        dictionaries or {},
+        sandbox,
+        charts,
+        own_schema,
+        limits or {},
+        trial_writers or {},
     )
     return server
 
@@ -334,6 +350,7 @@ def data_server(
     charts: bool = False,
     own_schema: str | None = None,
     limits: Mapping[str, SourceLimits] | None = None,
+    trial_writers: Mapping[str, TrialWriter] | None = None,
 ) -> tuple[MCPServer, dict[str, Database]]:
     """The base tools and, when `config` turns that layer on, the context tools, over `gateways`
     by name (`database_tools`); a database `dictionaries` has no dictionary for gets one built
@@ -343,7 +360,8 @@ def data_server(
     display_chart. Either one keeps every query_database result under an id, one store for
     both tools. No other run's scratch schema is in any database's view; `own_schema` is. A
     database's `limits` (by name; the code's when it has none) give its row cap and the schemas
-    its catalog, listing and dictionary see."""
+    its catalog, listing and dictionary see. trial_write is served when `trial_writers` (by
+    name) has a writer for any of them."""
     server = MCPServer("data-agent")
     numbers = itertools.count(1)
     each = {name: (limits or {}).get(name, SourceLimits()) for name in gateways}
@@ -367,6 +385,8 @@ def data_server(
     if charts and results is not None:
         register_chart_tool(server, results)
     register_base_tools(server, databases, workspace, results)
+    if trial_writers:
+        register_trial_write_tool(server, databases, trial_writers)
     if os.environ.get(CHAT_ENV) == "1":
         register_clarification_tool(server)
     if config.context:
@@ -467,6 +487,69 @@ def register_dbt_tool(server: MCPServer, executor: DbtExecutor) -> None:
             )
         except DbtExecuteError as exc:
             raise ToolError(str(exc)) from exc
+
+
+TRIAL_WRITE_DESCRIPTION = """\
+Preview a change to the database without keeping it. `statements` (INSERT, UPDATE, DELETE,
+CREATE, ALTER, ...) run in order in one transaction, then each of `checks` (queries, in the same
+transaction, so they see the changes); the reply gives each statement's command status (as
+`UPDATE 3`) and each check's rows (at most `row_limit`, default 1000, max 10000). Then the
+transaction is rolled back: nothing stays in the database.
+
+Give one statement per list item. Transaction control (BEGIN, START TRANSACTION, COMMIT, END,
+ROLLBACK, ABORT, SAVEPOINT, RELEASE, PREPARE TRANSACTION, SET TRANSACTION) is refused before
+anything runs. A DO block or a procedure (CALL) that commits fails with "invalid transaction
+termination". A statement that cannot run inside a transaction (VACUUM, CREATE INDEX
+CONCURRENTLY, CREATE DATABASE, ...) cannot be previewed. The first statement or check that fails
+ends the call: the error names it, and everything is rolled back. Each statement and check has
+the data source's query timeout, which a statement cannot lift. Not undone by the rollback:
+sequence positions (nextval, setval, serial and identity columns). The statements run as the
+data source's write role, which may lack a privilege a statement needs (a superuser-only
+setting, say): such a statement fails with "permission denied".
+"""
+
+
+def trial_text(result: TrialResult) -> str:
+    """What trial_write returns: the statements' statuses, then each check's rows."""
+    lines = [
+        f"Ran {len(result.statements)} statement(s) and {len(result.checks)} check(s) in one "
+        "transaction, then rolled it back: nothing was kept."
+    ]
+    lines += [f"Statement {n}: {status}" for n, status in enumerate(result.statements, start=1)]
+    for n, check in enumerate(result.checks, start=1):
+        lines += [f"Check {n}:", format_rows(check)]
+    return "\n".join(lines)
+
+
+def register_trial_write_tool(
+    server: MCPServer,
+    databases: Mapping[str, Database],
+    writers: Mapping[str, TrialWriter],
+) -> None:
+    """trial_write (ticket 170), over the databases `writers` has a writer for (their
+    `[sources.<name>]` set `trial_write_env` or `trial_write_url`). It takes the `database`
+    argument whenever the server has several databases, as the query tools do; a database
+    without a writer is an error naming those with one. Not read-only, so its calls run one at
+    a time."""
+    tool = database_tools(server, {name: (db, writers.get(name)) for name, db in databases.items()})
+
+    @tool(name="trial_write", annotations=TRIAL_WRITE, description=TRIAL_WRITE_DESCRIPTION)
+    def trial_write(
+        target: tuple[Database, TrialWriter | None],
+        statements: list[str],
+        checks: list[str] | None = None,
+        row_limit: int = 1000,
+    ) -> str:
+        db, writer = target
+        if writer is None:
+            names = ", ".join(name for name in databases if name in writers)
+            raise ToolError(f"trial_write is off for this database; it is on for: {names}")
+        try:
+            return trial_text(writer.trial(statements, checks or [], min(row_limit, db.max_rows)))
+        except TrialRefused as exc:
+            raise ToolError(f"Trial write refused: {exc}") from exc
+        except TrialFailed as exc:
+            raise ToolError(f"Trial write failed: {exc}") from exc
 
 
 def register_base_tools(

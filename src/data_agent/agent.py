@@ -3274,6 +3274,15 @@ def check_mounted(task: Task, directory: Path, where: str, what: str) -> None:
                 )
 
 
+# Ticket 170: a direct trial_write backend's write URL beside a local sandbox (`run`, and the
+# MCP server started on its own, `cli.trial_writer`).
+LOCAL_SANDBOX_REFUSAL = (
+    "trial_write_env ({envs}) cannot go with --sandbox local: a local sandbox command runs as the "
+    "same user as the MCP server and could read the write URL from /proc; use the docker "
+    "sandbox, or a trial-write service (trial_write_url)"
+)
+
+
 async def run(
     task: Task,
     config: RunConfig,
@@ -3294,6 +3303,7 @@ async def run(
     source_limits: Mapping[str, SourceLimits] | None = None,
     dictionary_cache: Path | None = None,
     dictionary_origins: Mapping[str, str] | None = None,
+    trial_write_envs: Sequence[str] = (),
 ) -> Outcome:
     """`deadline` is the trial's end in `time.monotonic()` seconds (ticket 54), None for none: the
     run stops itself `deadline_margin` (DEADLINE_MARGIN_S unless given) before it, closing the SDK
@@ -3323,7 +3333,13 @@ async def run(
     for one), for the value dictionary built before the run; `dictionary_cache` is the
     directory a product run reuses value dictionaries from (`prebuilt_dictionary`), None (every
     evaluation) to build each afresh; `dictionary_origins` are the databases the config names for
-    the data sources, by name, which key their cached dictionaries (`cached_dictionary`)."""
+    the data sources, by name, which key their cached dictionaries (`cached_dictionary`).
+    `trial_write_envs` (ticket 170) are the variables holding the write URLs of the data
+    sources' direct trial_write backends (`trial_write_env`): checked and passed to the MCP
+    server as the Postgres URLs are, masked in the event file, and refused with a local sandbox,
+    whose commands could read them from the server's `/proc/<pid>/environ`."""
+    if trial_write_envs and sandbox == "local":
+        raise ConfigError(LOCAL_SANDBOX_REFUSAL.format(envs=", ".join(trial_write_envs)))
     if task.type == "dbt" and shutil.which("dbt", path=env.get("PATH")) is None:
         raise ConfigError("dbt is not on PATH; dbt tasks run the dbt the environment provides")
     settings = ModelSettings.from_env(env) if models is None else models
@@ -3345,7 +3361,7 @@ async def run(
         check_docs(task, contexts)
         check_skill_mounts(task, config)
     database_env: dict[str, str] = {}
-    for variable in task.postgres_envs:
+    for variable in (*task.postgres_envs, *trial_write_envs):
         # The URL variable goes into the SDK env on top of `sdk_env()`: a name a local sandbox
         # command keeps would let `echo $VAR` show the URL to the model; a name the SDK env sets,
         # or any BASH_/CLAUDE_ one, would override the CLI settings the harness relies on.
@@ -3357,10 +3373,10 @@ async def run(
         ):
             raise ConfigError(
                 f"{variable} cannot hold the Postgres URL: the agent may print it, or "
-                "it configures the Claude Code CLI; use another --postgres-env name"
+                "it configures the Claude Code CLI; use another variable name"
             )
         if not env.get(variable):
-            raise ConfigError(f"{variable} (the Postgres URL) is not set")
+            raise ConfigError(f"{variable} (a Postgres URL) is not set")
         # Only these variables: the server would otherwise read the parent's, or none.
         database_env[variable] = env[variable]
     if turn is not None:
@@ -3376,7 +3392,7 @@ async def run(
     spend = spend_cap(settings, config.max_budget_usd)
     secrets = known_secrets(env) + settings.secrets()
     names: list[str] = []
-    for variable in task.postgres_envs:
+    for variable in (*task.postgres_envs, *trial_write_envs):
         secrets += url_secrets(env[variable])
         names += url_names(env[variable])
     # Masked whether or not the export is on: a shell may hold them without the address.

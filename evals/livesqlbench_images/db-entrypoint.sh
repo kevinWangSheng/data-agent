@@ -5,6 +5,10 @@
 # SQL, the agent's database is closed to PUBLIC (a clone does not copy database-level grants) and
 # open to the read-only role lsb_reader for CONNECT, which also gets SELECT on tables the
 # preprocess SQL made.
+# Ticket 170: the clone (and only the clone) is open to the trial-write role lsb_trial: CONNECT,
+# TEMPORARY and CREATE on it, USAGE and CREATE on its schemas; the relations the preprocess SQL
+# made as `postgres` go to `root`, as the dumps' are, so lsb_trial (a member of `root`) may
+# change them as the dumps' tables (spec "主会话已定" 6; ticket 170 Comments: the owner count).
 set -euo pipefail
 
 if [[ $# -eq 0 ]]; then
@@ -46,6 +50,7 @@ execute_preprocess_sqls "${selected_database}"
 psql -v ON_ERROR_STOP=1 --username postgres --dbname postgres <<EOSQL
 REVOKE CONNECT, TEMPORARY ON DATABASE "${selected_database}" FROM PUBLIC;
 GRANT CONNECT ON DATABASE "${selected_database}" TO lsb_reader;
+GRANT CONNECT, TEMPORARY, CREATE ON DATABASE "${selected_database}" TO lsb_trial;
 EOSQL
 psql -v ON_ERROR_STOP=1 --username postgres --dbname "${selected_database}" <<'EOSQL'
 DO $$
@@ -59,6 +64,26 @@ BEGIN
         EXECUTE format('REVOKE CREATE ON SCHEMA %I FROM PUBLIC', s);
         EXECUTE format('GRANT USAGE ON SCHEMA %I TO lsb_reader', s);
         EXECUTE format('GRANT SELECT ON ALL TABLES IN SCHEMA %I TO lsb_reader', s);
+        EXECUTE format('GRANT USAGE, CREATE ON SCHEMA %I TO lsb_trial', s);
+    END LOOP;
+END
+$$;
+DO $$
+DECLARE r record;
+BEGIN
+    FOR r IN
+        SELECT n.nspname, c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE c.relowner = 'postgres'::regrole AND c.relkind IN ('r', 'p', 'v', 'm', 'S', 'f')
+          AND n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast')
+          AND n.nspname NOT LIKE 'pg_temp_%' AND n.nspname NOT LIKE 'pg_toast_temp_%'
+          -- a serial's or identity's sequence follows its table
+          AND (c.relkind <> 'S' OR NOT EXISTS (
+              SELECT 1 FROM pg_depend d
+              WHERE d.classid = 'pg_class'::regclass AND d.objid = c.oid
+                AND d.refclassid = 'pg_class'::regclass AND d.deptype IN ('a', 'i')
+          ))
+    LOOP
+        EXECUTE format('ALTER TABLE %I.%I OWNER TO root', r.nspname, r.relname);
     END LOOP;
 END
 $$;
