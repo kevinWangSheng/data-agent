@@ -307,6 +307,7 @@ def test_the_service_copy_is_the_gateways_word_for_word() -> None:
         assert body(getattr(gateway, name)) == body(getattr(service, name)), name
     assert gateway.TRANSACTION_WORDS == service.TRANSACTION_WORDS
     assert gateway.CANCEL_SLACK_SECONDS == service.CANCEL_SLACK_SECONDS
+    assert gateway.MAX_ROWS == service.MAX_ROWS
 
 
 class Stuck(FakeConnection):

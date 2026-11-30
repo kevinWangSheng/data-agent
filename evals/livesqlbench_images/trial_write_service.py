@@ -12,9 +12,10 @@ trial_write tool (src/data_agent/gateway.py `ServiceTrialWriter`):
 `GET /health` answers 200 for the compose health check. Every trial is rolled back here, whoever
 sends it: a sandbox command may call this service directly, and still keeps nothing.
 
-`split_sql`, `transaction_control`, `trial_plan`, `run_trial` and their messages are
-src/data_agent/gateway.py's, word for word (this container has no data-agent);
-tests/test_trial_write.py runs one table of cases against both copies. Needs psycopg and sqlglot
+`split_sql`, `transaction_control`, `trial_plan`, `watched_execute`, `failure_text`, `reason`
+and their constants are src/data_agent/gateway.py's, word for word (this container has no
+data-agent); `run_trial` differs only in returning the JSON answer. tests/test_trial_write.py
+compares them and runs one table of cases against both `run_trial`s. Needs psycopg and sqlglot
 (Dockerfile.main installs both).
 """
 

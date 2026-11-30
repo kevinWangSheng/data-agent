@@ -369,9 +369,11 @@ class PostgresSession:
 # The trial_write tool runs changes in one transaction and rolls it back. Here: the direct backend
 # (`PostgresTrialWriter`, a write URL the run holds in a variable) and the client of the service
 # backend (`ServiceTrialWriter`, which holds the credential itself: LiveSQLBench's
-# evals/livesqlbench_images/trial_write_service.py). The service repeats `split_sql`,
-# `transaction_control`, `run_trial` and their messages word for word, as it has no data-agent;
-# tests/test_trial_write.py runs one table of cases against both copies.
+# evals/livesqlbench_images/trial_write_service.py). The service has no data-agent, so it repeats
+# `split_sql`, `transaction_control`, `trial_plan`, `watched_execute`, `failure_text` and `reason`
+# word for word, and their constants; its `run_trial` differs only in returning the JSON answer.
+# tests/test_trial_write.py compares those functions and constants and runs one table of cases
+# against both `run_trial`s.
 
 # The words that open a statement changing the transaction's state; PREPARE TRANSACTION and SET
 # TRANSACTION / SET SESSION CHARACTERISTICS are matched by their first words too.
