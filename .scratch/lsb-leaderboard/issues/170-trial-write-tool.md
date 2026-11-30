@@ -1,6 +1,6 @@
 # 170 — 产品功能：试运行写操作工具；LSB 里写库凭据只在隔离的一侧（spec D）
 
-Status: ready-for-human
+Status: ready-for-agent
 Blocked by: 167、168
 依赖说明：层用 167 在 `lsb/sources.toml` 里定的固定数据源名和 `--layer`（167 Context 1、8）；方案 B 要改 167 拥有的 `compose()`，在 167 合入之后改；镜像改动在 168 之后，两次镜像改动各自合入后由主会话各重建一次（spec "主会话已定" 6）。和 169 改同一处 `SOURCE`（`src/data_agent/config.py:224-238`）和 `docs/setup.md` 的 `[sources]` 段：后合入的那张先合 main 再审查（spec "主会话已定" 23）。行号按 2026-11-29 的 main，以函数名为准。
 Spec: ../spec.md
@@ -154,3 +154,10 @@ agent 多一个 MCP 工具：给它一组修改语句和几条检查查询，它
       - Standards 2（两个测试文件里 `Rows`/`Refused` 替身重复）：工单要求新测试放新文件，和 169、172 并行时少冲突，所以不合并。
     - 两轮修复用满。
 - 2026-11-29（主会话，服务器计数开跑前定读法，照 Context 6 的线字面）：服务器 `setup 186f857`，`da-remote start lsb-stats-170 -- livesqlbench-parity stats …`。读法：(1) 线一用 `owner` 这一遍的 `tasks with 42501`，再加 `role_lost` 题数（离开角色后的语句没被数到，往保守算）；`owner_schema_create` 只作参考，不进线。(2) 线二用 `gate_uses_tasks`（工单点名的四个：`current_user`/`session_user`/`SET ROLE`/`CALL`）；扩展计数只作参考。(3) 任一 ≥5 → 改 B；都 <5 → 用 A，受影响语句写进已知限制。`table owners` 只看属主是谁（按题累加，不是去重表数）。若不是所有表都属于同一个非超级用户角色，即 A 的另一前提被推翻，同样改 B。
+- 2026-11-30（主会话，服务器计数结果，`lsb-stats-170` at `186f857`，exit 0，$0）：
+  - `owner`（以 `root` 照现有授权）：90 题都测到，0 道离开角色；语句 ok 36、42501 54、25001 0、other 0；**有 42501 的题 54 道**。按语句：CREATE FUNCTION 17、CREATE TABLE 10、CREATE VIEW 9、CREATE MATERIALIZED VIEW 6、CREATE INDEX 3、ALTER TABLE 2、CREATE TYPE 2、SET 2、BEGIN 1、CREATE PROCEDURE 1、DO 1。
+  - `owner_schema_create`（参考，先给 root 各 schema 的 USAGE+CREATE）：ok 88、42501 2（都是 SET，2 道）。
+  - `table owners`：`root` 875 表/90 题，`lsb_writer`（SUPERUSER）5 表/5 题。
+  - `gold uses`：CALL 1、事务控制 3；用 `current_user`/`session_user`/`SET ROLE`/`CALL` 的题 1（扩展后也是 1）。
+  - **结论：改 B。** 照开跑前定的读法：线一 54 ≥ 5；另外"表属于同一个非超级用户角色"的前提也不成立（5 张表属 `lsb_writer`）。线二 1 < 5。只实现方案 B，方案 A 不做。参考：加 schema CREATE 授权后只剩 2 道（SET），这一数不进线。
+  - Status 改回 `ready-for-agent`，原 worktree 接着做。
