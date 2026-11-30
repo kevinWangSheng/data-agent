@@ -1,6 +1,6 @@
 # 172 — LSB 冲榜：从 Harbor job 导出官方提交 JSONL（spec F）
 
-Status: in-review
+Status: done
 Blocked by: 168
 依赖说明：类别用 168 合入的读法（`diagnostics.json` 的 `category`，`_M_` 兜底）。`scripts/da-remote` 的新子命令和 167（`pull`）、168（LSB 几段）改同一个文件：后合入的先合 main 再审查。
 Spec: ../spec.md
@@ -78,7 +78,7 @@ Branch: worktree-172-lsb-submission-export
 - Review rounds: 1
 - Model spend: $0
 - Outcome: 实现完，一道审查已修；最后一次 `make check`（`5de5cea`）因本机磁盘满没跑完，以 PR 的 CI 代替（同一个 `make check`）
-- Human review minutes: —
+- Human review minutes: 0
 
 ## Comments
 
@@ -135,3 +135,4 @@ Branch: worktree-172-lsb-submission-export
     - A hard kill can leave a `.submission.partial-*` dir; `pull-submission` never takes it.
   - **Not verified:** the official guidelines' field types, as already noted in the ticket. The second (170) credential variable is not checked; add it only if 170 picks option B.
 - 2026-11-29（主会话）：本机磁盘满，最后一次本地 `make check` 没跑；第一次完整 `make check` 已过（4521 + web 511），之后只有审查修复 `5de5cea`。以 PR CI 为准。
+- 2026-11-29（主会话）：PR #175 CI 绿（含 make check），squash 合并。
