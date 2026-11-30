@@ -765,7 +765,7 @@ def test_lite_and_full_have_their_own_data_dump_and_counts() -> None:
     assert (lite.tables, lite.columns, lite.tasks) == (175, 2286, 270)
     assert (full.tables, full.columns, full.tasks) == (244, 2011, 600)
     assert full.source == "birdsql/livesqlbench-base-full-v1@" + full.revision
-    assert lite.source == livesqlbench.SOURCE and lite.inline and not full.inline
+    assert lite.source == livesqlbench.SOURCE
 
 
 def test_a_root_holds_one_variant(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -813,7 +813,7 @@ def prepared(
     return root, [fetched, built]
 
 
-def test_prepare_full_takes_its_databases_from_its_data_and_writes_no_inline_tasks(
+def test_prepare_full_takes_its_databases_from_its_data(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     root, (fetched, built) = prepared(tmp_path, monkeypatch, "full", {})
@@ -821,7 +821,6 @@ def test_prepare_full_takes_its_databases_from_its_data_and_writes_no_inline_tas
     assert built == [(["orchard_ledger", "tide_gauges"], fetched[0])]
     tasks = sorted(p.name for p in (root / "tasks").iterdir())
     assert tasks == sorted(f"lsb-{r['instance_id']}" for r in records())
-    assert not (root / "tasks-inline").exists()
     toml = tomllib.loads((root / "tasks" / tasks[0] / "task.toml").read_text())
     assert toml["metadata"]["source"] == fetched[0].source
     assert (root / "variant.txt").read_text() == "full\n"
@@ -863,7 +862,6 @@ def test_check_counts_lite_tasks_by_category_against_270(
     printed = capsys.readouterr().out
     assert f"FAIL  LiveSQLBench tasks: 3 in {root / 'tasks'}, 0 with a gold answer (" in printed
     assert "query 2 (0 with a gold answer), management 1 (0 with a gold answer)" in printed
-    assert f"FAIL  LiveSQLBench inline tasks: 2 in {root / 'tasks-inline'}" in printed
 
 
 # --- reports by category ---

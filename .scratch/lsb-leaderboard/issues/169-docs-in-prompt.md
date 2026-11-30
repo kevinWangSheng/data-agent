@@ -1,11 +1,11 @@
 # 169 — 产品功能：小的 docs 目录全文进系统提示词；删掉 139 的内联任务（spec C）
 
-Status: ready-for-agent
+Status: done
 Blocked by: 167、168
 依赖说明：不是功能依赖。本工单删 139 的代码要改 167、168 也改的 `evals/livesqlbench.py`、`evals/livesqlbench_server.py`；层文件要用 167 在冲榜数据源层 `lsb/sources.toml` 里写的固定数据源名。和 170 改同一处 `SOURCE`（`src/data_agent/config.py:224-238`）和 `docs/setup.md` 的 `[sources]` 段：后合入的那张先合 main 再审查（spec "主会话已定" 23）。行号按 2026-11-29 的 main，167、168 合入后多半变了，以函数名为准。
 Spec: ../spec.md
-Claimed by: —
-Branch: —
+Claimed by: claude-opus-5-5 (worktree 169-docs-in-prompt)
+Branch: worktree-169-docs-in-prompt
 
 ## Goal
 
@@ -88,10 +88,10 @@ Branch: —
 
 ## Ledger
 
-- Attempts: 0
-- Review rounds: 0
+- Attempts: 1
+- Review rounds: 1 轮修复（da-review P1，再 code-review 的重复读取）；da-review 第 2 轮无意见
 - Model spend: $0
-- Outcome: —
+- Outcome: in-review，分支 `worktree-169-docs-in-prompt`，`b4b0cdf..3c2b46d`
 - Human review minutes: —
 
 ## Comments
@@ -99,3 +99,68 @@ Branch: —
 - 2026-11-29（对齐会话建票）：依据 `../../livesqlbench/decisions.md` 第 2–5 项；spec 见 `../spec.md`。
 - 2026-11-29（主会话，审查之后）：照审查改（spec "主会话已定" 20、23、24）：全文放进提示词时系统提示词走 SDK 的 `SystemPromptFile`（已核实 SDK 0.2.187 和自带 CLI 支持），避开 argv 的 131072 字节上限；Full 的 docs 大小由 168 统计；真实运行归主会话；删 139 的对拍给假口令；和 170 的合并顺序；层不写 `[prompts]`；行号以函数名为准；网页运行是否带新键要查。
 - 2026-11-29（主会话，派工前第二次审查）：上下文干净的只读子 agent 审 169/170/172 后照改：删 139 的清单按 168 合入后的代码重列（`Variant.inline`、`root_variant`、`check` 的 `expected`、`tests/test_lsb_management.py` 的内联断言可改），rg 加 `\binline\b|INLINE_TASKS`，`diff -r` 两类题都生成；网页运行已查清（`launcher.py:256-265` 会带新键）；Full docs 大小已由 168 给出，用默认上限；默认值写在读它的代码里，不进 `SOURCE` 的 Leaf；提示词文件不放进 `events/`、不以 `.jsonl` 结尾；数据源名 `database` 和 `tests/test_lsb_skill.py` 的叠层测试；和 170、172 的文件和小节分开；行号更新。
+- **2026-11-29 (ticket agent, claude-opus-5-5):**
+  - **Config shape.** `[sources.<名字>]` gets two new keys:
+    - `docs_in_prompt` (bool, default off)
+    - `docs_in_prompt_max_bytes` (int, at least 1, default 102400)
+
+    The defaults live in `agent.DOCS_IN_PROMPT_MAX_BYTES` and the code that reads the keys; neither key has a default in `SOURCE`. Setting `docs_in_prompt` on a source without `docs` is ignored rather than refused, because each file is checked on its own and the layer file sets only this one key. Non-UTF-8 files count toward the byte total but their text is not written; the prompt names them.
+  - **Prompt file location.**
+    - The file is written to `<events_dir>/prompts/<event file name without .jsonl>.md`. That is a subdirectory of the events directory, not beside it as the ticket says.
+    - **Why:** a web run's events directory is its own run directory, and the directory above it is shared by all runs. The ticket's "not in `events/`" is about the file being mistaken for an event file. That doesn't happen: `events_in`, `harbor_agent` and `web/runs.py` all glob only top-level `*.jsonl`. This also follows the existing `DbtRun` `profiles/` subdirectory.
+    - The path is made absolute before it goes to the SDK.
+    - The file is written only when at least one file's text actually went into the prompt. Otherwise the prompt is passed as a string, exactly as before.
+  - **Authority, slightly exceeded.**
+    - `build_options` gained one keyword, `prompt_file`, and `run()` passes it. This is the minimal plumbing needed, since only `run` knows the events directory.
+    - `system_prompt` and `context_prompt` gained an optional `docs` argument, so the docs directory is read once.
+    - `docs/setup.md` §Full: I also deleted the "Full 不生成 `tasks-inline`" sentence, which wasn't on the listed lines, so the rg check has no leftovers.
+    - The rename of `tests/test_livesqlbench_inline.py` is listed under the 139 deletion below.
+  - **CLI check, done locally with no model call, bundled CLI 2.1.330:**
+    - `claude --system-prompt-filez /tmp/t169/sp.md -p hi` → `error: unknown option '--system-prompt-filez'`
+    - `claude --bare --system-prompt-file /tmp/t169/nonexistent.md -p hi` → `Error: System prompt file not found: /tmp/t169/nonexistent.md`
+
+    So the CLI accepts the option and reads the file; the length-guard fallback wasn't needed.
+  - **Web runs.** A test confirms the run-form config file written by `Launcher.config_args` carries both keys. Per its docstring, conversation and IM runs build their config through the same function.
+  - **Difference from 139.** The three files go in as they are. Column-meaning keys are not lower-cased and knowledge-base fields are not filtered.
+  - **`config show --config /tmp/t169/show/config.toml`:**
+    ```
+    sources.shop.docs = "/private/tmp/t169/show/docs"  # /tmp/t169/show/config.toml
+    sources.shop.docs_in_prompt = true  # /tmp/t169/show/config.toml
+    sources.shop.docs_in_prompt_max_bytes = 50000  # /tmp/t169/show/config.toml
+    ```
+  - **`## Data sources` section** printed by `test_on_the_files_follow_the_docs_line_in_full_by_relative_path`:
+    ```
+    - `shop`: Orders.
+      Docs: <tmp>/docs
+      Its files follow in full (3 files, 87 bytes).
+
+    ### `shop` docs: `a/kb.jsonl`
+
+    {"id": 1, "knowledge": "{not a placeholder}"}
+
+    ### `shop` docs: `b.md`
+    ...
+    ```
+  - **E3 stack** (`sources` + `skill` + `docs-in-prompt`, stopped before the model call): with about 83 KB of docs, the prompt went as a file of 100,174 bytes.
+  - **Real runs for the main session:**
+    - Locally: `uv run data-agent run --type query --config <config with docs_in_prompt> --duckdb shop.duckdb --workspace work --events-dir events --task "..."`, then check `events/prompts/*.md`.
+    - On the server: one LSB task with `--layer evals/profiles/layers/lsb/sources.toml --layer evals/profiles/layers/lsb/skill.toml --layer evals/profiles/layers/lsb/docs-in-prompt.toml`, to see whether the container's CLI accepts `--system-prompt-file`. Check the trial's `agent/events/prompts/*.md`.
+  - **139 deletion.**
+    - rg has 5 leftover hits, none related to 139: `test_im_slack.py:414` and `test_im_telegram.py:311`/`:329` (markdown inline-code), `test_sandbox_tool.py:342`, `test_settings_runs.py:147`.
+    - Tasks regenerated before and after the deletion are identical. I used Lite public HF data, `--management`, fake password `fake-pw-169`, and an empty answers file: 270 tasks, 2970 files each, `diff -r` exit 0.
+    - `tests/test_livesqlbench_inline.py` became `tests/test_livesqlbench_instruction.py`, keeping only its non-inline tests. The old name `test_livesqlbench_tasks` collided with a module in `tests/acceptance/`.
+  - **Checks.**
+    - Final `make check` on HEAD `3c2b46d`: 4510 passed, 3 skipped; web 511 passed; EXIT 0.
+    - `tests/acceptance`: 618 passed, run after the first commit.
+    - Snapshot tests (`test_config_snapshot`, `test_config_eval_isolation`): 29 passed after the last change; no snapshot moved.
+    - `tests/test_lsb_skill.py` passes unchanged.
+    - One earlier `make check` run errored partway through because I had started pytest runs alongside it; the clean rerun is the result above.
+  - **Reviews.**
+    - **da-review, round 1:** P1, a relative `--events-dir` gave a relative prompt path, which the CLI resolves against the workspace. Fixed in `3b698de`, with a test.
+    - **da-review, round 2:** no findings.
+    - **eng:code-review (Standards and Spec):** both flagged that the docs were read twice, so the file-or-string choice could disagree with the text actually built. Fixed in `3c2b46d` (read once, with a test). I also renamed `docs_in_prompt()` to `prompt_docs()`, simplified the loop flag, and dropped a redundant `int()`.
+    - **Not fixed:**
+      - The `events/prompts/` location, for the reason above.
+      - The new code adds about 150 lines to the already large `agent.py`, which is outside this ticket.
+      - The Authority overreach listed above.
+- 2026-11-29（主会话）：PR #174 CI 绿，Codex GitHub app 审查无意见（has_any_findings: false）；合入 main 后 CI 再绿，squash 合并。

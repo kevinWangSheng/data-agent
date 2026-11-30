@@ -230,6 +230,10 @@ SOURCE = Table(
         "dbt_project": Leaf("path"),
         "description": Leaf("str"),
         "docs": Leaf("path"),
+        # Ticket 169: the docs directory's files in full in the system prompt when it holds no
+        # more than the limit (`agent.prompt_docs`, whose defaults are off and 100 KB).
+        "docs_in_prompt": Leaf("bool"),
+        "docs_in_prompt_max_bytes": Leaf("int", minimum=1),
         "schemas": Table({"include": Leaf("list[str]"), "exclude": Leaf("list[str]")}),
         "query_timeout_seconds": Leaf("number", positive=True),
         "max_rows": Leaf("int", minimum=1, maximum=MAX_ROWS),
