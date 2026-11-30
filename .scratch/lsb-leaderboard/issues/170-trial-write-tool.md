@@ -1,6 +1,6 @@
 # 170 — 产品功能：试运行写操作工具；LSB 里写库凭据只在隔离的一侧（spec D）
 
-Status: in-review
+Status: done
 Blocked by: 167、168
 依赖说明：层用 167 在 `lsb/sources.toml` 里定的固定数据源名和 `--layer`（167 Context 1、8）；方案 B 要改 167 拥有的 `compose()`，在 167 合入之后改；镜像改动在 168 之后，两次镜像改动各自合入后由主会话各重建一次（spec "主会话已定" 6）。和 169 改同一处 `SOURCE`（`src/data_agent/config.py:224-238`）和 `docs/setup.md` 的 `[sources]` 段：后合入的那张先合 main 再审查（spec "主会话已定" 23）。行号按 2026-11-29 的 main，以函数名为准。
 Spec: ../spec.md
@@ -253,3 +253,4 @@ agent 多一个 MCP 工具：给它一组修改语句和几条检查查询，它
   - 集成测试（一次性 `postgres:14.12`）：`tests/test_trial_write_postgres.py -m integration` 20 passed。
   - 一道真实 Harbor 题 `lsb-alien_M_1`（dev 管理题；`ablate … --layer lsb/sources.toml --layer lsb/skill.toml --layer lsb/trial-write.toml --trials 1 --skip-smoke --budget 2`，`runs/lsb-170-trial1`）：`postgresql`、`trial-write` 都 healthy 后 `main` 才起（compose 替换、healthcheck、depends_on 都生效）；reward 1.0、1/1、exit 0；工具调用 7 次无报错，其中 `trial_write` 1 次；`main` 变量名只有 `LSB_DATABASE_URL` 和镜像自带的；`main` 的 inspect、`/proc` 里两个口令都 0 次，`leaks` 0，运行目录里 trial 口令 0 个文件；`trial-write` 容器有口令（照设计）。
   - 注意：子 agent 为查 `/app` 曾在该题运行中把 trial 口令经一次短暂 `docker exec -e` 传进 `main`（验证手法问题，不是产品泄漏）；奖励与此无关，之后的口令检查不要这样做。另：主 checkout 和 `~/.local/bin` 的 `da-remote` 还没有 trial 口令那一步，合并后再用新版本。
+- 2026-11-30（主会话）：PR #176 CI 绿，Codex GitHub app 审查无意见（has_any_findings: false），服务器验证全过；squash 合并。
