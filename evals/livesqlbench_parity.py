@@ -822,6 +822,8 @@ IDENTITY_USES = {
     "SET SESSION AUTHORIZATION": r"\bSET\s+(?:SESSION\s+|LOCAL\s+)?SESSION\s+AUTHORIZATION\b",
     "CALL": r"(?:^|;)\s*CALL\b",
 }
+# The ticket's line for plan B counts these four (Context 6); the others are counted beside it.
+GATE_USES = ("current_user", "session_user", "SET ROLE", "CALL")
 
 
 def gold_uses(sqls: Sequence[str]) -> list[str]:
@@ -982,7 +984,7 @@ def owner_pass(schema_create):
     # The gold again on a fresh copy as the tables' owner role (ticket 170 Context 6). The role
     # is set for the session before the transaction, so no ROLLBACK reverts it; with
     # `schema_create` it first gets USAGE and CREATE on every schema (the image grants neither).
-    # None: not measured, never counted as no denial.
+    # Not measured: `failed` holds the SQLSTATE or the exception's class, never its message.
     try:
         fresh()
         with psycopg.connect(dbname=work, autocommit=True, **settings) as conn:
@@ -998,8 +1000,8 @@ def owner_pass(schema_create):
             found = transaction_counts(sql_list(payload.get("sol_sql")), conn.execute)
             (role,) = conn.execute("SELECT current_user").fetchone()
             return {"statements": found, "role_kept": role == OWNER_ROLE}
-    except Exception:
-        return None
+    except Exception as exc:
+        return {"failed": str(getattr(exc, "sqlstate", None) or type(exc).__name__)}
 
 
 fresh()
@@ -1056,9 +1058,9 @@ class TaskStats:
     statements: list[list[Any]] | None
     test_cases: list[str]
     preprocess_errors: int = 0
-    # Ticket 170 Context 6: each `OWNER_PASSES` pass's `{"statements", "role_kept"}` (None or
-    # missing: not measured), the tables' owners after the preprocess (role: tables), and
-    # `gold_uses` of the gold.
+    # Ticket 170 Context 6: each `OWNER_PASSES` pass's `{"statements", "role_kept"}`, or
+    # `{"failed": <SQLSTATE or exception class>}` (that, None or missing: not measured); the
+    # tables' owners after the preprocess (role: tables); and `gold_uses` of the gold.
     owner_passes: dict[str, dict[str, Any] | None] = field(default_factory=dict)
     table_owners: dict[str, int] | None = None
     uses: list[str] = field(default_factory=list)
@@ -1122,7 +1124,14 @@ def owner_summary(tasks: Sequence[TaskStats]) -> dict[str, Any]:
     passes: dict[str, Any] = {}
     for name in OWNER_PASSES:
         found = [t.owner_passes.get(name) for t in tasks if t.statements is not None]
-        measured = [p for p in found if p is not None]
+        measured = [p for p in found if p is not None and "statements" in p]
+        # Why each unmeasured one was not: its SQLSTATE or exception class, or `missing` (an
+        # older probe's line, or none from the pass).
+        why = Counter[str](
+            "missing" if p is None else str(p.get("failed", "missing"))
+            for p in found
+            if p is None or "statements" not in p
+        )
         outcome = {"ok": 0, "42501": 0, "25001": 0, "other": 0}
         tasks_with = dict.fromkeys(outcome, 0)
         denied: dict[str, dict[str, int]] = {}
@@ -1143,6 +1152,7 @@ def owner_summary(tasks: Sequence[TaskStats]) -> dict[str, Any]:
         passes[name] = {
             "measured": len(measured),
             "not_measured": len(found) - len(measured),
+            "not_measured_why": dict(sorted(why.items())),
             "role_lost": sum(not p["role_kept"] for p in measured),
             "statements": outcome,
             "tasks_with": tasks_with,
@@ -1161,6 +1171,7 @@ def owner_summary(tasks: Sequence[TaskStats]) -> dict[str, Any]:
         "table_owners": dict(sorted(owners.items())),
         "tasks_without_table_owners": sum(t.table_owners is None for t in tasks),
         "gold_uses": dict(sorted(uses.items())),
+        "gate_uses_tasks": sum(bool(set(t.uses) & set(GATE_USES)) for t in tasks),
         "identity_or_call_tasks": sum(bool(set(t.uses) & set(IDENTITY_USES)) for t in tasks),
     }
 
@@ -1170,7 +1181,8 @@ def owner_lines(owner: Mapping[str, Any]) -> list[str]:
     for name, p in owner["passes"].items():
         s, t = p["statements"], p["tasks_with"]
         lines.append(
-            f"  {name}: {p['measured']} task(s) measured, {p['not_measured']} not, "
+            f"  {name}: {p['measured']} task(s) measured, {p['not_measured']} not "
+            f"{p['not_measured_why']}, "
             f"{p['role_lost']} left the role; statements ok {s['ok']}, 42501 {s['42501']}, "
             f"25001 {s['25001']}, other {s['other']}; tasks with 42501 {t['42501']}, "
             f"25001 {t['25001']}, other {t['other']}"
@@ -1183,8 +1195,9 @@ def owner_lines(owner: Mapping[str, Any]) -> list[str]:
         f"  table owners (tables, tasks): {owner['table_owners']}; tasks not read: "
         f"{owner['tasks_without_table_owners']}",
         f"  gold uses (tasks): {owner['gold_uses']}",
-        f"  tasks using current_user/session_user/current_role/SET ROLE/RESET ROLE/"
-        f"SET SESSION AUTHORIZATION/CALL: {owner['identity_or_call_tasks']}",
+        f"  tasks using {'/'.join(GATE_USES)}: {owner['gate_uses_tasks']}; with "
+        f"current_role/RESET ROLE/SET SESSION AUTHORIZATION too: "
+        f"{owner['identity_or_call_tasks']}",
     ]
     return lines
 

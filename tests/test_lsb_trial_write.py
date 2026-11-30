@@ -216,7 +216,8 @@ def test_a_pass_that_cannot_take_the_role_is_not_measured_and_the_rest_still_cou
 ) -> None:
     server = Server(refuse_set_role=True)
     found = run_probe(monkeypatch, capsys, server, GOLD)
-    assert found["owner_passes"] == dict.fromkeys(OWNER_PASSES)
+    # The reason is the SQLSTATE only, never the driver's message.
+    assert found["owner_passes"] == {key: {"failed": "42704"} for key in OWNER_PASSES}
     assert found["statements"][2] == ["VACUUM", "25001"]
     summary = stats_summary(
         [
@@ -227,6 +228,7 @@ def test_a_pass_that_cannot_take_the_role_is_not_measured_and_the_rest_still_cou
     )
     owner = summary["owner"]["passes"]["owner"]
     assert owner["measured"] == 0 and owner["not_measured"] == 1
+    assert owner["not_measured_why"] == {"42704": 1}
     assert owner["statements"]["42501"] == 0  # unmeasured, and said so above
 
 
@@ -262,10 +264,18 @@ def test_the_owner_counts_by_outcome_task_and_kind_and_print_counts_only() -> No
         ),
         TaskStats(statements=[["UPDATE", None]], test_cases=[], uses=["transaction control"]),
         TaskStats(statements=None, test_cases=[], uses=["SET ROLE"]),  # the probe failed
+        # Outside the ticket's four names: counted beside the gate count, not in it.
+        TaskStats(
+            statements=[["SELECT", None]],
+            test_cases=[],
+            owner_passes={key: {"failed": "OperationalError"} for key in OWNER_PASSES},
+            uses=["RESET ROLE", "current_role"],
+        ),
     ]
     owner = stats_summary(tasks)["owner"]
     as_is = owner["passes"]["owner"]
-    assert as_is["measured"] == 2 and as_is["not_measured"] == 1 and as_is["role_lost"] == 0
+    assert as_is["measured"] == 2 and as_is["not_measured"] == 2 and as_is["role_lost"] == 0
+    assert as_is["not_measured_why"] == {"OperationalError": 1, "missing": 1}
     assert as_is["statements"] == {"ok": 0, "42501": 3, "25001": 1, "other": 1}
     assert as_is["tasks_with"] == {"ok": 0, "42501": 2, "25001": 1, "other": 1}
     assert as_is["denied_by_kind"] == {
@@ -278,18 +288,23 @@ def test_the_owner_counts_by_outcome_task_and_kind_and_print_counts_only() -> No
         "postgres": {"tables": 1, "tasks": 1},
         "root": {"tables": 6, "tasks": 2},
     }
-    assert owner["tasks_without_table_owners"] == 2
+    assert owner["tasks_without_table_owners"] == 3
     assert owner["gold_uses"] == {
         "CALL": 1,
+        "RESET ROLE": 1,
         "SET ROLE": 1,
+        "current_role": 1,
         "current_user": 1,
         "transaction control": 2,
     }
-    assert owner["identity_or_call_tasks"] == 3  # transaction control alone is not one
+    # The ticket's line: current_user/session_user/SET ROLE/CALL; transaction control is not.
+    assert owner["gate_uses_tasks"] == 3
+    assert owner["identity_or_call_tasks"] == 4
     text = "\n".join(stats_lines(stats_summary(tasks)))
-    assert "owner: 2 task(s) measured, 1 not" in text
+    assert "owner: 2 task(s) measured, 2 not {'OperationalError': 1, 'missing': 1}" in text
     assert "42501 CREATE TABLE: 2 statement(s) in 2 task(s)" in text
-    assert "SET SESSION AUTHORIZATION/CALL: 3" in text
+    assert "tasks using current_user/session_user/SET ROLE/CALL: 3;" in text
+    assert "SET SESSION AUTHORIZATION too: 4" in text
     assert SECRET not in text
 
 
