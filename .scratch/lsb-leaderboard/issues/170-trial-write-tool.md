@@ -153,3 +153,4 @@ agent 多一个 MCP 工具：给它一组修改语句和几条检查查询，它
       - Spec 1、2、6：见上面"读数时要注意的三点"。
       - Standards 2（两个测试文件里 `Rows`/`Refused` 替身重复）：工单要求新测试放新文件，和 169、172 并行时少冲突，所以不合并。
     - 两轮修复用满。
+- 2026-11-29（主会话，服务器计数开跑前定读法，照 Context 6 的线字面）：服务器 `setup 186f857`，`da-remote start lsb-stats-170 -- livesqlbench-parity stats …`。读法：(1) 线一用 `owner` 这一遍的 `tasks with 42501`，再加 `role_lost` 题数（离开角色后的语句没被数到，往保守算）；`owner_schema_create` 只作参考，不进线。(2) 线二用 `gate_uses_tasks`（工单点名的四个：`current_user`/`session_user`/`SET ROLE`/`CALL`）；扩展计数只作参考。(3) 任一 ≥5 → 改 B；都 <5 → 用 A，受影响语句写进已知限制。`table owners` 只看属主是谁（按题累加，不是去重表数）。若不是所有表都属于同一个非超级用户角色，即 A 的另一前提被推翻，同样改 B。
