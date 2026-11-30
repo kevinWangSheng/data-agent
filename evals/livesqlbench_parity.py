@@ -816,7 +816,8 @@ TRANSACTION_KINDS = {"BEGIN", "START", "END", "COMMIT", "ROLLBACK", "ABORT", "SA
 # kept: dynamic SQL (`EXECUTE 'SELECT current_user'`) counts, so a name only quoted as text does
 # too, erring toward plan B. Counts leave the server, no text.
 IDENTITY_USES = {
-    "current_user": r"\bcurrent_user\b",
+    # Bare USER is SQL's current_user (`SELECT user`); CREATE/ALTER USER also match, toward B.
+    "current_user": r"\bcurrent_user\b|(?<![\w.\"])USER\b(?!\s+MAPPING\b)",
     "session_user": r"\bsession_user\b",
     "current_role": r"\bcurrent_role\b",
     "SET ROLE": r"\bSET\s+(?:SESSION\s+|LOCAL\s+)?ROLE\b",
@@ -857,12 +858,13 @@ def gold_uses(sqls: Sequence[str]) -> list[str]:
 
 def without_comments(sql: str) -> str:
     """`sql` with its `--` and `/* */` comments blanked, read left to right so a comment marker
-    inside a quoted literal or identifier (`'--'`, `"a--b"`) is left as it is; the quoted text
-    is kept. Runs in the probe container too (`stats_probe`), so it needs nothing beyond `re`."""
-    token = r"'(?:[^']|'')*'|\"(?:[^\"]|\"\")*\"|--[^\n]*|/\*.*?\*/"
+    inside a quoted literal or identifier (`'--'`, `"a--b"`, `E'it\\'s --'`) is left as it is;
+    the quoted text is kept. Runs in the probe container too (`stats_probe`), so it needs
+    nothing beyond `re`."""
+    token = r"\b[Ee]'(?:[^'\\]|\\.|'')*'|'(?:[^']|'')*'|\"(?:[^\"]|\"\")*\"|--[^\n]*|/\*.*?\*/"
     return re.sub(
         token,
-        lambda m: m.group(0) if m.group(0)[0] in "'\"" else " ",
+        lambda m: m.group(0) if m.group(0)[0] in "'\"Ee" else " ",
         sql,
         flags=re.DOTALL,
     )
@@ -912,9 +914,6 @@ def transaction_counts(sqls: list[str], execute: Any, after: Any = None) -> list
             execute("SAVEPOINT lsb_stats")
         try:
             execute(sql)
-            found.append([statement_kind(sql), None])
-            if after is not None:
-                after()
         except Exception as exc:
             found.append([statement_kind(sql), getattr(exc, "sqlstate", None) or "unknown"])
             try:
@@ -922,6 +921,10 @@ def transaction_counts(sqls: list[str], execute: Any, after: Any = None) -> list
             except Exception:
                 execute("ROLLBACK")
                 execute("BEGIN")
+            continue
+        found.append([statement_kind(sql), None])
+        if after is not None:
+            after()
     with contextlib.suppress(Exception):
         execute("ROLLBACK")
     return found
@@ -1151,8 +1154,8 @@ def owner_summary(tasks: Sequence[TaskStats]) -> dict[str, Any]:
     for name in OWNER_PASSES:
         found = [t.owner_passes.get(name) for t in tasks if t.statements is not None]
         measured = [p for p in found if p is not None and "statements" in p]
-        # Why each unmeasured one was not: its SQLSTATE or exception class, or `missing` (an
-        # older probe's line, or none from the pass).
+        # Why each unmeasured one was not: its SQLSTATE or exception class, or `missing` (a
+        # TaskStats given no such pass).
         why = Counter[str](
             "missing" if p is None else str(p.get("failed", "missing"))
             for p in found
@@ -1283,7 +1286,8 @@ def probe_task(h: Host, network: str, task_dir: Path) -> TaskStats:
             capture_output=True,
             text=True,
             env=os.environ | {"PGPASSWORD": h.password},
-            timeout=CASE_TIMEOUT_SEC,
+            # The gold runs once as the superuser and once per owner pass, each on a fresh copy.
+            timeout=CASE_TIMEOUT_SEC * (1 + len(OWNER_PASSES)),
         )
     except subprocess.TimeoutExpired:
         return TaskStats(statements=None, test_cases=cases, uses=uses)
@@ -1294,12 +1298,12 @@ def probe_task(h: Host, network: str, task_dir: Path) -> TaskStats:
     if done.returncode != 0 or line is None:
         return TaskStats(statements=None, test_cases=cases, uses=uses)
     found = json.loads(line.removeprefix("LSB-STATS "))
-    owners = found.get("table_owners")
+    owners = found["table_owners"]
     return TaskStats(
         statements=found["statements"],
         test_cases=cases,
         preprocess_errors=int(found["preprocess_errors"]),
-        owner_passes=dict(found.get("owner_passes") or {}),
+        owner_passes=dict(found["owner_passes"]),
         table_owners=None if owners is None else {str(k): int(v) for k, v in owners.items()},
         uses=uses,
     )

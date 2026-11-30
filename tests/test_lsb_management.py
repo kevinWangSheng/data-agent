@@ -637,7 +637,14 @@ def test_the_stats_step_probes_each_management_task_and_prints_counts_only(
             probes.append(cmd)
             compile(kwargs["input"], "stats-probe", "exec")  # the probe is valid Python
             assert PASSWORD not in " ".join(cmd) and kwargs["env"]["PGPASSWORD"] == PASSWORD
-            line = json.dumps({"preprocess_errors": 0, "statements": [["VACUUM", "25001"]]})
+            line = json.dumps(
+                {
+                    "preprocess_errors": 0,
+                    "statements": [["VACUUM", "25001"]],
+                    "table_owners": None,
+                    "owner_passes": {},
+                }
+            )
             return subprocess.CompletedProcess(cmd, 0, f"LSB-STATS {line}\n", "")
         return subprocess.CompletedProcess(cmd, 0, "", "")
 

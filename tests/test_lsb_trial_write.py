@@ -323,7 +323,7 @@ def test_the_owner_counts_by_outcome_task_and_kind_and_print_counts_only() -> No
     assert SECRET not in text
 
 
-def test_the_old_probe_line_still_reads_as_unmeasured_owner_passes() -> None:
+def test_a_task_given_no_owner_pass_reads_as_unmeasured() -> None:
     summary = stats_summary([TaskStats(statements=[["UPDATE", None]], test_cases=[])])
     assert {p["not_measured"] for p in summary["owner"]["passes"].values()} == {1}
 
@@ -345,6 +345,11 @@ def test_the_old_probe_line_still_reads_as_unmeasured_owner_passes() -> None:
         ("SELECT '--'; SELECT current_user", ["current_user"]),
         ("SELECT \"a--b\" FROM t WHERE session_user = 'x'", ["session_user"]),
         ("SELECT 'it''s /*'; SET ROLE admin", ["SET ROLE"]),
+        ("SELECT user", ["current_user"]),
+        ("SELECT E'it\\'s', '-- x'; CALL p()", ["CALL"]),
+        # Not bare USER: a column `user_id`, a qualified `t.user`, a quoted "user", USER MAPPING.
+        ('SELECT user_id, t.user, "user" FROM t', []),
+        ("CREATE USER MAPPING FOR root SERVER s", []),
         # Dynamic SQL in a literal counts, so a name only quoted as text does too.
         ("DO $$ BEGIN EXECUTE 'SELECT current_user'; END $$", ["current_user"]),
         ("COMMIT", ["transaction control"]),
