@@ -1,6 +1,6 @@
 # 169 — 产品功能：小的 docs 目录全文进系统提示词；删掉 139 的内联任务（spec C）
 
-Status: in-review
+Status: done
 Blocked by: 167、168
 依赖说明：不是功能依赖。本工单删 139 的代码要改 167、168 也改的 `evals/livesqlbench.py`、`evals/livesqlbench_server.py`；层文件要用 167 在冲榜数据源层 `lsb/sources.toml` 里写的固定数据源名。和 170 改同一处 `SOURCE`（`src/data_agent/config.py:224-238`）和 `docs/setup.md` 的 `[sources]` 段：后合入的那张先合 main 再审查（spec "主会话已定" 23）。行号按 2026-11-29 的 main，167、168 合入后多半变了，以函数名为准。
 Spec: ../spec.md
@@ -163,3 +163,4 @@ Branch: worktree-169-docs-in-prompt
       - The `events/prompts/` location, for the reason above.
       - The new code adds about 150 lines to the already large `agent.py`, which is outside this ticket.
       - The Authority overreach listed above.
+- 2026-11-29（主会话）：PR #174 CI 绿，Codex GitHub app 审查无意见（has_any_findings: false）；合入 main 后 CI 再绿，squash 合并。
