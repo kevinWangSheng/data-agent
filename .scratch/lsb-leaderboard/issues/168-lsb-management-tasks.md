@@ -212,3 +212,4 @@ Branch: worktree-168-lsb-management
   - `check`：0 失败；`da-lsb-main:ae9b0990638c imports psycopg, psycopg2 and json_repair`。
   - `stats`（原样）：90 道管理题都有答案、都测到；gold 语句 90 条，不能进事务（25001）0 条 0 题；按语句开头：ALTER TABLE 15、BEGIN 2、CREATE FUNCTION 17、CREATE INDEX 3、CREATE MATERIALIZED VIEW 6、CREATE PROCEDURE 1、CREATE TABLE 11、CREATE TYPE 2、CREATE VIEW 9、DELETE 4、DO 1、SET 2、UPDATE 11、WITH 6（都 0 个 25001）；preprocess 失败 0；测试用例用的上游辅助函数 `execute_queries` 90 题、`pred_query_result` 22 题；`conn` 方法 0；直接提 psycopg2 0 题；调 `performance_compare_by_qep` 0；没有测试用例 0。
   - oracle + 对拍（`livesqlbench-parity run`，`runs/lsb-parity-168`，exit 0）：oracle 264/270 判 1，没判 1 的 6 道（empty_result 5、execution_error 1）上游也判 0 且原因同类，0 道不同类；对拍 gold SQL 270/270 一致；scratch 已删。照 `passed()` 口径通过。
+- 2026-11-30（主会话）：上游 issue #14 报告 Full 的管理题 `insider_trading_M_7` 测试用例为空。照上游"没有测试用例记 1"处理即可，判分器不用特殊处理；在对拍和报分里把这类题单独列出个数。
