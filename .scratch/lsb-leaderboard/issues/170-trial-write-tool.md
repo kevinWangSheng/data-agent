@@ -1,6 +1,6 @@
 # 170 — 产品功能：试运行写操作工具；LSB 里写库凭据只在隔离的一侧（spec D）
 
-Status: in-progress
+Status: ready-for-human
 Blocked by: 167、168
 依赖说明：层用 167 在 `lsb/sources.toml` 里定的固定数据源名和 `--layer`（167 Context 1、8）；方案 B 要改 167 拥有的 `compose()`，在 167 合入之后改；镜像改动在 168 之后，两次镜像改动各自合入后由主会话各重建一次（spec "主会话已定" 6）。和 169 改同一处 `SOURCE`（`src/data_agent/config.py:224-238`）和 `docs/setup.md` 的 `[sources]` 段：后合入的那张先合 main 再审查（spec "主会话已定" 23）。行号按 2026-11-29 的 main，以函数名为准。
 Spec: ../spec.md
@@ -111,10 +111,10 @@ agent 多一个 MCP 工具：给它一组修改语句和几条检查查询，它
 
 ## Ledger
 
-- Attempts: 0
-- Review rounds: 0
+- Attempts: 1（中途 ENOSPC 断过一次，原 worktree 接着做）
+- Review rounds: 2
 - Model spend: $0
-- Outcome: —
+- Outcome: Context 6 计数代码完成（`969bb93..186f857`），等服务器计数
 - Human review minutes: —
 
 ## Comments
@@ -123,3 +123,33 @@ agent 多一个 MCP 工具：给它一组修改语句和几条检查查询，它
 - 2026-11-29（主会话，审查之后）：照审查改（spec "主会话已定" 19、23、24）：隔离机制改为待人定（主会话推荐 SECURITY DEFINER），两种方案的 Authority 和 Context 都写好；去掉所有"写库 URL 进主容器"的写法（`[environment.env]` 只放不含凭据的值）；方案 B 的口令是密钥、用新变量名；事务控制语句执行前拒绝；直连后端和 `--sandbox local` 一起时拒绝；Blocked by 加 167；集成测试、真实运行、权限计数、服务器检查归主会话，接缝测试用 `livesqlbench_support`；和 169 的合并顺序；规则文字（AGENTS.md、ADR-0010）列为待人定 2；Status 改为 `needs-info`。
 - 2026-11-29（主会话）：人确认方案 A 和规则文字（decisions.md "工单审查后主会话定"）；Status `ready-for-agent`。
 - 2026-11-29（主会话，派工前第二次审查）：上下文干净的只读子 agent 审 169/170/172 后照改：权限计数改为在 168 的 stats 探针里 `SET ROLE root` 逐条 savepoint 计数，不建函数、不改镜像，改 B 的线定为 90 道里 ≥5 道（Context 6）；去掉"待人定"的过时说法；集成测试夹具改照 `tests/test_postgres.py`，函数 SQL 单独成 `trial-write.sql`（Authority 加它和 `Dockerfile.db` 一行）；方案 A 的接缝测试只查文件，权限放服务器检查和集成测试，补 `REVOKE … FROM PUBLIC` 和 schema `USAGE`；数据源名 `database` 和 `tests/test_lsb_skill.py` 的叠层测试；网页表单运行同样带 `trial_write…` 键；和 169、172 的文件和小节分开；README 两条同步改；行号按 168 分支更新。
+- 2026-11-29（工单 agent，Context 6 权限计数）：
+  - **做了什么**：在 168 的 `livesqlbench-parity stats` 探针里加了属主角色计数，只出计数（`evals/livesqlbench_parity.py` 的 `owner_pass`、`owner_summary`、`gold_uses`）。
+    - 做法：每次在模板克隆出的新库上跑 preprocess，然后在开事务前给会话 `SET ROLE root`，再跑 `transaction_counts`，每条语句前一个 savepoint，最后整体回滚。
+    - 两遍：`owner` 照镜像现有授权跑；`owner_schema_create` 先给 root 每个 schema 的 USAGE 和 CREATE 再跑。
+    - 报出的数：每遍的 ok / 42501 / 25001 / other 语句数和题数；42501 按语句种类分；没测成的题数和原因（只有 SQLSTATE 或异常类名）；`role_lost`，即标准 SQL 自己离开了 root 角色的题数。
+    - 另外静态数 `sol_sql` 里出现 `current_user`/`session_user`/`SET ROLE`/`CALL` 的题数（`gate_uses_tasks`），以及加上 `current_role`/`RESET ROLE`/`SET SESSION AUTHORIZATION` 后的题数，还有 `tableowner` 分布。
+  - **`make check`**：通过，输出存在 `runs/make-check-170-r2.log`：ruff All checks passed；basedpyright 0 errors；pytest 4531 passed, 3 skipped, 92 deselected；web 测试全过。
+  - **单元测试**：`uv run pytest tests/test_lsb_trial_write.py tests/test_lsb_management.py -q` → 81 passed。用替身连接执行真实下发的探针脚本，不连库、不调模型。
+  - **请主会话跑**：push 本分支，`da-remote setup 186f857`，然后：
+    `da-remote start lsb-stats -- livesqlbench-parity stats --root ../da-benchmarks/livesqlbench --answers ../da-benchmarks/livesqlbench-answers.jsonl`
+    - 不依赖镜像改动。
+    - 现在每道题要克隆库、跑 3 遍，探针超时是 `CASE_TIMEOUT_SEC × 3`。
+  - **读数时要注意的三点**（审查提出，没改代码，由主会话定）：
+    1. 改 B 那条线"≥5 道在属主角色下有语句报权限不足"，按字面对应 `owner` 这一遍的 `tasks with 42501`。`owner_schema_create` 是附加信息：如果只有它低于 5，那等于问"方案 A 加 schema 授权还算不算 A"，这要主会话定。
+    2. `role_lost` 的题在离开角色之后的语句是以超级用户身份跑的，那些语句的 42501 没被数到。建议把 `role_lost` 题数也算进这条线。
+    3. `table owners` 的表数是按题累加的，同一个库被 N 道题共用就重复算 N 次。看属主是谁没问题，但这个数不是去重后的表数。
+  - **审查**：
+    - 第 1 轮 `da-review main`，3 条 P2 全修（f5d9c66），每条都加了修复前会失败的测试，已核实修复前 7 个失败：
+      - 标准 SQL 里的角色变化会被最后的 ROLLBACK 撤销：现在每条语句跑完都读一次角色。
+      - 去注释时把引号里的内容也当成了代码：现在按引号识别，跳过 literal 和带引号的名字里的 `--`、`/*`。
+      - 漏数了 PL/pgSQL 块里的 `CALL`。
+    - 第 2 轮 `eng:code-review main`（上下文干净的 Opus 子 agent），修了这些（186f857）：
+      - Standards 1：删掉为旧格式探针输出留的兼容写法，`probe_task` 直接读字段；168 测试里替身探针的输出补上两个新键。
+      - Spec 3：补上裸 `USER` 和 E-string 的识别。
+      - Spec 4：`after()` 挪出 try。
+      - Spec 5：超时随遍数放大。
+    - 第 2 轮没改的：
+      - Spec 1、2、6：见上面"读数时要注意的三点"。
+      - Standards 2（两个测试文件里 `Rows`/`Refused` 替身重复）：工单要求新测试放新文件，和 169、172 并行时少冲突，所以不合并。
+    - 两轮修复用满。
