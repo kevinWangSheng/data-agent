@@ -8,13 +8,13 @@
 - **依据**：决定全在 `.scratch/livesqlbench/decisions.md`（人逐项确认）；spec 与工单在 `.scratch/lsb-leaderboard/`（spec.md，工单 167–172）。只对这条线放开的规矩和保留的规矩在 decisions.md 开头。
 - **DEB、DAB 不重跑**：配置改版后快照守门测试 23 passed，旧成绩有效；LSB 的改动只在 LSB 的层文件里。
 - **派工顺序**：本地 main 已全部 push（`068c618`），直接并行派 167、168；之后 169（等 167、168）、170（等 167、168）、171（等 167）、172（等 168）。一律加 `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0`。
-- **人要做的**：① Full 的答案邮件已发（2026-11-29）；回信到了，把答案文件放到服务器 `../da-benchmarks/` 下（文件名由 168 约定）。② E0 开跑前给 DeepSeek 充值，总预算 ¥500（2026-11-29 余额 ¥28.46）。③ 最后的提交邮件由人发（主会话起草，队名和方法名人定）。
+- **人要做的**：① Full 的答案已到，已放到服务器（见下面"Base-Full 答案"）。② E0 开跑前给 DeepSeek 充值，总预算 ¥500（2026-11-29 余额 ¥28.46）。③ 最后的提交邮件由人发（主会话起草，队名和方法名人定）。
 - **实验**：Lite 270 × 3 逐步叠加 E0–E4（spec "实验"），每步约 $9.5；Full 600 × 3 约 $21。用到预算 80% 或单步超估算 30% 时停下报告。
 - **P0 已做**：旧留出集 120 题的失败归类结果在 decisions.md "P0 结果"，交给 171 写 Skill。
 - **170 已定**：写库凭据必须和 agent、沙箱隔离（人 2026-11-29 定）。机制用数据库里的 SECURITY DEFINER 函数（无口令）；170 写好权限计数后会停下交回，主会话在服务器上跑计数，推翻函数方案的前提就在 Comments 写"改 B"（服务容器），不再问人。AGENTS.md、ADR-0010 的规则文字已改。170 为 ready-for-agent，等 167、168。
 - **派工前先审工单**：spec 和 167–172 是子 agent 写的、改了两轮，本会话只抽查了开头。新会话派工前派一个上下文干净的只读子 agent 审 167、168：逐条核对 文件:行；找前几轮留下的过时说法；查 `evals/` 里读 `version` 事件 `config` 的地方（叠了层后它是最后一个层文件名，如 `sources`）：`evals/report.py:275-300` 合并要求同一 config，`evals/selection.py:152-171` 比较各报告的 config，`evals/attribute.py:440`、`evals/export.py:506,571`、`evals/dab.py:692` 也读它。
 - **P0 逐题报告**：本机 `runs/lsb-p0/`（`group-*.json`、`tasks.json`，不进 git），171 和 E4 用。
-- **Base-Full 答案邮件的标题** `[livesqlbench-base-full-v1 GT&Test Cases]`：2026-11-29 已对 HF 数据集卡原文核对无误（卡上写 30 分钟内自动回复）。人 2026-11-29 发出后 6 小时没收到回复，正在重发。收到的文件应是 `livesqlbench_base_full_v1_gt_kg_testcases_20260613.jsonl`（卡上写它取代 `_0904`），收到旧版要再要。没有答案不挡跑分和提交，只是本地算不出 Full 的分数（按 decisions.md 交第 1 次）。
+- **Base-Full 答案**：人 2026-11-30 收到 `livesqlbench_base_full_v1_gt_kg_testcases_20260613.jsonl`（卡上写的最新版）。2026-12-01 主会话已放到服务器 `../da-benchmarks/livesqlbench-full-answers.jsonl`（168 约定的位置，权限 600）：600 行，sha256 `95f61859…a636413b` 和本机一致；去掉清单的 `lsb-` 前缀后，id 和 `evals/lsb-leaderboard.json` 的 holdout 600 个完全相同；189 道管理题，412 道没有测试用例（411 道查询题用标准 SQL 判分，外加上游 #14 的 `insider_trading_M_7`）。服务器上还没有 `livesqlbench-full/` 目录，所以 Full 的数据和任务还没准备。下一步由执行会话照 168 最后一条 Comment 做：查磁盘，`benchmarks`，再 `check`。不要在 Lite 实验运行中途重跑 `benchmarks`。
 - **服务器**：本会话在 `/tmp` 留的 `lsb-ho-nv.*`、`lsb-assets.*` 已删。
 
 > 旧状态（2026-11-29 下午）：product-config、cloud-deploy、settings 工单全部合入，见"2026-11-29 编排结果"。以下为旧状态——（2026-11-27 夜）：派工已开始，见"2026-11-27 夜 编排交接"。以下为晚间状态：两条线。① LiveSQLBench 诊断（D1、D4 做完，D2/D3 暂停，待对齐）。② 产品配置 + 云端部署 + 设置界面：ADR-0011、ADR-0012，三份 spec（product-config、cloud-deploy、settings），工单 140–162 都已建好、对齐完，**到可以派工为止**；140、142、152 已开 PR 未合并。下一个会话从派工开始。详见"2026-11-27 交接"。**
