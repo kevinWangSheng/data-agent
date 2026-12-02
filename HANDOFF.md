@@ -242,3 +242,9 @@ Harbor = Terminal-Bench 团队的容器化 agent 评测框架（Apache-2.0，`uv
 | E1 | + trial-write | 50.4 ± 0.8 | 41.1 | 68.9 | $10.74 | `runs/lsb-e1`，`ce7656f`，readiness clean |
 
 对 E0 按题配对 bootstrap（95%）：total +0.5 [-1.9, +2.8]（`evals compare` 同值）；query -0.6 [-3.5, +2.4]；management +2.6 [-0.7, +6.3]；都不显著。照保留规则（点估计变高、没有某类明显变差）**保留 trial-write**。
+
+| 步 | 层 | 总分 | query | management | 计费 | 运行 |
+|---|---|---:|---:|---:|---:|---|
+| E2 | + skill | 56.9 ± 0.7（461/810） | 51.5 | 67.8 | $10.23 | `runs/lsb-e2`，`ce7656f`，infra 0，readiness clean；`--budget 12.5`（余额不够 15.5），计费过了 80% 线但 810 个 trial 都跑完 |
+
+对 E1 按题配对 bootstrap（95%）：total +6.5 [+3.5, +9.9] **显著**（`evals compare` 同值）；query +10.4 [+6.1, +14.8] **显著**；management -1.1 [-4.8, +2.2] 不显著。**保留 skill**。
