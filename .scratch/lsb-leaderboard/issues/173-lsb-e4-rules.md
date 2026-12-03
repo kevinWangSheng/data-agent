@@ -1,10 +1,10 @@
 # 173 — LSB 冲榜：E4 规则（查询题 6 条、管理题 2 条）写进 LSB Skill
 
-Status: ready-for-agent
+Status: done
 Blocked by: 171
 Spec: ../spec.md
-Claimed by: —
-Branch: —
+Claimed by: claude (worktree 173-lsb-e4-rules)
+Branch: worktree-173-lsb-e4-rules
 
 ## Goal
 
@@ -61,12 +61,44 @@ LSB Skill（`evals/profiles/livesqlbench/skills/livesqlbench/SKILL.md`）加上 
 
 ## Ledger
 
-- Attempts: 0
-- Review rounds: 0
+- Attempts: 1
+- Review rounds: 1
 - Model spend: $0
-- Outcome: —
+- Outcome: Skill has 2 sections and the 8 E4 rules, 72 lines; `make check` green; ready for the E4 run (Lite 270 × 3, compared per task with E3)
 - Human review minutes: —
 
 ## Comments
 
 - 2026-12-02（主会话建票）：依据 E3 失败分析（查询题 254 个失败 trial / 96 题，管理题 88 / 32 题；约 63% 的查询失败是标准答案的问题，规则修不了）。人看过主会话给的 8 条清单（上限约 40–60 个 trial，未用真实运行验证），回复"do the issue flow"。
+- **2026-12-02 (ticket agent, branch `worktree-173-lsb-e4-rules`, commits `ab16e36`, `21e30a7`)**
+  - **What changed:**
+    - The Skill now has a short title paragraph and two sections: `## Query-result tasks` and `## Tasks that create objects or change data`.
+    - The first paragraph names both kinds of task. The `description` covers SELECT tasks and tasks that create tables, views or functions or change data.
+    - "These rules win", the no-`COALESCE`/`NULLS LAST` sentence and "Run the final SQL exactly…" sit only in the query section.
+    - Q2 replaces the old ID rule and keeps the "associated X → name column" part. Q3 is merged into the "knowledge base exactly" rule. The floating-point part of Q6 is merged with the `ROUND` rule.
+    - All of 171's P0 rules are still there.
+    - No database, table, column, task id or number was added.
+  - **Length:** `wc -l SKILL.md` gives 72 lines including the header (limit 80). The full text is at `evals/profiles/livesqlbench/skills/livesqlbench/SKILL.md` in `21e30a7`.
+  - **Test changes** (`tests/test_lsb_skill.py`), limited to the Acceptance list:
+    - The line limit goes from 60 to 80.
+    - The first-paragraph test now checks that both kinds of task are named.
+    - The no-modifying-statements test now checks only the query section.
+    - New phrase checks for Q1–Q6 and M1–M2.
+    - The P0 phrase table did not need changes: the rewrites kept its phrases.
+    - The anti-leak test and the two stopped-run tests are unchanged.
+  - **Tests were red before the Skill was written:** 10 failed, 17 passed. After the Skill was written: 27 passed.
+  - **`make check`** on `21e30a7`: pytest `4645 passed, 3 skipped, 112 deselected`; web `Test Files 38 passed`, `Tests 511 passed`; exit code 0. Log: `runs/173-make-check-2.log` in the worktree. That run includes the snapshot acceptance tests in `tests/acceptance/test_config_snapshot.py`.
+    - An earlier run had one failure (the Q2 phrase check) because I edited the files while it was running. The rerun above was on the committed HEAD with nothing being edited.
+  - **Stopped runs and anti-leak:** `uv run pytest tests/test_lsb_skill.py -k "stopped or reminder or names_no_database"` gives `3 passed`.
+  - **Review** (`eng:code-review main`, one round, Standards and Spec agents on Opus). No hard violations and no missing requirements. Fixed in `21e30a7`:
+    - The ID rule no longer starts with "of the listed rows", so the P0 rule is general again. The listed rows are now part of the "table that stores the listed rows" wording.
+    - Q3 now says outright not to use the stored derived column.
+    - The Q6 phrase check was too weak: `"native type"` also matched the older date rule. It now checks `"floating-point values in their native type"`.
+  - **Review points left unfixed, with reasons:**
+    - Q4's `/3.0` and Q6's "keep floats native" can conflict. In PostgreSQL `3.0` is a `numeric` literal. The human chose both rules and the ticket gives `/3.0` as the example, so I wrote both as given. Worth watching in E4.
+    - The review thought M1 (no new aliases), M2 (JSON keys at the top level) and "no `ORDER BY` inside `json_agg`/`string_agg`" may mainly protect against an exact-match grader. The human approved all 8 rules on 2026-12-02, and the spec allows them for the LSB-only Skill.
+    - The E4 phrase test repeats the P0 test's body (3 lines). The ticket asks for an added check, and merging the two tables would go beyond the listed test changes.
+    - The phrase checks search the whole Skill, not each section, the same way the existing P0 test does.
+    - M1's "In outputs" keeps the ticket's own wording.
+    - The module docstring still says only "Ticket 171". Changing it would go beyond the listed test changes.
+- 2026-12-02（主会话）：PR #177 CI 绿（两次 check 均 pass），按 spec "放开与保留的规矩" 只做一道审查，squash 合入 `25c83c0`。E4 运行（Lite 270 × 3，和 E3 按题配对）由主会话随后跑，结果记进 HANDOFF。
