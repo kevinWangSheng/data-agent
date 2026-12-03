@@ -248,3 +248,9 @@ Harbor = Terminal-Bench 团队的容器化 agent 评测框架（Apache-2.0，`uv
 | E2 | + skill | 56.9 ± 0.7（461/810） | 51.5 | 67.8 | $10.23 | `runs/lsb-e2`，`ce7656f`，infra 0，readiness clean；`--budget 12.5`（余额不够 15.5），计费过了 80% 线但 810 个 trial 都跑完 |
 
 对 E1 按题配对 bootstrap（95%）：total +6.5 [+3.5, +9.9] **显著**（`evals compare` 同值）；query +10.4 [+6.1, +14.8] **显著**；management -1.1 [-4.8, +2.2] 不显著。**保留 skill**。
+
+| 步 | 层 | 总分 | query | management | 计费 | 运行 |
+|---|---|---:|---:|---:|---:|---|
+| E3 | + docs-in-prompt | 57.8 ± 0.7（468/810） | 53.0 | 67.4 | $10.40 | `runs/lsb-e3`，`ce7656f`，infra 0，readiness clean |
+
+对 E2 按题配对 bootstrap（95%）：total +0.9 [-1.4, +3.1]（`evals compare` 同值）；query +1.5 [-1.1, +4.1]；management -0.4 [-4.4, +3.3]；都不显著。照保留规则**保留 docs-in-prompt**。E0–E3 合计计费 $41.11。下一步 E4（管理题规则）照 spec 读 E1–E3 管理题失败轨迹后另开工单。
