@@ -64,21 +64,32 @@ def last_paragraph(prompt: str) -> str:
 
 def test_the_skill_is_short_and_has_a_name_and_description():
     text = skill_text()
-    assert len(text.splitlines()) <= 60
+    assert len(text.splitlines()) <= 80
     fields = front_matter(text)
     assert fields.get("name") == LSB_SKILL
     assert fields.get("description")
     assert "placeholder" not in text.lower()
 
 
-def test_the_first_paragraph_limits_the_skill_to_query_results():
+QUERY_HEADING = "## Query-result tasks"
+MANAGEMENT_HEADING = "## Tasks that create objects or change data"
+
+
+def query_section(text: str) -> str:
+    """The query-result section: from its heading to the management section's heading."""
+    start = text.index(QUERY_HEADING)
+    return text[start : text.index(MANAGEMENT_HEADING, start)]
+
+
+def test_the_first_paragraph_names_both_kinds_of_task():
     first = " ".join(body_paragraphs(skill_text())[0].split())
     assert "result of a query" in first and "SELECT" in first
+    assert "create objects" in first and "change data" in first
 
 
-def test_the_skill_has_no_rule_for_modifying_statements():
+def test_the_query_section_has_no_rule_for_modifying_statements():
     words = r"\b(INSERT|UPDATE|DELETE|MERGE|ALTER|DROP|CREATE|TRUNCATE|GRANT|COMMIT|ROLLBACK)\b"
-    assert not re.findall(words, skill_text(), flags=re.I)
+    assert not re.findall(words, query_section(skill_text()), flags=re.I)
 
 
 @pytest.mark.parametrize(
@@ -99,6 +110,50 @@ def test_the_skill_has_no_rule_for_modifying_statements():
     ],
 )
 def test_each_p0_rule_is_in_the_skill(rule: str, phrases: list[str]):
+    text = " ".join(skill_text().lower().split())
+    missing = [p for p in phrases if p not in text]
+    assert not missing, f"{rule}: {missing}"
+
+
+@pytest.mark.parametrize(
+    "rule, phrases",
+    [
+        (
+            "Q1 join on declared keys",
+            ["foreign key", "surrogate id", "second equality key", "child table"],
+        ),
+        (
+            "Q2 ID from the table storing the rows",
+            ["table that stores the listed rows", "display id"],
+        ),
+        ("Q3 formula from base columns", ["base columns", "stored derived column"]),
+        (
+            "Q4 values as computed",
+            ["`percent_rank()`", "by 100", "`trim`", "`string_agg`", "decimal literal"],
+        ),
+        ("Q5 window by owning entity", ["`lag`", "`lead`", "`partition by`", "owns the rows"]),
+        (
+            "Q6 small conventions",
+            [
+                "stated bounds",
+                "`else`",
+                "natural log",
+                "`ln`",
+                "base 10",
+                "event timestamp",
+                "every condition of that definition",
+                "floating-point values in their native type",
+                "final two-argument `round`",
+            ],
+        ),
+        (
+            "M1 names",
+            ["exactly as given", "column names", "snake_case", "full concept", "abbreviat"],
+        ),
+        ("M2 new JSON keys at the top level", ["json column", "top level", "path"]),
+    ],
+)
+def test_each_e4_rule_is_in_the_skill(rule: str, phrases: list[str]):
     text = " ".join(skill_text().lower().split())
     missing = [p for p in phrases if p not in text]
     assert not missing, f"{rule}: {missing}"
