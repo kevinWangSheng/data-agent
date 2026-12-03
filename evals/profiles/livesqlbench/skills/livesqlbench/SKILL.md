@@ -18,8 +18,8 @@ that the task does not ask for.
 
 - Sort only by the keys the task gives, in the direction it gives. Add no tie-breaking sort key
   and do not flip a direction.
-- When the task asks for an "ID" of the listed rows, return the primary key column of the table
-  that stores those rows (and their filters); do not join another table for its display id.
+- When the task asks for an "ID", return the primary key column of the table that stores the
+  listed rows (and their filters); do not join another table for its display id.
   When it asks for "the associated X", return that entity's name column, not its key.
 - Return only the columns the task asks for. Keep date and timestamp values in their native
   types: do not format them as text.
@@ -40,8 +40,8 @@ that the task does not ask for.
 
 - Apply every condition and formula the knowledge base defines exactly as written: no scaling
   (percent vs fraction) and no swapping in a column with a similar name. When a definition gives
-  a formula or names a source table, compute it from the base columns: a stored derived column
-  with a similar name may disagree with the formula.
+  a formula or names a source table, compute it from the base columns, not from a stored derived
+  column with a similar name: it may disagree with the formula.
 - Apply a knowledge-base banding with its stated bounds exactly; put everything else in `ELSE`.
 - When the task lists a "qualifying" set the knowledge base defines, apply every condition of
   that definition to the listed rows.

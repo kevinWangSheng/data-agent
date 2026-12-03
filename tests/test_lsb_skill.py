@@ -122,7 +122,10 @@ def test_each_p0_rule_is_in_the_skill(rule: str, phrases: list[str]):
             "Q1 join on declared keys",
             ["foreign key", "surrogate id", "second equality key", "child table"],
         ),
-        ("Q2 ID from the table storing the rows", ["table that stores those rows", "display id"]),
+        (
+            "Q2 ID from the table storing the rows",
+            ["table that stores the listed rows", "display id"],
+        ),
         ("Q3 formula from base columns", ["base columns", "stored derived column"]),
         (
             "Q4 values as computed",
@@ -139,7 +142,7 @@ def test_each_p0_rule_is_in_the_skill(rule: str, phrases: list[str]):
                 "base 10",
                 "event timestamp",
                 "every condition of that definition",
-                "native type",
+                "floating-point values in their native type",
                 "final two-argument `round`",
             ],
         ),
