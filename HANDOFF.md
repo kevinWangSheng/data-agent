@@ -260,3 +260,5 @@ Harbor = Terminal-Bench 团队的容器化 agent 评测框架（Apache-2.0，`uv
 | E4 | + E4 规则（LSB Skill，工单 173） | 58.4 ± 0.7（473/810） | 53.5 | 68.1 | $10.86 | `runs/lsb-e4`，`25c83c0`，infra 0，readiness clean；没有新层文件，改的是 `lsb/skill.toml` 引用的 Skill；先因余额不足预检拒跑一次，充值后跑完，中途没停 |
 
 对 E3 按题配对 bootstrap（95%）：total +0.6 [-1.4, +2.7]（`evals compare` 同值）；query +0.6 [-1.7, +3.0]；management +0.7 [-3.0, +4.8]；都不显著。照保留规则**保留 E4 规则**。E0–E4 合计计费 $51.97。下一步照 spec "实验"：E5 可选（人定），之后 Full 600 × 3 一次。
+
+人 2026-12-03 定：跳过 E5；总预算从 ¥500 提到 ¥650（约 $89），因为按 E4 实价（$0.0134/trial）Full 约 $24，原预算不够；Full 单步停止线 $31.2（估算 +30%）。Full 用 `25c83c0`（E4 的定稿配置）。
