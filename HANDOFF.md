@@ -253,4 +253,10 @@ Harbor = Terminal-Bench 团队的容器化 agent 评测框架（Apache-2.0，`uv
 |---|---|---:|---:|---:|---:|---|
 | E3 | + docs-in-prompt | 57.8 ± 0.7（468/810） | 53.0 | 67.4 | $10.40 | `runs/lsb-e3`，`ce7656f`，infra 0，readiness clean |
 
-对 E2 按题配对 bootstrap（95%）：total +0.9 [-1.4, +3.1]（`evals compare` 同值）；query +1.5 [-1.1, +4.1]；management -0.4 [-4.4, +3.3]；都不显著。照保留规则**保留 docs-in-prompt**。E0–E3 合计计费 $41.11。下一步 E4（管理题规则）照 spec 读 E1–E3 管理题失败轨迹后另开工单。
+对 E2 按题配对 bootstrap（95%）：total +0.9 [-1.4, +3.1]（`evals compare` 同值）；query +1.5 [-1.1, +4.1]；management -0.4 [-4.4, +3.3]；都不显著。照保留规则**保留 docs-in-prompt**。E0–E3 合计计费 $41.11。
+
+| 步 | 层 | 总分 | query | management | 计费 | 运行 |
+|---|---|---:|---:|---:|---:|---|
+| E4 | + E4 规则（LSB Skill，工单 173） | 58.4 ± 0.7（473/810） | 53.5 | 68.1 | $10.86 | `runs/lsb-e4`，`25c83c0`，infra 0，readiness clean；没有新层文件，改的是 `lsb/skill.toml` 引用的 Skill；先因余额不足预检拒跑一次，充值后跑完，中途没停 |
+
+对 E3 按题配对 bootstrap（95%）：total +0.6 [-1.4, +2.7]（`evals compare` 同值）；query +0.6 [-1.7, +3.0]；management +0.7 [-3.0, +4.8]；都不显著。照保留规则**保留 E4 规则**。E0–E4 合计计费 $51.97。下一步照 spec "实验"：E5 可选（人定），之后 Full 600 × 3 一次。
