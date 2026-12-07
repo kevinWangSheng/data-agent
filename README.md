@@ -18,11 +18,11 @@ step and shows the evaluation results. It is read-only and cannot start a run.
 |---|---|---|---|---|
 | [data-eng-bench](https://github.com/Snowflake-Labs/data-eng-bench) (103 dbt tasks) | 64.1% ± 1.6 accuracy, pass@3 0.748 | 103 tasks × 3 | $15.16 | [PR #20](https://github.com/Snowflake-Labs/data-eng-bench/pull/20), open |
 | [DataAgentBench](https://github.com/ucbepic/DataAgentBench) (54 queries, 12 datasets) | 0.7421 Pass@1 (blind run), with the benchmark's official hints | 54 queries × 5 | $5.16 | [PR #144](https://github.com/ucbepic/DataAgentBench/pull/144), open |
-| [LiveSQLBench](https://livesqlbench.ai) Base-Full v1 (600 tasks: 411 SELECT, 189 management) | 40.7% ± 0.8 (mean of 3 runs: 39.8 / 41.5 / 40.7) | 600 tasks × 3 | $29.62 | run 2 (41.5), submission pending |
+| [LiveSQLBench](https://livesqlbench.ai) Base-Full v1 (600 tasks: 411 SELECT, 189 management) | 40.7% ± 0.8 (mean of 3 runs: 39.8 / 41.5 / 40.7) | 600 tasks × 3 | $29.62 | run 2 (41.5) submitted 2026-12-06, pending listing |
 
 All three scores are local runs graded by each benchmark's own scripts (for LiveSQLBench, a port
-of its official evaluator). None of the three numbers is on a leaderboard yet: the first two
-submissions are waiting for the maintainers, and the LiveSQLBench one is being sent. A run of one task is called a trial
+of its official evaluator). None of the three numbers is on a leaderboard yet: all three
+submissions are waiting for the maintainers. A run of one task is called a trial
 below.
 
 - **data-eng-bench**: run with the `no-verifiers` config (see below). By difficulty, easy 100% (3 tasks), medium 70.9%, hard 57.8%, very hard 45.8%.
@@ -39,8 +39,8 @@ below.
   Base-Lite first (the development set, see [below](#what-the-ablation-shows)), then Base-Full was
   run 3 times, all 600 tasks each time; only aggregate scores were looked at on Base-Full. Percent
   of tasks correct per run: overall 39.8 / 41.5 / 40.7, SELECT 35.3 / 36.5 / 36.0, management
-  49.7 / 52.4 / 50.8; the mean is 40.7% ± 0.8 (sd). The best run, run 2 (41.5), is being submitted to
-  the leaderboard as team "shenghui", method "sh-da"; it is not listed yet, so the mean is the
+  49.7 / 52.4 / 50.8; the mean is 40.7% ± 0.8 (sd). The best run, run 2 (41.5), was submitted to
+  the leaderboard on 2026-12-06 as team "shenghui", method "sh-da"; it is not listed yet, so the mean is the
   number to compare. The cost
   is $29.62 billed for 1,800 trials (about $0.016 a trial, mostly at DeepSeek's off-peak half price;
   about $0.032 a trial at list price). For context, on 2026-12-06 the official leaderboard's 4th
