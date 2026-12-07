@@ -27,6 +27,7 @@
 - **product-config、cloud-deploy、settings 三条线的工单全部 done**：141、143–149、151、153–155、157–166（156 wontfix）。PR #149–#170 都已 squash 合并，worktree 和分支已删；main 与 origin 一致。
 - **主会话代人定的事**记在 `.scratch/product-config/decisions.md` 末尾"主会话定"1–22（人可推翻）；"145 实测后定"1–4 是人定的。
 - **后续清单**（排在后面）：`decisions.md` 的"后续"一节和"主会话定"第 8、10、22 条、第 7 条（是否总是 strict 要改 141 的验收测试，归对齐会话）、第 18 条（多 Slack 工作区的 Sign in with Slack）。
+- **收尾（2026-12-07）**：本地只剩 main 和未合并分支 `perf/lsb-tail`（`57b78de`：LSB sources 层把 `sandbox_exec` 限到 60 秒、删没用的 `model_entries`，无 PR，worktree 已删）；进后续，下次跑 LSB（如申请 Verified）时再定合不合。GitHub 上已合并 PR 的 26 个 `worktree-*` 分支已删。服务器：删了 `/tmp` 里 4.2 GB 的 `data-agent-*` 临时目录和临时脚本、`~/lsbq`、旧检出 `~/data-agent-t100-main`（它的 `runs/t100-main-dev-full` 移进了 `~/data-agent/runs/`），清了 5.5 GB 构建缓存，空闲 33 → 40 GB；LSB 当前镜像（tag `48dd1fa3812a`）、DAB 数据库容器和 `da-benchmarks/` 都保留。服务器仓库停在 `25c83c0`（detached）。
 - **IM 只做 Slack**（人 2026-12-06 定）：Telegram（132）、Discord（133）的真实平台验收和 161 第 5 条暂缓，进后续；132、133、137 改 done。Slack 机器人 11-25 已真实验收（131），算做完；之后加的 137 Slack 部分、159 登录、161 第 1–4 条归入下面"部署后的真实检查"，部署时一起做。
 - **只能部署后做的真实检查**：真实 Slack 应用的登录（159）、IM 的 `!configure`/公告/线程覆盖/运行链接（161）、设置页（160）、会话可见性（162）、私有 git 仓库加令牌（154）。步骤在各工单最后的 Comments。
 - **并发**：本机一次 2 个工单 agent，内存够时 3 个；要 Docker、集成测试、真实运行的检查在服务器上做（`scripts/da-remote`，仓库里的那份）。
