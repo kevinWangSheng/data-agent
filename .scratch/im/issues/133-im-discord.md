@@ -1,6 +1,6 @@
 # 133 — IM 入口：Discord 实现（discord.py，gateway）
 
-Status: in-review
+Status: done
 Blocked by: 131（done）
 Spec: ../spec.md
 Claimed by: Claude Code (Opus 5.5), 2026-11-25
@@ -282,3 +282,4 @@ Branch: worktree-133-im-discord
   - `da-review`（`runs/133-fake/da-review-r4.log`）1 个新 P2，按退回条件未修，已对照代码核实：interaction callback 超时时 aiohttp 抛 `ConnectionTimeoutError(f"Connection timeout to host {req.url}")`（`aiohttp/client.py:858-859`），URL 带 interaction token；异常经 `handle_interaction`/`handle_new` 传出，由 `discord.client`（`client.py:582`，`_log.exception`）和 `app_commands.tree`（`tree.py:819`，`exc_info=error`）记下。这两个 logger 没挂过滤器，过滤器也只改 `getMessage()`，不改 traceback。仍是短期 interaction token，不是 bot token。可能的修法：两个 logger 也挂过滤器，并脱敏 `exc_info`/`exc_text`，配一个 callback 超时的测试。
 - 2026-11-25（主会话，人定）：traceback 里的 interaction token 不在本工单修，写进 137 的第 4 条和验收标准；本工单开 PR。
 - 2026-11-25（主会话）：PR #141 CI 绿。Codex 唯一意见（P1，`discord_bot.py:143`：过滤器只改 `getMessage()`，异常 traceback 和 `discord.client` logger 里仍有 interaction token，callback 超时时出现）就是人已定放进 137 第 4 条的那一项，不是新问题，不退回。已 squash 合并为 main `747cdcf`。Status 保持 `in-review`，等人建好 Discord app 后主会话在 worktree `.claude/worktrees/133-im-discord` 做真实验收（照 131、132 先例）。
+- 2026-12-06（主会话）：人定 IM 只做 Slack，Telegram、Discord 暂缓。代码已在 main（squash 合入），Status 改 `done`；Discord 的真实平台验收进后续清单（HANDOFF"后续"），要做时照本工单 Comments 的步骤。

@@ -1,6 +1,6 @@
 # 132 — IM 入口：Telegram 实现（aiogram，长轮询）
 
-Status: in-review
+Status: done
 Blocked by: 131（done）
 Spec: ../spec.md
 Claimed by: claude (worktree 132-im-telegram)
@@ -242,3 +242,4 @@ Branch: worktree-132-im-telegram
   - 已知限制（超出本工单 Authority，待人定是否开后续工单）：`format.py:62` 的 `is_fence` 仍把同一行的 ```x``` 当栅栏，Slack 的 `to_mrkdwn` 同样（工作中看到，没跑）。审查跑过确认 `format.py` 里两个影响，都不丢文字：`tables_to_code` 不把这种行之后的管道表格转成等宽块；`split_message` 对被拆分的长回答，后面每块重复这一行，除最后一块外都以空代码块结尾。
 - 2026-11-25（主会话）：PR #139 CI 绿；第 1 轮 Codex P2（同一行三反引号行内代码被当栅栏）已退回并修好（`45600d0`、`f348197`）；Codex 对 `f348197` 复审无意见（👍）。已 squash 合并为 main `65631e5`。Status 保持 `in-review`，等人建好 bot 后主会话在 worktree `.claude/worktrees/132-im-telegram` 做真实验收（照 131 先例，验收后再标 done、清理 worktree）。
 - 2026-11-25（主会话，人定"照上游"）：待人定的点 1（`/start`）归 137，当平台 ping 不交给 agent；点 2（停机期间的更新）保持现状、启动后照常处理；`format.py`/Slack 同一行三反引号的已知限制归 137。依据见 spec "会话映射" Update 2026-11-25 晚。
+- 2026-12-06（主会话）：人定 IM 只做 Slack，Telegram、Discord 暂缓。代码已在 main（squash 合入），Status 改 `done`；Telegram 的真实平台验收进后续清单（HANDOFF"后续"），要做时照本工单 Comments 的步骤。

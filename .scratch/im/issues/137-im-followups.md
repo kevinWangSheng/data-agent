@@ -1,6 +1,6 @@
 # 137 — IM 跟进：`/new` 后线程免 @、Telegram `/start`、同一行的三反引号代码、Discord 异常里的 interaction token
 
-Status: in-review
+Status: done
 Blocked by: —（原 133；133 代码已合入 main `747cdcf`，只差真实验收，不阻塞本工单）
 Spec: ../spec.md
 Claimed by: claude (worktree 137-im-followups)
@@ -86,3 +86,4 @@ Status `ready-for-human`，Comment 写明试了什么、哪里失败、分支名
   - 已知限制：Slack 里四反引号块中间的裸 ``` 行显示时会提前结束代码块（mrkdwn 没有转义）；`format.py` 和 Telegram 都对。
 - 2026-11-25（主会话）：工单 agent 留下的两处小尾巴在本分支补了 `4a9dbf6`：`discord_bot.py` 模块 docstring 里"`/new` 后要再 @"改成和第 1 条一致；README Telegram 一节写明名单外的人点 Start 也不回复、发别的消息才看到自己的 user id（照 Hermes，属"照上游"已定）。
 - 2026-11-25（主会话）：PR #142 CI 绿，Codex 对 `4a9dbf6` 无意见（👍）。已 squash 合并为 main。Status 保持 `in-review`，与 132、133 一起等人建好 bot/app 后的真实验收（另看：线程里 `/new` 后不 @ 也回答；Telegram 点 Start 不回复）。
+- 2026-12-06（主会话）：人定 IM 只做 Slack，Telegram、Discord 暂缓。代码已在 main（squash 合入），Status 改 `done`；Slack 部分（线程里 `/new` 后不 @ 也回答、同一行三反引号代码）并进 Slack 真实验收；Telegram 点 Start 不回复进后续清单。
