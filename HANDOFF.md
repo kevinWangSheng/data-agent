@@ -278,5 +278,5 @@ Harbor = Terminal-Bench 团队的容器化 agent 评测框架（Apache-2.0，`uv
 
 - 汇总 732/1800；pass@2 0.443、pass@3 0.463。计费 $29.62（原价 $58.42，1778/1802 个事件文件在非峰时）；infra 3 个已重跑；readiness clean；中途没停。全项目合计约 $81.6（¥650 内）。
 - 提交：照决定 22 交汇总最好的一次 = **第 2 次**。本机 `runs/lsb-full/submission/attempt-{1,2,3}.jsonl.gz`（没打开）。导出报 pred.json 缺 10、修复 1（3 次合计）。
-- 服务器剩余磁盘 17 GB，低于 `check` 的 20 GB 下限，下次运行前要清。
+- 服务器磁盘 2026-12-06 已清到 33 GB 空闲（删了 LSB 旧镜像 tag `ae9b0990638c`、`65fdda0d463b`、`65309ca13587` 和全部未用的构建缓存；当前 tag `48dd1fa3812a` 保留）。
 - 提交：人 2026-12-06 发出邮件（队名 shenghui，方法名 sh-da，附第 2 次；草稿在本机 `runs/lsb-full/submission-email.md`）。README 已写 3 次分数和均值（`7ff2c25`）。等上榜后把 README 的 "pending listing" 换成榜单链接；Verified 以后再申请。
