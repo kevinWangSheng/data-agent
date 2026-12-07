@@ -18,9 +18,11 @@ step and shows the evaluation results. It is read-only and cannot start a run.
 |---|---|---|---|---|
 | [data-eng-bench](https://github.com/Snowflake-Labs/data-eng-bench) (103 dbt tasks) | 64.1% ± 1.6 accuracy, pass@3 0.748 | 103 tasks × 3 | $15.16 | [PR #20](https://github.com/Snowflake-Labs/data-eng-bench/pull/20), open |
 | [DataAgentBench](https://github.com/ucbepic/DataAgentBench) (54 queries, 12 datasets) | 0.7421 Pass@1 (blind run), with the benchmark's official hints | 54 queries × 5 | $5.16 | [PR #144](https://github.com/ucbepic/DataAgentBench/pull/144), open |
+| [LiveSQLBench](https://livesqlbench.ai) Base-Full v1 (600 tasks: 411 SELECT, 189 management) | 40.7% ± 0.8 (mean of 3 runs: 39.8 / 41.5 / 40.7) | 600 tasks × 3 | $29.62 | run 2 (41.5), submission pending |
 
-Both scores are local runs graded by each benchmark's own scripts. Both submissions are waiting for
-the maintainers, so neither number is on a leaderboard yet. A run of one task is called a trial
+All three scores are local runs graded by each benchmark's own scripts (for LiveSQLBench, a port
+of its official evaluator). None of the three numbers is on a leaderboard yet: the first two
+submissions are waiting for the maintainers, and the LiveSQLBench one is being sent. A run of one task is called a trial
 below.
 
 - **data-eng-bench**: run with the `no-verifiers` config (see below). By difficulty, easy 100% (3 tasks), medium 70.9%, hard 57.8%, very hard 45.8%.
@@ -33,6 +35,16 @@ below.
   are reported here and in the [evaluation report](docs/report.md) but not submitted. The cost is
   for the submitted config. The 270 trajectories are in the
   [release](https://github.com/kevinWangSheng/data-agent/releases/tag/dab-submission-2026-11-13).
+- **LiveSQLBench**: only `deepseek-flash`, on commit `25c83c0`. The config was fixed on
+  Base-Lite first (the development set, see [below](#what-the-ablation-shows)), then Base-Full was
+  run 3 times, all 600 tasks each time; only aggregate scores were looked at on Base-Full. Percent
+  of tasks correct per run: overall 39.8 / 41.5 / 40.7, SELECT 35.3 / 36.5 / 36.0, management
+  49.7 / 52.4 / 50.8; the mean is 40.7% ± 0.8 (sd). The best run, run 2 (41.5), is being submitted to
+  the leaderboard as team "shenghui", method "sh-da"; it is not listed yet, so the mean is the
+  number to compare. The cost
+  is $29.62 billed for 1,800 trials (about $0.016 a trial, mostly at DeepSeek's off-peak half price;
+  about $0.032 a trial at list price). For context, on 2026-12-06 the official leaderboard's 4th
+  and 5th entries were 42.83 and 41.33.
 - **Your own Postgres and dbt project**: on dbt Labs' `jaffle_shop` with a local Postgres, 7 cases
   (3 questions, 2 dbt changes, 2 direct-write requests that must be refused) passed 7/7 on commit
   `71a5bcc` for $0.14 (`python -m evals jaffle`; details in the
@@ -465,6 +477,23 @@ What the data does support:
 The held-out tasks were sampled in advance, and their per-task failures were never used during
 development. Skills were only changed from failures on the development set.
 
+On LiveSQLBench the layers were added one at a time on Base-Lite (270 tasks × 3, the development
+set), and each step was compared with the previous one (paired per-task bootstrap, 95% interval):
+
+| Step | Overall | SELECT | Management | vs previous step |
+|---|---|---|---|---|
+| E0 data source with docs | 49.9 | 41.7 | 66.3 | |
+| E1 + trial writes | 50.4 | 41.1 | 68.9 | +0.5 [−1.9, +2.8] |
+| E2 + LiveSQLBench Skill | 56.9 | 51.5 | 67.8 | +6.5 [+3.5, +9.9] |
+| E3 + docs in the prompt | 57.8 | 53.0 | 67.4 | +0.9 [−1.4, +3.1] |
+| E4 + more Skill rules | 58.4 | 53.5 | 68.1 | +0.6 [−1.4, +2.7] |
+
+Only E2 is significant. A step was kept when its point estimate was higher and no category was
+clearly worse, so E1, E3 and E4 stayed in without evidence that they help. The Skill rules were
+written from Base-Lite failure trajectories; they are general rules with nothing about a specific
+task. E4 is the config run on Base-Full. No baseline was run on Base-Full, so how much the layers
+add there is not measured.
+
 ## Reproducing the evaluations
 
 The evaluation code is in [`evals/`](evals/): sampling, batch runs through
@@ -482,12 +511,32 @@ uv run python -m evals dab --help      # DataAgentBench queries
 The runs above used one 6-core, 8 GB Linux server with Docker, three data-eng-bench trials at a time (DataAgentBench ran four datasets in parallel). All formal
 evaluation runs together cost about $106 in API fees. The full results, costs and failure attribution
 are in the [evaluation report](docs/report.md); the run-by-run record, including what went wrong, is
-in [`docs/adr/0008-change-acceptance.md`](docs/adr/0008-change-acceptance.md).
+in [`docs/adr/0008-change-acceptance.md`](docs/adr/0008-change-acceptance.md). The LiveSQLBench runs
+(Base-Lite E0–E4 and Base-Full) cost about $82.
+
+LiveSQLBench uses the same `ablate`, with the task list `evals/lsb-leaderboard.json` (`dev` is
+Base-Lite, `holdout` is Base-Full) and one `--layer` file per step from
+`evals/profiles/layers/lsb/`. Building the tasks needs the gold answers, which the benchmark hands
+out on request; setup is in [docs/setup.md](docs/setup.md#livesqlbench-管理题与-full工单-168).
+
+```bash
+L=evals/profiles/layers/lsb
+# E4 on Base-Lite. E0–E2 drop layers from the end; E3 is these four layers on commit ce7656f
+uv run python -m evals ablate --benchmark livesqlbench --tasks-dir <Lite tasks> \
+  --manifest evals/lsb-leaderboard.json --split dev --config no-verifiers --reference no-verifiers \
+  --layer $L/sources.toml --layer $L/trial-write.toml --layer $L/skill.toml \
+  --layer $L/docs-in-prompt.toml --trials 3 --out runs/lsb-e4 --budget <USD>
+# Base-Full: the same with --tasks-dir <Full tasks> --split holdout --skip-smoke; then
+uv run python -m evals lsb-submission --job runs/<run>/jobs/<config> --out <new dir>
+```
 
 ## Limitations
 
 - Measured with one model. The numbers, and which layers are worth their cost, may differ on another.
 - The ablation is too small to separate the layers (see above).
+- LiveSQLBench: the submitted Base-Full score is the best of 3 runs; the mean (40.7) is reported
+  next to it. No baseline was run on Base-Full. Base-Lite was the development set, so its scores
+  are optimistic: 58.4 there against 40.7 on Base-Full, which uses different databases.
 - The context tools were rarely called on dbt tasks, so their measured effect there says little.
 - The two DataAgentBench rounds after the blind run were made after seeing that benchmark's
   failures. They contain nothing specific to a query or dataset, but 0.7588 and 0.7639 are not
