@@ -141,7 +141,9 @@ def test_the_docker_sandbox_mounts_no_store_and_nothing_of_the_run_s_directory_b
         for part in value.split(",")
         if part.startswith("source=")
     ]
-    assert sorted(map(str, sources)) == sorted([str(workspace.resolve()), str(docs)])
+    # The mounts are found (the workspace among them); each is then checked, so a new mount
+    # is fine as long as it keeps the store and the run directory out.
+    assert str(workspace.resolve()) in map(str, sources), sources
     for source in sources:
         for kept_out in (store, snapshot, snapshot / MEMORY_FILE):
             assert not inside(kept_out, source), f"{kept_out} is inside the mount {source}"

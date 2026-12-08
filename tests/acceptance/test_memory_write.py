@@ -51,23 +51,37 @@ from memory_support import (
     RECEIVED,
     REMEMBER,
     REMEMBER_TOOL,
+    ROOT,
     SALES,
     SENDER_FLAG,
     UUID,
+    WEB_TIMEOUT,
     FakePlatform,
+    FakeSlack,
     assert_memory_on,
     build_query_options,
     build_shop_duckdb,
+    cloud_config_text,
+    cloud_env,
     field_of,
     flag_value,
+    https_client,
     incoming,
+    load_config,
     memory_attr,
     memory_state,
     message_id_line,
+    open_store,
+    patch_async_web_client,
     platform_user,
     product_config,
+    read_events,
     replay_run,
+    served,
+    signed_in,
     start_bot,
+    steered_replay,
+    stop_sessions,
     wait_until,
     web_app,
 )
@@ -366,9 +380,17 @@ def test_a_web_turn_and_its_steer_carry_server_made_ids_and_their_sender(tmp_pat
         )
         assert steered.status_code == 202, steered.text
         turn = index_turn(app, conversation)
+        [steer] = turn["steers"]
+        wait_until(
+            lambda: (
+                steer["id"]
+                in "".join(path.read_text() for path in app.run_dir(run_id).glob("run-*.jsonl"))
+            ),
+            WEB_TIMEOUT,
+            "the run to take the steer in",
+        )
         app.recorder.release()
         app.recorder.wait()
-    [steer] = turn["steers"]
     assert steer["text"] == "Only 2024, please."
     assert UUID.match(steer["id"]), steer
     args = app.recorder.only_args()
@@ -398,6 +420,24 @@ def test_with_memory_on_the_model_reads_each_message_after_its_id(
     assert "How many orders are there?" in prompt
 
 
+def test_with_memory_on_the_model_reads_a_steer_after_its_id_and_its_event_has_the_sender(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = product_config(tmp_path, MEMORY_CONFIG)
+    with web_app(tmp_path, config) as app:
+        app.turn("How many orders are there?")
+        app.recorder.wait()
+    steer = {"id": str(uuid.uuid4()), "text": "Only 2024, please.", "sender": LOCAL_SENDER}
+    replay, session = steered_replay(
+        tmp_path / "replay", app.recorder.only_args(), [json.dumps(steer)], capsys, monkeypatch
+    )
+    assert session.uuids[1:] == [steer["id"]], (session.uuids, replay.run.stderr[-2000:])
+    assert message_id_line(steer["id"]) in session.prompts[1], session.prompts[1]
+    assert steer["text"] in session.prompts[1]
+    delivered = [e for e in read_events(replay.events_dir) if e["type"] == "steer_delivered"]
+    assert [(e["id"], e.get("sender")) for e in delivered] == [(steer["id"], LOCAL_SENDER)]
+
+
 async def test_a_slack_turn_carries_the_slack_person_as_its_sender(tmp_path: Path) -> None:
     config = product_config(tmp_path, MEMORY_CONFIG)
     with web_app(tmp_path, config) as app:
@@ -416,6 +456,37 @@ async def test_a_slack_turn_carries_the_slack_person_as_its_sender(tmp_path: Pat
     assert turn.get("sender") == platform_user(ALICE), turn
     assert flag_value(args, SENDER_FLAG) == platform_user(ALICE)
     assert flag_value(args, MESSAGE_ID_FLAG) == turn["message_id"]
+
+
+def test_a_signed_in_web_turn_is_sent_by_the_person_signed_in(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Cloud mode: the web's sender is the person signed in (M10), not `local`."""
+    stop_sessions(monkeypatch, tmp_path / "home")
+    cloud_env(monkeypatch)
+    slack = FakeSlack()
+    patch_async_web_client(monkeypatch, slack)
+    config_path = product_config(tmp_path, cloud_config_text(MEMORY_CONFIG))
+    load_config([config_path])
+    root = tmp_path / "srv"
+    with served(root, monkeypatch, capsys, ["--config", str(config_path)]) as server:
+        if server.app is None:
+            raise RuntimeError(f"the server did not start ({server.code}): {server.stderr}")
+        store = open_store(root / "runs" / "settings.sqlite", load_config([config_path]))
+        store.set("org", "chat.sources", ["shop"], by=platform_user(ROOT))
+        client = https_client(server.app)
+        signed_in(client, slack, ALICE)
+        made = client.post("/api/conversations", json={})
+        assert made.status_code == 201, made.text
+        conversation = made.json()["id"]
+        sent = client.post(
+            f"/api/conversations/{conversation}/messages", json={"text": "How many orders?"}
+        )
+        assert sent.status_code == 201, f"{sent.status_code} {sent.text}"
+        server.recorder.wait()
+    args = server.recorder.only_args()
+    assert flag_value(args, SENDER_FLAG) == platform_user(ALICE), args
+    assert UUID.match(flag_value(args, MESSAGE_ID_FLAG)), args
 
 
 # --- Storing a run's candidates (M8, M9; C3) ------------------------------------------------------

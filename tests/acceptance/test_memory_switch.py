@@ -28,7 +28,8 @@ Contracts (memory_support.py's docstring holds them in full):
 - C8: `data-agent web` with `memory.enabled` and `[sandbox].backend = "local"` exits 2 naming
   `sandbox.backend`; `data-agent run --memory-dir` with `--sandbox local` exits 2 naming
   `--memory-dir`. C5: with `memory.enabled`, a `[server].db_path` inside a source's docs
-  directory (which a docker sandbox mounts) exits 2 naming `server.db_path`.
+  directory (which a docker sandbox mounts), a `[skills].dirs` or a `[plugins].dirs` directory
+  exits 2 naming `server.db_path`.
 
 A refusal is read only after the command is seen to take the option (`assert_flag`, or the
 config file loading), and next to a control that starts, so today's exit 2 for an unknown flag
@@ -195,33 +196,37 @@ def test_the_server_refuses_memory_with_the_local_sandbox(
         assert s.uvicorn is None
 
 
-def test_the_server_refuses_memory_with_the_store_inside_a_docs_directory(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("place", ["docs", "skills", "plugins"])
+def test_the_server_refuses_memory_with_the_store_inside_a_directory_the_agent_reads(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, place: str
 ) -> None:
+    """C5: a source's docs, a `[skills].dirs` or a `[plugins].dirs` directory."""
     stop_sessions(monkeypatch, tmp_path / "home")
-    docs = tmp_path / "docs"
-    docs.mkdir()
-    (docs / "orders.md").write_text("One row per order.\n")
+    folder = tmp_path / place
+    folder.mkdir()
+    (folder / "orders.md").write_text("One row per order.\n")
     db = build_shop_duckdb(tmp_path / "sources" / "shop.duckdb")
+    docs = f"docs = {toml_path(folder)}\n" if place == "docs" else ""
+    dirs = "" if place == "docs" else f"[{place}]\ndirs = [{toml_path(folder)}]\n\n"
 
     def config(name: str, db_path: Path, memory: str) -> Path:
         text = (
-            f'[sources.shop]\nkind = "duckdb"\npath = {toml_path(db)}\ndocs = {toml_path(docs)}\n\n'
+            f'[sources.shop]\nkind = "duckdb"\npath = {toml_path(db)}\n{docs}\n{dirs}'
             f"[server]\ndb_path = {toml_path(db_path)}\n\n{memory}"
         )
         return write_file(tmp_path / name / "config.toml", text)
 
-    inside_docs = tmp_path / "docs" / "settings.sqlite"
-    off = config("off", inside_docs, MEMORY_OFF_CONFIG)
+    inside = folder / "settings.sqlite"
+    off = config("off", inside, MEMORY_OFF_CONFIG)
     with served(tmp_path / "off" / "srv", monkeypatch, capsys, ["--config", str(off)]) as s:
         assert s.uvicorn is not None, f"memory off: did not start ({s.code}): {s.stderr}"
-    (docs / "settings.sqlite").unlink(missing_ok=True)
+    inside.unlink(missing_ok=True)
     (tmp_path / "state").mkdir()
     outside = config("ok", tmp_path / "state" / "settings.sqlite", MEMORY_CONFIG)
     load_config([outside])
     with served(tmp_path / "ok" / "srv", monkeypatch, capsys, ["--config", str(outside)]) as s:
         assert s.uvicorn is not None, f"store outside: did not start ({s.code}): {s.stderr}"
-    bad = config("bad", inside_docs, MEMORY_CONFIG)
+    bad = config("bad", inside, MEMORY_CONFIG)
     with served(tmp_path / "bad" / "srv", monkeypatch, capsys, ["--config", str(bad)]) as s:
         assert s.code == 2, (s.code, s.stderr)
         assert "server.db_path" in s.stderr, s.stderr

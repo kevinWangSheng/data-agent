@@ -81,9 +81,11 @@ Contracts proposed by ticket 174 (spec "174 提议、人审的契约" 1-11)
    - `build_options(..., memory_dir: Path | None = None)`. On: the options' `env` sets
      `CLAUDE_CODE_DISABLE_AUTO_MEMORY` to nothing (or leaves it out), `settings` holds
      `autoMemoryDirectory` = `memory_dir` (absolute), `env` has `DATA_AGENT_MEMORY=1` (the data
-     server's tool switch, read as `CHAT_ENV` is), the system prompt has the section. Off (every
-     caller that gives none, the evaluations' included): `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`
-     (C2), no `autoMemoryDirectory`, `DATA_AGENT_MEMORY` set empty, no section.
+     server's tool switch, read as `CHAT_ENV` is), the system prompt has the section (the
+     tests know it by its naming the tool, `mcp__data__remember`; nothing else in the prompt
+     names it). Off (every caller that gives none, the evaluations' included):
+     `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` (C2), no `autoMemoryDirectory`, `DATA_AGENT_MEMORY` set
+     empty, no section.
    - The run alone writes its events; the server only reads them (M7).
 5. The `version` event (`data-agent run`'s and DAB's) has
    `memory: {"enabled": bool, "reason": str | None, "dropped": [str, ...]}`; `reason` is None
@@ -131,10 +133,17 @@ import sqlite3
 import subprocess
 import sys
 import time
-import tomllib
-from collections.abc import AsyncIterable, Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import (
+    AsyncIterable,
+    AsyncIterator,
+    Callable,
+    Iterable,
+    Iterator,
+    Mapping,
+    Sequence,
+)
 from contextlib import contextmanager, suppress
-from dataclasses import dataclass, field, fields
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path, PurePosixPath
 from types import ModuleType, SimpleNamespace
@@ -142,7 +151,16 @@ from typing import Any
 from urllib.parse import parse_qs, urlparse
 
 import pytest
-from claude_agent_sdk import ClaudeAgentOptions, ClaudeSDKClient, CLIConnectionError
+from claude_agent_sdk import (
+    AssistantMessage,
+    ClaudeAgentOptions,
+    ClaudeSDKClient,
+    CLIConnectionError,
+    ResultMessage,
+    SystemMessage,
+    TextBlock,
+    UserMessage,
+)
 
 from data_agent import cli
 
@@ -155,7 +173,6 @@ DBT_SHOP = FIXTURES / "dbt_shop"
 FAKE_DAB = FIXTURES / "fake_dab"
 MEMORY_FIXTURES = FIXTURES / "memory"
 FAKE_MEMORY_RUN = MEMORY_FIXTURES / "fake_memory_run.py"
-LAYERS = REPO_ROOT / "evals" / "profiles" / "layers"
 
 
 def build_shop_duckdb(path: Path) -> Path:
@@ -246,10 +263,6 @@ def channel(chat: str = SALES, team: str = TEAM, platform: str = "slack") -> str
     return f"channel:{platform}:{team}:{chat}"
 
 
-def workspace_scope(team: str = TEAM, platform: str = "slack") -> str:
-    return f"workspace:{platform}:{team}"
-
-
 # --- What Memory is named by (contracts 3-8) -------------------------------------------------
 
 MEMORY_MODULE = "data_agent.settings.memory"
@@ -318,10 +331,6 @@ def field_of(row: Any, name: str) -> Any:
     if isinstance(row, Mapping):
         return key_of(row, name)
     return attr_of(row, name)
-
-
-def has_field(cls: type, name: str) -> None:
-    assert name in {f.name for f in fields(cls)}, f"{cls.__name__} has no field {name!r}"
 
 
 def has_parameter(function: Any, name: str) -> None:
@@ -415,22 +424,6 @@ def sources_text(root: Path, names: Sequence[str] = ("shop",)) -> str:
 def product_config(root: Path, extra: str = "", names: Sequence[str] = ("shop",)) -> Path:
     """A config file with the sources `names`, then `extra`."""
     return write_file(root / "config" / "config.toml", sources_text(root, names) + extra)
-
-
-def read_toml_leaves(path: Path) -> dict[str, Any]:
-    data = tomllib.loads(path.read_text(encoding="utf-8"))
-    leaves: dict[str, Any] = {}
-
-    def walk(node: Mapping[str, Any], prefix: str) -> None:
-        for key, value in node.items():
-            dotted = f"{prefix}{key}"
-            if isinstance(value, dict):
-                walk(value, dotted + ".")
-            else:
-                leaves[dotted] = value
-
-    walk(data, "")
-    return leaves
 
 
 # --- The settings store --------------------------------------------------------------------
@@ -922,6 +915,105 @@ def replay_run(
     flag_value(args, "--events-dir")
     args[args.index("--events-dir") + 1] = str(root / "events")
     return run_in_process(root, args, capsys, monkeypatch)
+
+
+STEER_WAIT = 10
+
+
+class SteeredSession:
+    """A CLI session for a steered turn, as tests/test_steer_stdin.py's `FakeClient` plays one:
+    it keeps every prompt it is sent (with its uuid), waits until `steers` steering messages
+    have been queried, echoes each as the CLI does when the model takes it in, then answers."""
+
+    steers = 1
+    last: "SteeredSession | None" = None
+
+    def __init__(self, options: ClaudeAgentOptions) -> None:
+        self.options = options
+        self.prompts: list[str] = []
+        self.uuids: list[str | None] = []
+        SteeredSession.last = self
+
+    async def connect(self, prompt: Any = None) -> None:
+        await asyncio.sleep(0)
+
+    async def query(self, prompt: Any, session_id: str = "default") -> None:
+        if isinstance(prompt, str):
+            self.prompts.append(prompt)
+            self.uuids.append(None)
+            return
+        async for message in prompt:
+            content = message.get("message", {}).get("content")
+            self.prompts.append(content if isinstance(content, str) else json.dumps(content))
+            self.uuids.append(message.get("uuid"))
+
+    async def receive_messages(self) -> AsyncIterator[Any]:
+        yield SystemMessage(
+            subtype="init",
+            data={"model": "m", "tools": [], "mcp_servers": [], "session_id": "sess-1"},
+        )
+        deadline = time.monotonic() + STEER_WAIT
+        while len(self.prompts) < 1 + self.steers and time.monotonic() < deadline:
+            await asyncio.sleep(0.01)
+        for prompt, uuid_ in zip(self.prompts[1:], self.uuids[1:], strict=True):
+            yield UserMessage(content=prompt, uuid=uuid_)
+        yield AssistantMessage(content=[TextBlock(text="There are 3 orders.")], model="m")
+        yield ResultMessage(
+            subtype="success",
+            duration_ms=1,
+            duration_api_ms=1,
+            is_error=False,
+            num_turns=1,
+            session_id="sess-1",
+            usage={"input_tokens": 3, "output_tokens": 7},
+            total_cost_usd=0.01,
+            result="There are 3 orders.",
+        )
+
+    async def receive_response(self) -> AsyncIterator[Any]:
+        async for message in self.receive_messages():
+            yield message
+            if isinstance(message, ResultMessage):
+                return
+
+    async def disconnect(self) -> None:
+        await asyncio.sleep(0)
+
+
+def steered_replay(
+    root: Path,
+    args: Sequence[str],
+    steer_lines: Sequence[str],
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> tuple[Replay, SteeredSession]:
+    """A web turn's `data-agent run` replayed in-process with `steer_lines` on its stdin (then
+    closed), on a `SteeredSession`: the real steering path (`SteeredTurn.steer` and `absorb`)."""
+    from data_agent import agent
+
+    args = list(args)
+    args[args.index("--events-dir") + 1] = str(root / "events")
+    read, write = os.pipe()
+    os.write(write, "".join(f"{line}\n" for line in steer_lines).encode())
+    os.close(write)
+    SteeredSession.last = None
+    monkeypatch.setattr(SteeredSession, "steers", len(steer_lines))
+    monkeypatch.setattr(agent, "ClaudeSDKClient", SteeredSession)
+    monkeypatch.setattr(cli, "STDIN_FD", read)
+    monkeypatch.setenv("DATA_AGENT_API_KEY", API_KEY)
+    for name in AMBIENT_ENV:
+        monkeypatch.delenv(name, raising=False)
+    (root / "home").mkdir(parents=True, exist_ok=True)
+    monkeypatch.setenv("HOME", str(root / "home"))
+    no_docker(monkeypatch)
+    try:
+        run = run_cli(capsys, ["run", *args])
+    finally:
+        with suppress(OSError):
+            os.close(read)
+    session = SteeredSession.last
+    assert session is not None, f"no session started (exit {run.code!r}): {run.stderr[-2000:]}"
+    return Replay(run, [], root / "events"), session
 
 
 # --- The web app with a recording `start_run` --------------------------------------------------

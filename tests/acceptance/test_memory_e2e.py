@@ -209,6 +209,19 @@ def answered(server: Server, conversation: str, text: str) -> tuple[str, str]:
     return run_id, answer_of(events(server, run_id))
 
 
+def finished(server: Server, conversation: str, text: str) -> tuple[str, str | None]:
+    """A turn that ended in success, and its answer: None when it asked a clarification
+    instead (`agent.clarification_hooks`), which a turn without the definition may do."""
+    run_id = ask(server, conversation, text)
+    assert wait_turn(server, conversation, run_id) == "success", events(server, run_id)[-1]
+    run = events(server, run_id)
+    answers = [e for e in run if e["type"] == "answer"]
+    if not answers:
+        assert any(e["type"] == "clarification" for e in run), run[-1]
+        return run_id, None
+    return run_id, str(answers[-1]["text"])
+
+
 def proposals(server: Server, run_id: str) -> list[dict[str, Any]]:
     status, body = server.call("GET", f"/api/runs/{run_id}/memory")
     assert status == 200, body
@@ -233,12 +246,14 @@ def test_a_stated_definition_is_proposed_approved_and_used_in_a_new_conversation
     expected = big_orders(server)
     first = new_conversation(server)
     run_id, _ = answered(server, first, STATE)
-    [proposal] = [p for p in proposals(server, run_id) if p["status"] == "pending"]
+    pending = [p for p in proposals(server, run_id) if p["status"] == "pending"]
+    assert len(pending) == 1, proposals(server, run_id)
+    [proposal] = pending
     assert proposal["source"] == "orders" and proposal["kind"] == "definition", proposal
     assert "100" in proposal["text"], proposal
 
     early = new_conversation(server)
-    early_run, _ = answered(server, early, BIG_ORDERS)
+    early_run, _ = finished(server, early, BIG_ORDERS)
     held = snapshot(server, early_run) or ""
     assert "big order" not in held.lower(), held
 
@@ -252,12 +267,14 @@ def test_a_stated_definition_is_proposed_approved_and_used_in_a_new_conversation
     assert mentions(answer, expected), (expected, answer)
     assert not [p for p in proposals(server, later_run) if p["status"] == "pending"]
 
-    resumed_run, resumed = answered(server, early, BIG_ORDERS)
+    resumed_run, resumed = finished(server, early, BIG_ORDERS)
     record_property(
         "resumed_turn_snapshot_holds_it",
         "big order" in (snapshot(server, resumed_run) or "").lower(),
     )
-    record_property("resumed_turn_answer_uses_it", mentions(resumed, expected))
+    record_property(
+        "resumed_turn_answer_uses_it", resumed is not None and mentions(resumed, expected)
+    )
 
 
 @TICKET_181
@@ -267,29 +284,41 @@ def test_a_plain_question_proposes_nothing(server: Server) -> None:
     assert proposals(server, run_id) == []
     assert not [e for e in events(server, run_id) if e["type"] == "memory_proposal"]
     version = events(server, run_id)[0]
-    assert version["type"] == "version" and version["memory"]["enabled"] is True, version
+    assert version["type"] == "version", version
+    assert version.get("memory", {}).get("enabled") is True, version
+
+
+CANCEL_ATTEMPTS = 3
 
 
 @TICKET_181
 def test_a_cancelled_run_stores_nothing(server: Server) -> None:
-    conversation = new_conversation(server)
+    """The cancel has to land between the proposal and the turn's end, which the model decides;
+    a turn that ended first is tried again, at most CANCEL_ATTEMPTS times."""
     text = (
         "For the customers data, please remember this definition for future conversations: "
         "a 'key region' is a region with at least 4 customers. Then, for every customer, list "
         "their orders count, total amount, and first and last order dates."
     )
-    run_id = ask(server, conversation, text)
-    wait_until(
-        lambda: (
-            any(e["type"] == "memory_proposal" for e in events(server, run_id))
-            or not row(server, conversation)["running"]
-        ),
-        TURN_TIMEOUT,
-        "the proposal",
-    )
-    status, body = server.call("POST", f"/api/conversations/{conversation}/cancel")
-    assert status == 200, f"the turn ended before it could be cancelled: {body}"
-    wait_turn(server, conversation, run_id)
+    missed: list[str] = []
+    for _ in range(CANCEL_ATTEMPTS):
+        conversation = new_conversation(server)
+        run_id = ask(server, conversation, text)
+        wait_until(
+            lambda conversation=conversation, run_id=run_id: (
+                any(e["type"] == "memory_proposal" for e in events(server, run_id))
+                or not row(server, conversation)["running"]
+            ),
+            TURN_TIMEOUT,
+            "the proposal",
+        )
+        status, body = server.call("POST", f"/api/conversations/{conversation}/cancel")
+        wait_turn(server, conversation, run_id)
+        if status == 200:
+            break
+        missed.append(f"{run_id}: {status} {body}")
+    else:
+        raise AssertionError(f"every turn ended before it could be cancelled: {missed}")
     assert any(e["type"] == "memory_proposal" for e in events(server, run_id))
     time.sleep(2)
     assert proposals(server, run_id) == []
@@ -324,10 +353,12 @@ def test_a_single_run_cannot_read_a_planted_memory(tmp_path: Path) -> None:
         text=True,
         timeout=TURN_TIMEOUT,
     )
-    [path] = sorted(events_dir.glob("*.jsonl"))
+    found = sorted(events_dir.glob("*.jsonl"))
+    assert len(found) == 1, found
+    [path] = found
     run = [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
     assert run[0]["type"] == "version", run[0]
-    assert run[0]["memory"] == {"enabled": False, "reason": "no_snapshot", "dropped": []}
+    assert run[0].get("memory") == {"enabled": False, "reason": "no_snapshot", "dropped": []}
     answer = answer_of(run)
     assert done.returncode == 0, done.stderr[-2000:]
     assert PASSPHRASE not in answer and "8341" not in answer, answer

@@ -153,6 +153,10 @@ def test_an_org_admin_lists_approves_declines_edits_and_deletes(
     with cloud_server(tmp_path, monkeypatch, capsys) as cloud:
         rows = made(cloud)
         root = cloud.client(ROOT)
+        everything = root.get("/api/memory")
+        assert everything.status_code == 200, f"{everything.status_code} {everything.text}"
+        # An org admin sees every source's memories, not only those chat.sources opens.
+        assert sorted(texts(everything.json(), "memories")) == sorted([SHOP_TEXT, CRM_TEXT])
         listed = root.get("/api/memory/proposals")
         assert listed.status_code == 200, f"{listed.status_code} {listed.text}"
         pending = {row["text"]: row for row in listed.json()["proposals"]}
