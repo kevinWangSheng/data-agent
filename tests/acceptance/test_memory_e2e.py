@@ -294,7 +294,7 @@ CANCEL_ATTEMPTS = 3
 @TICKET_181
 def test_a_cancelled_run_stores_nothing(server: Server) -> None:
     """The cancel has to land between the proposal and the turn's end, which the model decides;
-    a turn that ended first is tried again, at most CANCEL_ATTEMPTS times."""
+    a turn that did not end cancelled is tried again, at most CANCEL_ATTEMPTS times."""
     text = (
         "For the customers data, please remember this definition for future conversations: "
         "a 'key region' is a region with at least 4 customers. Then, for every customer, list "
@@ -313,12 +313,14 @@ def test_a_cancelled_run_stores_nothing(server: Server) -> None:
             "the proposal",
         )
         status, body = server.call("POST", f"/api/conversations/{conversation}/cancel")
-        wait_turn(server, conversation, run_id)
-        if status == 200:
+        ended = wait_turn(server, conversation, run_id)
+        # A turn that wrote its successful result first stays a success even when the cancel
+        # is answered 200 (`Launcher.finish`); its proposal is rightly stored, so try again.
+        if status == 200 and ended == "cancelled":
             break
-        missed.append(f"{run_id}: {status} {body}")
+        missed.append(f"{run_id}: cancel {status} {body}, ended {ended}")
     else:
-        raise AssertionError(f"every turn ended before it could be cancelled: {missed}")
+        raise AssertionError(f"no turn ended cancelled: {missed}")
     assert any(e["type"] == "memory_proposal" for e in events(server, run_id))
     time.sleep(2)
     assert proposals(server, run_id) == []

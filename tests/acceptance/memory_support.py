@@ -26,19 +26,22 @@ Contracts proposed by ticket 174 (spec "174 提议、人审的契约" 1-11)
 1. The store module is `data_agent.settings.memory`; every function takes the settings store
    (`data_agent.settings.store.Store`, `open_store`) first:
    - `normalized(text) -> str` (contract 9);
-   - `ingest(store, run_id, events, *, sources, started_by) -> list[Proposal]`: a finished run's
-     `memory_proposal` events (`events`: the run's event file as parsed dicts, in order), checked
-     against that same run's events and the run's open `sources`, each stored as one proposal
-     with status `pending` (已保存待批), `duplicate` (重复) or `rejected` with a `reason`
-     (拒收). Quota (3 per run) and duplicates (`source` + `kind` + `normalized(text)`, against
-     pending proposals and active memories) are decided in one write transaction. The candidate
-     checks: `source` one of `sources`; `kind` one of `KINDS`; `text` at most 200 characters,
-     no newline or control character; every `evidence_refs` entry a message id of this run (a
-     `task` event's `message_id` or a `steer_delivered` event's `id`) or a `query_N` of one of
-     this run's successful `query_database` results (its `tool_end` not `is_error`, its text
-     holding `[result id: query_N`), whose data source (that call's `sql` event's `database`,
-     and the candidate's `queries` entry) is `source`; a fact kind (`table`, `pitfall`) cites at
-     least one such query. `started_by` is who started the run (M14: a user id, or `local`).
+   - `ingest(store, run_id, events, *, sources, started_by) -> list[Proposal]`: a finished
+     run's `memory_proposal` events (`events`: the run's event file as parsed dicts, in
+     order), checked against that same run's events and the run's open `sources`, each stored
+     as one proposal with status `pending` (已保存待批), `duplicate` (重复) or `rejected` with a
+     `reason` (拒收). Quota (3 per run) and duplicates (`source` + `kind` + `normalized(text)`,
+     against pending proposals and active memories) are decided in one write transaction, in
+     the run's order; a candidate is checked, then for a duplicate, then against the quota, so
+     only `pending` ones count towards the 3 (a duplicate or a rejected one takes no place).
+     The candidate checks: `source` one of `sources`; `kind` one of `KINDS`; `text` at most
+     200 characters, no newline or control character; every `evidence_refs` entry a message id
+     of this run (a `task` event's `message_id` or a `steer_delivered` event's `id`) or a
+     `query_N` of one of this run's successful `query_database` results (its `tool_end` not
+     `is_error`, its text holding `[result id: query_N`), whose data source (that call's `sql`
+     event's `database`, and the candidate's `queries` entry) is `source`; a fact kind
+     (`table`, `pitfall`) cites at least one such query. `started_by` is who started the run
+     (M14: a user id, or `local`).
    - `approve(store, proposal_id, *, by, sources) -> Memory`: one write transaction; raises
      `MemoryConflict` (and changes nothing) when the proposal is no longer `pending`, its
      `replaces` is not an active memory of the same source, its source is no longer one of the
@@ -992,6 +995,7 @@ def steered_replay(
     from data_agent import agent
 
     args = list(args)
+    flag_value(args, "--events-dir")
     args[args.index("--events-dir") + 1] = str(root / "events")
     read, write = os.pipe()
     os.write(write, "".join(f"{line}\n" for line in steer_lines).encode())

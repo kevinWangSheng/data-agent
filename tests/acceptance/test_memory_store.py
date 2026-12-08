@@ -36,6 +36,7 @@ import pytest
 from memory_support import (
     KINDS,
     LOCAL_SENDER,
+    QUERY_TOOL,
     ROOT,
     RunEvents,
     candidate,
@@ -147,6 +148,23 @@ def bad_run(case: str) -> RunEvents:
     ok_text = "Revenue means order amount net of refunds."
     crm_query = run.query("crm")
     run.query("shop", ok=False)
+    errored = run.call_id()
+    run.add(
+        "tool_start",
+        tool=QUERY_TOOL,
+        tool_use_id=errored,
+        parent=None,
+        input={"sql": "SELECT 1", "database": "shop"},
+    )
+    run.add("sql", tool_use_id=errored, sql="SELECT 1", database="shop")
+    run.add(
+        "tool_end",
+        tool=QUERY_TOOL,
+        tool_use_id=errored,
+        parent=None,
+        is_error=True,
+        content="1\n[result id: query_7; list it in sandbox_exec's data_files]",
+    )
     cases = {
         "source not open to the run": candidate("billing", ok_text, [stated]),
         "unknown kind": candidate("shop", ok_text, [stated], kind="opinion"),
@@ -159,6 +177,9 @@ def bad_run(case: str) -> RunEvents:
         ),
         "query that failed": candidate(
             "shop", "orders has 12 rows.", ["query_2"], kind="pitfall", queries={"query_2": "shop"}
+        ),
+        "query whose call is an error, its text naming the id": candidate(
+            "shop", "orders has 12 rows.", ["query_7"], kind="pitfall", queries={"query_7": "shop"}
         ),
         "fact without a query": candidate("shop", "orders has 12 rows.", [stated], kind="table"),
     }
@@ -178,6 +199,7 @@ def bad_run(case: str) -> RunEvents:
         "message of another run",
         "query of another source",
         "query that failed",
+        "query whose call is an error, its text naming the id",
         "fact without a query",
     ],
 )
@@ -243,6 +265,7 @@ def ingest_concurrently(path: Path, config: Any, run_id: str, workers: int) -> N
 
     def work(n: int) -> None:
         run = RunEvents(run_id)
+        run.calls = 10 * n  # each worker's tool calls have ids of their own
         first = message_uuid(10_000 + n)
         second = message_uuid(20_000 + n)
         run.start(first)

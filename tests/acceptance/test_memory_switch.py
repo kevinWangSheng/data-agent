@@ -29,7 +29,7 @@ Contracts (memory_support.py's docstring holds them in full):
   `sandbox.backend`; `data-agent run --memory-dir` with `--sandbox local` exits 2 naming
   `--memory-dir`. C5: with `memory.enabled`, a `[server].db_path` inside a source's docs
   directory (which a docker sandbox mounts), a `[skills].dirs` or a `[plugins].dirs` directory
-  exits 2 naming `server.db_path`.
+  exits 2 naming `server.db_path`; the runs directory there exits 2 naming the runs directory.
 
 A refusal is read only after the command is seen to take the option (`assert_flag`, or the
 config file loading), and next to a control that starts, so today's exit 2 for an unknown flag
@@ -93,14 +93,13 @@ def test_build_options_without_a_memory_dir_turns_all_four_off(tmp_path: Path) -
     assert_memory_off(memory_state(build_query_options(tmp_path)))
 
 
-def test_build_options_with_a_memory_dir_turns_all_four_on(tmp_path: Path) -> None:
+def test_build_options_with_a_memory_dir_turns_on_its_three_175_parts(tmp_path: Path) -> None:
     directory = tmp_path / "runs" / "run-1" / "memory-7f3a"
     directory.mkdir(parents=True)
     (directory / "MEMORY.md").write_text("## shop\n- [definition] Revenue is net.\n")
     options = build_query_options(tmp_path, memory_dir=directory)
     assert_memory_on(memory_state(options), directory)
     settings = json.loads(str(options.settings))
-    assert settings.get("autoCompactEnabled") is True, settings
     assert Path(settings[AUTO_MEMORY_DIRECTORY]).is_absolute()
 
 
@@ -196,11 +195,17 @@ def test_the_server_refuses_memory_with_the_local_sandbox(
         assert s.uvicorn is None
 
 
+@pytest.mark.parametrize("what", ["store", "runs"])
 @pytest.mark.parametrize("place", ["docs", "skills", "plugins"])
-def test_the_server_refuses_memory_with_the_store_inside_a_directory_the_agent_reads(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, place: str
+def test_the_server_refuses_memory_with_the_store_or_runs_inside_a_directory_the_agent_reads(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    place: str,
+    what: str,
 ) -> None:
-    """C5: a source's docs, a `[skills].dirs` or a `[plugins].dirs` directory."""
+    """C5: the store (`[server].db_path`) or the runs directory the snapshots go under, inside a
+    source's docs, a `[skills].dirs` or a `[plugins].dirs` directory."""
     stop_sessions(monkeypatch, tmp_path / "home")
     folder = tmp_path / place
     folder.mkdir()
@@ -208,6 +213,8 @@ def test_the_server_refuses_memory_with_the_store_inside_a_directory_the_agent_r
     db = build_shop_duckdb(tmp_path / "sources" / "shop.duckdb")
     docs = f"docs = {toml_path(folder)}\n" if place == "docs" else ""
     dirs = "" if place == "docs" else f"[{place}]\ndirs = [{toml_path(folder)}]\n\n"
+    (tmp_path / "state").mkdir()
+    store_outside = tmp_path / "state" / "settings.sqlite"
 
     def config(name: str, db_path: Path, memory: str) -> Path:
         text = (
@@ -216,18 +223,23 @@ def test_the_server_refuses_memory_with_the_store_inside_a_directory_the_agent_r
         )
         return write_file(tmp_path / name / "config.toml", text)
 
-    inside = folder / "settings.sqlite"
+    # `served` runs the server with `--runs-dir <root>/runs`.
+    inside = folder / "settings.sqlite" if what == "store" else store_outside
+    root = (
+        (lambda name: tmp_path / name / "srv") if what == "store" else (lambda name: folder / name)
+    )
     off = config("off", inside, MEMORY_OFF_CONFIG)
-    with served(tmp_path / "off" / "srv", monkeypatch, capsys, ["--config", str(off)]) as s:
+    with served(root("off"), monkeypatch, capsys, ["--config", str(off)]) as s:
         assert s.uvicorn is not None, f"memory off: did not start ({s.code}): {s.stderr}"
-    inside.unlink(missing_ok=True)
-    (tmp_path / "state").mkdir()
-    outside = config("ok", tmp_path / "state" / "settings.sqlite", MEMORY_CONFIG)
+    (folder / "settings.sqlite").unlink(missing_ok=True)
+    store_outside.unlink(missing_ok=True)
+    outside = config("ok", store_outside, MEMORY_CONFIG)
     load_config([outside])
     with served(tmp_path / "ok" / "srv", monkeypatch, capsys, ["--config", str(outside)]) as s:
-        assert s.uvicorn is not None, f"store outside: did not start ({s.code}): {s.stderr}"
+        assert s.uvicorn is not None, f"all outside: did not start ({s.code}): {s.stderr}"
     bad = config("bad", inside, MEMORY_CONFIG)
-    with served(tmp_path / "bad" / "srv", monkeypatch, capsys, ["--config", str(bad)]) as s:
+    with served(root("bad"), monkeypatch, capsys, ["--config", str(bad)]) as s:
         assert s.code == 2, (s.code, s.stderr)
-        assert "server.db_path" in s.stderr, s.stderr
+        named = ["server.db_path"] if what == "store" else ["runs_dir", "runs-dir"]
+        assert any(name in s.stderr for name in named), s.stderr
         assert s.uvicorn is None
