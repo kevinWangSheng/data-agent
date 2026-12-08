@@ -15,7 +15,8 @@ import type { RunStatus } from '../run-view/model'
  *  first `RETRY_MS` after the last read, each wait twice the one before (about a minute in all):
  *  the server stores them only once the run's process has exited, after the turn's `result`
  *  event. Meanwhile they show as being checked; still unsaved after the last read, as not saved
- *  (the server stores no candidate of a run that did not end with an answer, M9). */
+ *  (the server stores no candidate of a run that did not end with an answer, M9); the last read
+ *  failing, as not confirmed. A read that fails before then counts as one of the reads. */
 const RETRIES = 6
 const RETRY_MS = 1000
 
@@ -37,7 +38,7 @@ export function ProposalStatus({
   /** Whether an unsaved candidate is to be read again. */
   const [checking, setChecking] = useState(false)
   /** Whether the last read failed while a candidate still read unsaved: not known, not "not saved". */
-  const [unknown, setUnknown] = useState(false)
+  const [lastReadFailed, setLastReadFailed] = useState(false)
   const ended = status !== 'running'
 
   useEffect(() => {
@@ -64,11 +65,11 @@ export function ProposalStatus({
         last = rows
         setProposals(rows)
       }
-      const open = status === 'success' && last !== null && last.some((p) => p.status === 'unsaved')
-      const again = open && left > 0
+      const hasUnsaved = status === 'success' && last !== null && last.some((p) => p.status === 'unsaved')
+      const again = hasUnsaved && left > 0
       setChecking(again)
       // Out of reads with the last one failed: what became of an unsaved candidate is not known.
-      setUnknown(open && !again && !rows)
+      setLastReadFailed(hasUnsaved && !again && !rows)
       if (again) timer = setTimeout(() => void read(left - 1, wait * 2), wait)
     }
     void read(RETRIES, retryMs)
@@ -85,7 +86,7 @@ export function ProposalStatus({
       {proposals.map((p, i) => {
         const saved = SAVED.has(p.status)
         const pending = checking && p.status === 'unsaved'
-        const unconfirmed = unknown && p.status === 'unsaved'
+        const unconfirmed = lastReadFailed && p.status === 'unsaved'
         const label = saved ? 'Proposal saved' : pending ? 'Checking…' : unconfirmed ? 'Could not confirm' : 'Proposal not saved'
         return (
           <div key={p.id ?? `unsaved-${i}`} data-testid="memory-proposal" data-saved={saved}>

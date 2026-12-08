@@ -166,9 +166,8 @@ test('a read that fails after an unsaved answer is read again, not taken for "no
   document.body.append(container)
   root = createRoot(container)
   await act(async () => root!.render(createElement(ProposalStatus, { runId: 'r1', status: 'success', load, retryMs: 1 })))
-  await act(async () => new Promise((r) => setTimeout(r, 30)))
+  await vi.waitFor(() => expect(lines()[0]).toContain('Proposal saved'))
   expect(n).toBe(3)
-  expect(lines()[0]).toContain('Proposal saved')
   expect(lines()[0]).not.toContain('not saved')
 })
 
@@ -184,8 +183,7 @@ test('when the last read fails, an unsaved candidate is not confirmed, never "no
   root = createRoot(container)
   await act(async () => root!.render(createElement(ProposalStatus, { runId: 'r1', status: 'success', load, retryMs: 1 })))
   // Waits of 1, 2, 4, 8, 16 and 32 ms.
-  await act(async () => new Promise((r) => setTimeout(r, 150)))
+  await vi.waitFor(() => expect(lines()[0]).toContain('Could not confirm'))
   expect(n).toBe(7)
-  expect(lines()[0]).toContain('Could not confirm')
   expect(lines()[0]).not.toContain('not saved')
 })
