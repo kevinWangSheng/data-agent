@@ -1,0 +1,8 @@
+{"type": "version", "config": "config", "model": "fake-model", "git_commit": "0000000000000000000000000000000000000000"}
+{"type": "task", "task": "Revenue means order amount net of refunds. What was revenue?", "task_type": "query", "data_source": null, "message_id": "<message-id>", "sender": "<sender>"}
+{"type": "status", "state": "started", "model": "fake-model", "tools": [], "mcp_servers": [], "session_id": "fake-session-memory"}
+{"type": "tool_start", "tool": "mcp__data__remember", "tool_use_id": "toolu_remember_1", "parent": null, "input": {"source": "shop", "kind": "definition", "text": "Revenue means order amount net of refunds.", "evidence_refs": ["<message-id>"]}}
+{"type": "tool_end", "tool": "mcp__data__remember", "tool_use_id": "toolu_remember_1", "parent": null, "is_error": false, "content": [{"type": "text", "text": "{\"candidate\": {\"source\": \"shop\", \"kind\": \"definition\", \"text\": \"Revenue means order amount net of refunds.\", \"evidence_refs\": [\"<message-id>\"], \"replaces\": null, \"queries\": {}}, \"message\": \"Candidate received; the server checks and saves it after the run ends successfully. It is not saved and not in effect now.\"}"}]}
+{"type": "memory_proposal", "tool_use_id": "toolu_remember_1", "candidate": {"source": "shop", "kind": "definition", "text": "Revenue means order amount net of refunds.", "evidence_refs": ["<message-id>"], "replaces": null, "queries": {}}}
+{"type": "answer", "text": "Revenue, net of refunds, was 1474.50."}
+{"type": "result", "subtype": "success", "is_error": false, "num_turns": 3, "terminal_reason": "completed", "api_error_status": null, "api_error": null, "cost_usd": 0.01, "errors": [], "session_id": "fake-session-memory"}
