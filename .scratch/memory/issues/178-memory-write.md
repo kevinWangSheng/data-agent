@@ -1,6 +1,6 @@
 # 178 — Memory 写入：`remember` 工具、提示词那一节、`memory_proposal` 事件、消息 id 与发送人、运行成功后服务端入库
 
-Status: in-review
+Status: ready-for-agent
 Blocked by: 177
 Spec: ../spec.md（"写入"M4–M10、M14；"读取"M20；"作用域与权限"M22 最后一条；Testing Decisions"写入"）；ADR-0013 决定 2
 Claimed by: claude-opus-5-5 (ticket agent)
@@ -185,3 +185,9 @@ Branch: worktree-178-memory-write
 - **IM without a config:** the unscoped `ConversationsLike.send` cannot carry a sender (the spec forbids changing it), so those turns are recorded as `local`. Memory is off in that mode anyway.
 - **API widening:** the conversation row now also shows each turn's `message_id` and `sender`.
 - **Fake ids:** the tool only checks a message id's shape; a made-up UUID is accepted by the tool and rejected at ingest.
+
+### 2026-12-08 主会话：退回（第 1 轮）
+
+退回：原因——服务器真实运行（`7a970f8`，`[memory] enabled = true`、docker、真实模型）里，模型以 `source: "shop"` 调 `remember` 成功（`is_error: false`，候选带 `queries: {"query_11": "shop"}`，`evidence_refs` 含本轮服务端消息 id），但事件文件里没有 `memory_proposal`，`memory_proposals` 表为空。根因（真实事件文件与本地复现）：真实栈里 MCP 工具返回的纯字符串结果到 SDK 时被包成 `{"result": "<工具字符串>"}`；`agent.py` 的 `proposed()`（约 3049–3067 行）对它 `json.loads` 后在顶层找 `candidate`，找不到就返回 None，于是不写事件、收尾也没东西入库。本地：`proposed(REMEMBER_TOOL, inner)` 得到候选，`{"result": inner}` 得到 None。单元测试只用了裸形状。
+
+修法：照真实形状解析（先确认真实 SDK 消息里 `ToolResultBlock.content` 的确切形状——可能是 `{"result": ...}` 字符串，也可能是 content block 列表——用真实记录的形状写测试，修前失败）。同时核对 `query_N` 解析、`record_message` 里其他读工具结果的地方是否有同样问题。修完由主会话在服务器重跑真实检查（对话 1 产生 `memory_proposal` 且入库 pending；批准后新对话用上）。
