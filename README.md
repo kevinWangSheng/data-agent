@@ -26,8 +26,8 @@ submissions are waiting for the maintainers. A run of one task is called a trial
 below.
 
 The scores were measured before [Memory](#memory) existed and were not rerun. They stand as
-reported because every evaluation entry now forces Memory off, so later evaluation runs measure the
-same agent. (Whether the CLI's own memory directory was empty during those earlier runs was not
+reported because every evaluation entry now forces Memory off: later evaluation runs never read
+or propose memories. (Whether the CLI's own memory directory was empty during those earlier runs was not
 checked, so that is not the argument.)
 
 - **data-eng-bench**: run with the `no-verifiers` config (see below). By difficulty, easy 100% (3 tasks), medium 70.9%, hard 57.8%, very hard 45.8%.
