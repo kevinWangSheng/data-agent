@@ -7,6 +7,7 @@ and test_memory_eval_off.py; these pin the details they leave open."""
 
 import asyncio
 import json
+import os
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
@@ -395,6 +396,7 @@ def test_the_server_follows_a_link_at_any_depth_of_a_skill_directory(
     assert "server.db_path" in err and str(outside.resolve()) in err
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads a directory whatever its mode")
 def test_the_server_refuses_memory_when_a_skill_directory_cannot_be_read(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
