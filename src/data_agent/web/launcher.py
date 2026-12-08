@@ -18,7 +18,9 @@ it) or "failure" in its `web-run.json` record (data_agent.web.runs), which the r
 event stream read.
 """
 
+import argparse
 import contextlib
+import logging
 import os
 import queue
 import secrets
@@ -31,7 +33,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import IO, Any
+from typing import IO, Any, NoReturn
 
 from data_agent.config import (
     STORE_SOURCES,
@@ -44,6 +46,7 @@ from data_agent.config import (
     with_pulls,
 )
 from data_agent.sandbox import Backend
+from data_agent.settings import memory
 from data_agent.settings.access import Identity
 from data_agent.settings.resolve import Pinned, Where, opened, resolve
 from data_agent.settings.store import SettingsError, Store
@@ -77,6 +80,15 @@ NOT_COPIED = ("target", "logs")
 DB_DIR = "db"
 # The files DuckDB keeps next to a database file, copied with it.
 DUCKDB_SIDE_SUFFIXES = (".wal",)
+# Memory (ticket 177, .scratch/memory/spec.md "读取"): a conversation turn's snapshot is
+# `<run_dir>/memory-<random>/MEMORY.md`, in the run's directory and outside every workspace, its
+# directory named by the server, never after a source (M19).
+MEMORY_DIR_PREFIX = "memory-"
+MEMORY_FILE = "MEMORY.md"
+# The chat platforms whose turns read Memory (decisions.md C6); a web turn (no platform) does too.
+MEMORY_PLATFORMS = ("slack",)
+
+log = logging.getLogger(__name__)
 
 StartRun = Callable[[Sequence[str], Path], "subprocess.Popen[bytes]"]
 """Starts `data-agent run` with the given arguments (those after `data-agent run`) in the given
@@ -265,6 +277,40 @@ class Launcher:
             leaves |= source_leaves([entry])
         leaves[Key(("sandbox", "network"))] = network
         return config_file(run_dir / CONFIG_DIR / f"{self.config.name()}.toml", leaves)
+
+    def memory_args(
+        self, run_dir: Path, settings: EffectiveConfig, platform: str | None = None
+    ) -> list[str]:
+        """What a conversation turn starting now in `run_dir` is told of Memory (contract 4 of
+        ticket 174): `--memory-dir` with the snapshot of the active memories of the sources its
+        `settings` open (`open_sources`, in the config's order; M15), and a `--memory-dropped`
+        for each source the snapshot left out (M17); else `--memory-off` with the reason. Off
+        with `memory.enabled` false (`disabled`), on a chat platform other than Slack
+        (`platform`, C6; None is the web), when the store or the runs directory, where the
+        snapshot would go, is where the agent reads (`unsafe_location`, C10: `data-agent web`'s
+        start check, made again with this turn's settings), and when the snapshot cannot be made
+        (`snapshot_failed`, M16), which never fails the turn. The run records the reason and the
+        dropped sources in its own events (M7): the server writes none."""
+        if not settings.value("memory.enabled"):
+            return memory_off("disabled")
+        if platform is not None and platform not in MEMORY_PLATFORMS:
+            return memory_off("platform")
+        problem = location_problem(settings, self.runs.path)
+        if problem is not None:
+            log.warning("Memory is off for this run: %s", problem)
+            return memory_off("unsafe_location")
+        if self.store is None:
+            log.warning("Memory is off for this run: the server has no settings store")
+            return memory_off("snapshot_failed")
+        try:
+            snapshot = memory.render(self.store, self.open_sources(settings))
+            directory = write_snapshot(run_dir, snapshot.text)
+        # Any failure (a damaged store, a full disk): the turn runs without Memory (M16).
+        except Exception:
+            log.exception("Memory is off for this run: its snapshot could not be made")
+            return memory_off("snapshot_failed")
+        dropped = [arg for name in snapshot.dropped for arg in ("--memory-dropped", name)]
+        return ["--memory-dir", str(directory), *dropped]
 
     def network_for(self, asked: bool | None, settings: EffectiveConfig | None = None) -> bool:
         """Whether a run gets the network: as the request asks, else as the server's switch is.
@@ -503,6 +549,51 @@ def config_file(path: Path, leaves: dict[str, Any]) -> list[str]:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(toml_text(leaves), encoding="utf-8")
     return ["--config", str(path)]
+
+
+def memory_off(reason: str) -> list[str]:
+    return ["--memory-off", reason]
+
+
+class UnsafeLocation(Exception):
+    pass
+
+
+class LocationCheck(argparse.ArgumentParser):
+    """`data-agent web`'s Memory location check (`cli.check_memory`) at a run's start: its
+    refusal raised rather than exiting."""
+
+    def error(self, message: str) -> NoReturn:
+        raise UnsafeLocation(message)
+
+
+def location_problem(settings: EffectiveConfig, runs_dir: Path) -> str | None:
+    """Why `settings` put the settings store or the runs directory (every Memory snapshot's) where
+    a run's agent reads (C5, C10); None when they do not."""
+    # Imported here: the command line imports this module.
+    from data_agent.cli import check_memory
+
+    try:
+        check_memory(LocationCheck(), settings, runs_dir)
+    except UnsafeLocation as exc:
+        return str(exc)
+    return None
+
+
+def write_snapshot(run_dir: Path, text: str) -> Path:
+    """Writes `text` as the `MEMORY.md` of a new directory of the server's naming in `run_dir`,
+    through a temporary file renamed into place; returns the directory (absolute: the run's
+    working directory is elsewhere). Nothing is left of it when the write fails."""
+    directory = (run_dir / f"{MEMORY_DIR_PREFIX}{secrets.token_hex(4)}").resolve()
+    directory.mkdir()
+    try:
+        temporary = directory / f".{MEMORY_FILE}.tmp"
+        temporary.write_text(text, encoding="utf-8")
+        os.replace(temporary, directory / MEMORY_FILE)
+    except OSError:
+        shutil.rmtree(directory, ignore_errors=True)
+        raise
+    return directory
 
 
 def check_source(source: DataSource) -> None:
