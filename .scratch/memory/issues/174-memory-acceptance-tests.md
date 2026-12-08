@@ -1,10 +1,10 @@
 # 174 — Memory：验收测试（开关与评测强制关、存储与批准、读取接线、写入、网页接口、真实模型端到端）
 
-Status: done
+Status: ready-for-agent
 Blocked by: —
 Spec: ../spec.md（Testing Decisions"验收测试接缝""174 提议、人审的契约"）；决定：`docs/adr/0013-memory.md`、`../decisions.md` M1–M30
 Claimed by: claude-opus-5-5 (worktree 174-memory-acceptance-tests)
-Branch: worktree-174-memory-acceptance-tests
+Branch: —（原 worktree-174-memory-acceptance-tests 已合入；退回修复用新分支）
 
 ## Goal
 
@@ -234,3 +234,15 @@ spec"验收测试接缝"的每一组都有验收测试，写在约定的接缝�
 - **The duplicated cloud setup and `memory_support.py` size (about 1,770 lines).** Kept local and in line with `settings_support.py`.
 
 主会话：两条 ⚑ 按 dont-block 规则处理，记入 decisions.md——评测入口与单次运行共用 `no_snapshot` 原因照契约 5 接受；`dropped` 和关闭原因的记录归 `TICKET_175`（run 侧 `--memory-dropped`/`--memory-off` 由 175 做，177 只在 launcher 里传）。
+
+### 2026-12-08 主会话：退回（第 1 轮）
+
+退回：原因——175（#179）合入后，176 分支合 main 后的 CI（run 48032262169）有 6 个 `TICKET_178` 测试失败而非 XFAIL：`test_memory_write.py::test_a_run_that_ended_well_has_its_candidate_stored_pending`、`test_a_run_that_did_not_end_well_has_nothing_stored[proposal_error|proposal_timeout|proposal_no_answer|proposal_died]`、`test_a_cancelled_run_has_nothing_stored`，都是 `RuntimeError: timed out waiting for the proposal to be stored / the control's proposal`（`memory_support.py:1131` 的 `wait_until`）。机制：175 让 `[memory]` 配置可读、176 让 `data_agent.settings.memory` 存在后，测试越过了原来的 AssertionError，停在等待 178 的产品行为（收尾入库）上，而这个等待抛 RuntimeError，和本工单"只接受 AssertionError、夹具自己失败才抛 RuntimeError"的规则不符。
+
+修法范围（只执行本工单已定规则，不改契约）：
+- 只改异常类型，且只改"等待的条件是产品行为"的那些等待（如等提议入库、等对照的提议）：超时改为 AssertionError（例如 `wait_until` 加一个按调用区分的参数，或产品行为的等待另用一个断言版本）。等夹具自身的（假进程退出、事件文件写好、服务起来、运行结束 `wait_done`）保持 RuntimeError。
+- 不改任何断言内容、输入、超时数值、契约。需要改这些才能修就停下交回。
+- 审计所有从带标记测试可达的 `raise RuntimeError`（`memory_support.py` 与 `test_memory_*.py` 全部），按中间状态逐个判断：main + 176；再 + 177；再 + 178 或 + 179（两者会并行合入）。凡是"功能没做"会落到 RuntimeError 的都改。
+- 新分支：从 origin/main 建（原分支已 squash 合入）。
+
+证据：在一个不推送的临时分支上合并 origin/main 和 `origin/worktree-176-memory-store`，修前、修后各跑 `uv run pytest tests/acceptance/test_memory_*.py -v`；修后 0 failed、0 XPASS，标 177/178/179 的测试都是 XFAIL，175/176 的全 PASSED。只在修复分支上提交 `tests/acceptance/memory_support.py`、`test_memory_*.py` 的改动。`make check` 通过。审查照工作流第 5 步。
