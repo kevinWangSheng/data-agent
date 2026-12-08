@@ -373,3 +373,51 @@ def test_the_server_refuses_memory_with_the_store_in_a_skill_directory_linked_to
     code, err, started = serve(tmp_path, monkeypatch, capsys, ON + text)
     assert (code, started) == (2, False), err
     assert "server.db_path" in err and "links to" in err
+
+
+def test_the_server_follows_a_link_at_any_depth_of_a_skill_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The Skill copy follows links at any depth (`packaged_skills`), and a linked directory's
+    own links in turn (eng:code-review)."""
+    hop = tmp_path / "hop"
+    hop.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (hop / "deeper").symlink_to(outside)
+    folder = tmp_path / "skills"
+    (folder / "a-skill" / "refs").mkdir(parents=True)
+    (folder / "a-skill" / "refs" / "hop").symlink_to(hop)
+    store = outside / "settings.sqlite"
+    text = place_text("skills", folder) + f'[server]\ndb_path = "{store}"\n\n'
+    code, err, started = serve(tmp_path, monkeypatch, capsys, ON + text)
+    assert (code, started) == (2, False), err
+    assert "server.db_path" in err and str(outside.resolve()) in err
+
+
+def test_the_server_refuses_memory_when_a_skill_directory_cannot_be_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    folder = tmp_path / "skills"
+    locked = folder / "locked"
+    locked.mkdir(parents=True)
+    locked.chmod(0)
+    try:
+        code, err, started = serve(tmp_path, monkeypatch, capsys, ON + place_text("skills", folder))
+    finally:
+        locked.chmod(0o755)
+    assert (code, started) == (2, False), err
+    assert "could not be checked" in err
+
+
+def test_the_server_refuses_memory_with_a_skill_link_into_the_runs_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    runs = tmp_path / "runs"
+    (runs / "r1").mkdir(parents=True)
+    folder = tmp_path / "skills"
+    folder.mkdir()
+    (folder / "runs-link").symlink_to(runs / "r1")
+    code, err, started = serve(tmp_path, monkeypatch, capsys, ON + place_text("skills", folder))
+    assert (code, started) == (2, False), err
+    assert "inside the runs directory" in err

@@ -637,9 +637,11 @@ def check_memory(parser: argparse.ArgumentParser, config: EffectiveConfig, runs_
     """Exit 2 when `memory.enabled` goes with what lets a run reach the memory store or its
     snapshots (.scratch/memory/spec.md "开关与生效条件"): the local sandbox backend, whose commands
     run on the server itself (decisions.md C8), or the runs directory (where the snapshots go) or
-    the settings store (`store_path`) inside a directory the agent reads, a source's docs, a
-    `[skills].dirs` or a `[plugins].dirs` one, or the store inside a run's workspace (C5).
-    Checked once here, before the store is opened; each run's start checks again (ticket 177)."""
+    the settings store (`store_path`) inside a directory the agent reads (`agent_read_dirs`), such
+    a directory inside the runs directory (but for the server's git pulls under it), or the store
+    inside a run's workspace (C5). A directory that cannot be read for the check refuses too.
+    Checked before the store is opened, and again once the git values are pulled (the store is
+    open by then); each run's start checks again (ticket 177)."""
     if not config.value("memory.enabled"):
         return
     enabled = f"memory.enabled (from {config.source('memory.enabled')})"
@@ -653,7 +655,18 @@ def check_memory(parser: argparse.ArgumentParser, config: EffectiveConfig, runs_
     store = store_path(config, runs_dir)
     assert store is not None
     store = store.resolve()
-    for what, directory in agent_read_dirs(config):
+    try:
+        read_dirs = agent_read_dirs(config)
+    except (OSError, ConfigError) as exc:
+        parser.error(f"with {enabled}, a directory the agent reads could not be checked: {exc}")
+    pulls = server_root(runs)
+    for what, directory in read_dirs:
+        if directory.is_relative_to(runs) and not directory.is_relative_to(pulls):
+            parser.error(
+                f"{what} {directory} is inside the runs directory {runs} (--runs-dir or "
+                f"server.runs_dir); with {enabled} the agent must not read where the Memory "
+                "snapshots go: move one of them"
+            )
         if runs.is_relative_to(directory):
             parser.error(
                 f"the runs directory {runs} (--runs-dir or server.runs_dir) is inside {what} "
@@ -677,38 +690,60 @@ def check_memory(parser: argparse.ArgumentParser, config: EffectiveConfig, runs_
 def agent_read_dirs(config: EffectiveConfig) -> list[tuple[str, Path]]:
     """The directories a run's agent reads, by what they are: each source's docs (a docker
     sandbox mounts them), the built-in Skill directory, the `[skills].dirs` and the
-    `[plugins].dirs` (copied into the sandbox, or read with the Skill tool), and the Skill
-    directories these link to outside themselves (`linked_skill_dirs`). Resolved; a git value
-    not pulled yet is left out, each on its own (`serve_web` checks again once they are)."""
-    found: list[tuple[str, Path]] = []
+    `[plugins].dirs` (copied into the sandbox, or read with the Skill tool), and what a link at
+    any depth in these Skill directories points to outside them (the copy follows every link,
+    `packaged_skills`), a plugin's manifest Skill entries outside it too (`linked_skill_dirs`).
+    Resolved; a git value not pulled yet is left out, each on its own (`serve_web` checks again
+    once they are). OSError or ConfigError when one cannot be read."""
+    docs: list[tuple[str, Path]] = []
     for name in config.names("sources"):
-        docs = config.value(Key(("sources", name, "docs")))
-        if docs is not None and not is_git_value(docs):
-            found.append((f"sources.{name}.docs", Path(docs).resolve()))
-    found.append(("the built-in Skill directory", SKILLS_DIR.resolve()))
+        value = config.value(Key(("sources", name, "docs")))
+        if value is not None and not is_git_value(value):
+            docs.append((f"sources.{name}.docs", Path(value).resolve()))
+    skills: list[tuple[str, Path]] = [("the built-in Skill directory", SKILLS_DIR.resolve())]
+    plugins: list[Path] = []
     for key in ("skills.dirs", "plugins.dirs"):
-        found += [
-            (key, Path(item).resolve())
-            for item in config.value(key) or ()
-            if not is_git_value(item)
-        ]
+        paths = [Path(item).resolve() for item in config.value(key) or () if not is_git_value(item)]
+        skills += [(key, path) for path in paths]
+        if key == "plugins.dirs":
+            plugins = paths
     linked: list[tuple[str, Path]] = []
-    for what, directory in found:
-        if what.endswith(".docs") or not directory.is_dir():
+    for what, directory in skills:
+        if not directory.is_dir():
             continue
-        if what == "plugins.dirs":
-            try:
-                targets = [real for real, _ in linked_skill_dirs(directory)]
-            except (OSError, ValueError, ConfigError):
-                targets = []
-        else:
-            targets = [
-                child.resolve()
-                for child in directory.iterdir()
-                if child.is_dir() and not child.resolve().is_relative_to(directory)
-            ]
-        linked += [(f"a Skill directory {what} links to", target) for target in targets]
-    return found + linked
+        targets = [*links_out(directory)]
+        if directory in plugins:
+            targets += [real for real, _ in linked_skill_dirs(directory)]
+        linked += [(f"a path {what} links to", target) for target in dict.fromkeys(targets)]
+    return docs + skills + linked
+
+
+def links_out(directory: Path) -> list[Path]:
+    """Where the links anywhere under `directory` lead outside it, resolved, as a copy that
+    follows every link reaches them: a linked directory's own links are followed in turn.
+    OSError when a directory cannot be listed."""
+    found: list[Path] = []
+    seen = {directory}
+    pending = [directory]
+
+    def raise_error(exc: OSError) -> None:
+        raise exc
+
+    while pending:
+        walked = pending.pop()
+        for root, dirs, files in os.walk(walked, onerror=raise_error):
+            for name in [*dirs, *files]:
+                path = Path(root) / name
+                if not path.is_symlink():
+                    continue
+                target = path.resolve()
+                if target.is_relative_to(directory) or target in seen:
+                    continue
+                seen.add(target)
+                found.append(target)
+                if target.is_dir():
+                    pending.append(target)
+    return found
 
 
 def server_overrides(args: argparse.Namespace) -> dict[str, Any]:

@@ -200,11 +200,14 @@ AUTO_MEMORY_DIRECTORY = "autoMemoryDirectory"
 # (`data-agent run --memory-off`): the deployment's `memory.enabled` is off, rendering the
 # snapshot failed, the run-start location check failed, or a platform without Memory.
 NO_SNAPSHOT = "no_snapshot"
-MEMORY_OFF_REASONS = ("disabled", "snapshot_failed", "unsafe_location", "platform")
+MemoryOffReason = Literal["disabled", "snapshot_failed", "unsafe_location", "platform"]
+MEMORY_OFF_REASONS: tuple[MemoryOffReason, ...] = get_args(MemoryOffReason)
 
 
 def memory_record(
-    memory_dir: Path | None, off_reason: str | None = None, dropped: Sequence[str] = ()
+    memory_dir: Path | None,
+    off_reason: MemoryOffReason | None = None,
+    dropped: Sequence[str] = (),
 ) -> dict[str, Any]:
     """The `version` event's `memory`: whether the run has Memory on, and why not when off
     (`NO_SNAPSHOT` unless the server gave a reason); `dropped` names the sources the server left
@@ -3371,7 +3374,7 @@ async def run(
     dictionary_origins: Mapping[str, str] | None = None,
     trial_write_envs: Sequence[str] = (),
     memory_dir: Path | None = None,
-    memory_off: str | None = None,
+    memory_off: MemoryOffReason | None = None,
     memory_dropped: Sequence[str] = (),
 ) -> Outcome:
     """`deadline` is the trial's end in `time.monotonic()` seconds (ticket 54), None for none: the
