@@ -27,6 +27,7 @@ from typing import Any
 from data_agent.agent import (
     EFFORTS,
     LOCAL_SANDBOX_REFUSAL,
+    MEMORY_OFF_REASONS,
     ConfigError,
     ConversationTurn,
     ModelSettings,
@@ -630,6 +631,64 @@ def check_mode(
     )
 
 
+def check_memory(parser: argparse.ArgumentParser, config: EffectiveConfig, runs_dir: Path) -> None:
+    """Exit 2 when `memory.enabled` goes with what lets a run reach the memory store or its
+    snapshots (.scratch/memory/spec.md "开关与生效条件"): the local sandbox backend, whose commands
+    run on the server itself (decisions.md C8), or the runs directory (where the snapshots go) or
+    the settings store (`store_path`) inside a directory the agent reads, a source's docs, a
+    `[skills].dirs` or a `[plugins].dirs` one, or the store inside a run's workspace (C5).
+    Checked once here, before the store is opened; each run's start checks again (ticket 177)."""
+    if not config.value("memory.enabled"):
+        return
+    enabled = f"memory.enabled (from {config.source('memory.enabled')})"
+    if config.value("sandbox.backend") == "local":
+        parser.error(
+            f'{config.source("sandbox.backend")}: sandbox.backend = "local" cannot go with '
+            f"{enabled}: a local sandbox command runs on the server itself and could reach the "
+            "memory store; use the docker backend"
+        )
+    runs = runs_dir.resolve()
+    store = store_path(config, runs_dir)
+    assert store is not None
+    store = store.resolve()
+    for what, directory in agent_read_dirs(config):
+        if runs.is_relative_to(directory):
+            parser.error(
+                f"the runs directory {runs} (--runs-dir or server.runs_dir) is inside {what} "
+                f"{directory}, which the agent reads; with {enabled} the Memory snapshots must "
+                "not be: move it"
+            )
+        if store.is_relative_to(directory):
+            parser.error(
+                f"server.db_path {store} is inside {what} {directory}, which the agent reads; "
+                f"with {enabled} the settings store must not be: move it"
+            )
+    from data_agent.web.launcher import WORKSPACE
+
+    if store.is_relative_to(runs) and WORKSPACE in store.relative_to(runs).parts[:-1]:
+        parser.error(
+            f"server.db_path {store} is inside a run's workspace, which the agent writes; with "
+            f"{enabled} the settings store must not be: move it"
+        )
+
+
+def agent_read_dirs(config: EffectiveConfig) -> list[tuple[str, Path]]:
+    """The directories a run's agent reads, by what they are: each source's docs (a docker
+    sandbox mounts them), the `[skills].dirs` and the `[plugins].dirs` (copied into the sandbox,
+    or read with the Skill tool). Resolved; a git value not pulled yet is left out."""
+    found: list[tuple[str, Path]] = []
+    for name in config.names("sources"):
+        key = Key(("sources", name, "docs"))
+        docs = config.value(key)
+        if docs is not None and key not in config.git:
+            found.append((f"sources.{name}.docs", Path(docs).resolve()))
+    for key in ("skills.dirs", "plugins.dirs"):
+        if key in config.git:
+            continue
+        found += [(key, Path(path).resolve()) for path in config.value(key) or ()]
+    return found
+
+
 def server_overrides(args: argparse.Namespace) -> dict[str, Any]:
     """`mcp-server`'s `--network` and `--dbt-target` given, as the config keys `run`'s set."""
     overrides: dict[str, Any] = {}
@@ -1100,6 +1159,32 @@ def main(argv: list[str] | None = None) -> None:
         help=DBT_TARGET_HELP + " (default: [policy].dbt_target, else scratch)",
     )
     run_cmd.add_argument("--charts", action="store_true", help=CHARTS_HELP)
+    # Memory (ticket 175, .scratch/memory/spec.md "开关与生效条件"): the web server gives a
+    # conversation turn its snapshot directory, or the reason it has none; a single run and every
+    # evaluation give neither, so Memory is off (`no_snapshot`).
+    memory = run_cmd.add_mutually_exclusive_group()
+    memory.add_argument(
+        "--memory-dir",
+        type=Path,
+        metavar="DIR",
+        help="turn Memory on, reading the MEMORY.md the server wrote in DIR (the docker sandbox "
+        "only; the web server passes it)",
+    )
+    memory.add_argument(
+        "--memory-off",
+        choices=MEMORY_OFF_REASONS,
+        metavar="REASON",
+        help="Memory off, for this reason, recorded in the run's events "
+        f"({', '.join(MEMORY_OFF_REASONS)}; the web server passes it)",
+    )
+    run_cmd.add_argument(
+        "--memory-dropped",
+        action="append",
+        default=[],
+        metavar="NAME",
+        help="a data source the server left out of the Memory snapshot (repeatable; needs "
+        "--memory-dir)",
+    )
     # Ticket 144: a product run reuses the value dictionary of a catalog it has seen before; an
     # evaluation entry passes this (ticket 146), so each trial builds its own as before.
     run_cmd.add_argument(
@@ -1271,6 +1356,10 @@ def main(argv: list[str] | None = None) -> None:
         run_cmd.error(f"--agent-timeout-sec must be positive, got {args.agent_timeout_sec}")
     if not args.workspace.is_dir():
         run_cmd.error(f"workspace directory not found: {args.workspace}")
+    if args.memory_dropped and args.memory_dir is None:
+        run_cmd.error("--memory-dropped goes with --memory-dir")
+    if args.memory_dir is not None and not args.memory_dir.is_dir():
+        run_cmd.error(f"--memory-dir: directory not found: {args.memory_dir}")
     try:
         # The instructions files and docs directories the run's prompt names (ticket 148).
         check_context(settings)
@@ -1428,6 +1517,9 @@ def run_task(
                 dictionary_cache=cache,
                 dictionary_origins=dictionary_origins(settings, task),
                 trial_write_envs=trial_envs,
+                memory_dir=args.memory_dir,
+                memory_off=args.memory_off,
+                memory_dropped=args.memory_dropped,
             )
         )
     except ConfigError as exc:
@@ -1546,6 +1638,8 @@ def serve_web(
     runs_dir = Path(runs_dir)
     if not runs_dir.is_dir():
         parser.error(f"runs directory not found: {runs_dir}")
+    # Before the store is opened, so a refused start makes no store file where it must not be.
+    check_memory(parser, config, runs_dir)
     store = web_store(parser, config, runs_dir)
     port = int(setting(config, "server.port", WEB_PORT)) if port is None else port
     git: GitSources | None = None

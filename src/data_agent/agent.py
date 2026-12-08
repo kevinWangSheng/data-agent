@@ -187,6 +187,36 @@ EFFORTS: tuple[Effort, ...] = get_args(Effort)
 # otherwise. A run without an effort leaves it as inherited.
 EFFORT_ENV = "CLAUDE_CODE_EFFORT_LEVEL"
 
+# Memory's one switch (.scratch/memory/spec.md "开关与生效条件", ADR-0013). The CLI's own auto
+# memory is off for every run (`sdk_env`, decisions.md C2) unless the run is given its snapshot
+# directory (`build_options`' `memory_dir`); the CLI reads the variable as off only when it is a
+# true value (spike 2026-12-07 §3.3), so a run with Memory on sets it blank. The data server's
+# switch for the `remember` tool is set either way, as `CHAT_ENV` is.
+AUTO_MEMORY_OFF_ENV = "CLAUDE_CODE_DISABLE_AUTO_MEMORY"
+MEMORY_ENV = "DATA_AGENT_MEMORY"
+AUTO_MEMORY_DIRECTORY = "autoMemoryDirectory"
+# Why a run's Memory is off, recorded in its `version` event (`memory_record`; ticket 174's
+# contract 5): no snapshot given (a single run, every evaluation), or the server's reason
+# (`data-agent run --memory-off`): the deployment's `memory.enabled` is off, rendering the
+# snapshot failed, the run-start location check failed, or a platform without Memory.
+NO_SNAPSHOT = "no_snapshot"
+MEMORY_OFF_REASONS = ("disabled", "snapshot_failed", "unsafe_location", "platform")
+
+
+def memory_record(
+    memory_dir: Path | None, off_reason: str | None = None, dropped: Sequence[str] = ()
+) -> dict[str, Any]:
+    """The `version` event's `memory`: whether the run has Memory on, and why not when off
+    (`NO_SNAPSHOT` unless the server gave a reason); `dropped` names the sources the server left
+    out of the snapshot."""
+    on = memory_dir is not None
+    return {
+        "enabled": on,
+        "reason": None if on else (off_reason or NO_SNAPSHOT),
+        "dropped": list(dropped) if on else [],
+    }
+
+
 SYSTEM_PROMPT = """\
 You are a data agent. You answer questions about a user's data by exploring the database and \
 running SQL, then reply with the answer.
@@ -1725,6 +1755,10 @@ class ModelSettings:
             # only for "1", "true", "yes" or "on". `build_options` turns it on (`settings`).
             "DISABLE_AUTO_COMPACT": "",
             "DISABLE_COMPACT": "",
+            # Off by default (decisions.md C2): no evaluation, no single run and no tool server's
+            # own session reads the CLI's auto memory. Only `build_options` given a run's
+            # snapshot directory turns it on.
+            AUTO_MEMORY_OFF_ENV: "1",
         }
 
 
@@ -2338,11 +2372,14 @@ def system_prompt(
     charts: bool = False,
     docker: bool = False,
     docs: Mapping[str, DocsFiles] | None = None,
+    memory: bool = False,
 ) -> str:
     """`chat`: a conversation turn, which may ask the user (`CLARIFICATION_PROMPT`).
     `skills_root`: where sandbox commands see the Skill directory (`load_skills`). `charts`: a
     run with display_chart (`CHARTS_PROMPT`). `docker`: sandbox_exec runs in a container
-    (`context_prompt`). `docs`: the docs files to write (`prompt_docs`; read when not given)."""
+    (`context_prompt`). `docs`: the docs files to write (`prompt_docs`; read when not given).
+    `memory`: a run with Memory on (`build_options`' `memory_dir`), whose section of the prompt
+    ticket 178 adds; off, as on every evaluation, the prompt is what it was."""
     base = DBT_SYSTEM_PROMPT if task.type == "dbt" else SYSTEM_PROMPT
     names = injected_skills(task.type, config, task.dialects)
     prompt = base.format(server=MCP_SERVER)
@@ -2572,6 +2609,7 @@ def build_options(
     charts: bool = False,
     plugins: RunPlugins | None = None,
     prompt_file: Path | None = None,
+    memory_dir: Path | None = None,
 ) -> ClaudeAgentOptions:
     """`emit` records events from hooks (the verifiers' start and end). `guarded` collects the
     ids of the calls the workspace guard denies (`guard_recorder`). With `spend` (the
@@ -2614,6 +2652,11 @@ def build_options(
     or the CLI would start that one too.
     With `prompt_file` (`run` gives one in the events directory, ticket 169) the system prompt
     goes to the SDK as that file when a docs directory's files are in it (`prompt_option`).
+    With `memory_dir` (the snapshot directory the server wrote for a conversation turn,
+    `data-agent run --memory-dir`) Memory is on: the CLI reads that directory as its auto memory
+    (`autoMemoryDirectory`), the data server's `remember` switch is on and the prompt has
+    Memory's section. Without it, as on every evaluation and single run, all three are off and
+    the CLI's own auto memory too (`sdk_env`).
     """
     if plugins is None:
         plugins = run_plugins(config, None)
@@ -2708,6 +2751,9 @@ def build_options(
     # The clarification tool's switch, set either way: a value the shell exported never reaches
     # a single run or an evaluation.
     server_env = dict(database_env or {}) | {CHAT_ENV: "" if turn is None else "1"}
+    # Memory's `remember` switch, likewise set either way.
+    memory = memory_dir is not None
+    server_env[MEMORY_ENV] = "1" if memory else ""
     if snapshot is not None:
         server_env[SNAPSHOT_ENV] = str(snapshot)
     if plugins is not None and tool and sandbox is not None and sandbox.backend == "docker":
@@ -2736,13 +2782,27 @@ def build_options(
         charts=charts,
         docker=docker,
         docs=docs,
+        memory=memory,
     )
+    # Blank with Memory on, so neither `sdk_env`'s default nor an exported value turns it off.
+    memory_env = {AUTO_MEMORY_OFF_ENV: ""} if memory else {}
+    cli_settings: dict[str, Any] = {"autoCompactEnabled": True}
+    if memory_dir is not None:
+        cli_settings[AUTO_MEMORY_DIRECTORY] = str(memory_dir.resolve())
     return ClaudeAgentOptions(
         model=settings.model,
         # A value of the main model's `efforts` (checked before the run), which the SDK passes to
         # the CLI as given; its type names only the values Claude models take.
         effort=cast(EffortLevel, effort),
-        env=external_env | settings.sdk_env() | server_env | session_env | effort_env | trace_env,
+        env=(
+            external_env
+            | settings.sdk_env()
+            | server_env
+            | memory_env
+            | session_env
+            | effort_env
+            | trace_env
+        ),
         resume=None if turn is None else turn.resume,
         system_prompt=prompt_option(prompt, docs, prompt_file),
         cwd=str(task.workspace.resolve()),
@@ -2766,7 +2826,9 @@ def build_options(
         # Ticket 110: auto-compaction on, whatever the machine's user settings say (the eval
         # server's turn it off). `--settings` is the CLI's flagSettings, which it reads before
         # userSettings and ~/.claude.json; only managed policy settings come first.
-        settings=json.dumps({"autoCompactEnabled": True}),
+        # With Memory on, also the snapshot directory as the CLI's auto memory (spike 2026-12-07
+        # §4: `--settings` takes it, and the CLI then reads only that directory).
+        settings=json.dumps(cli_settings),
         skills=[] if plugins is None else list(plugins.skills),
         plugins=[] if plugins is None else plugins.sdk_plugins(),
         max_turns=max_turns,
@@ -3281,6 +3343,10 @@ LOCAL_SANDBOX_REFUSAL = (
     "same user as the MCP server and could read the write URL from /proc; use the docker "
     "sandbox, or a trial-write service (trial_write_url)"
 )
+MEMORY_LOCAL_REFUSAL = (
+    "--memory-dir (Memory on) cannot go with --sandbox local: a local sandbox command runs on "
+    "the server itself and could read or change the memory store; use the docker sandbox"
+)
 
 
 async def run(
@@ -3304,6 +3370,9 @@ async def run(
     dictionary_cache: Path | None = None,
     dictionary_origins: Mapping[str, str] | None = None,
     trial_write_envs: Sequence[str] = (),
+    memory_dir: Path | None = None,
+    memory_off: str | None = None,
+    memory_dropped: Sequence[str] = (),
 ) -> Outcome:
     """`deadline` is the trial's end in `time.monotonic()` seconds (ticket 54), None for none: the
     run stops itself `deadline_margin` (DEADLINE_MARGIN_S unless given) before it, closing the SDK
@@ -3337,9 +3406,16 @@ async def run(
     `trial_write_envs` (ticket 170) are the variables holding the write URLs of the data
     sources' direct trial_write backends (`trial_write_env`): checked and passed to the MCP
     server as the Postgres URLs are, masked in the event file, and refused with a local sandbox,
-    whose commands could read them from the server's `/proc/<pid>/environ`."""
+    whose commands could read them from the server's `/proc/<pid>/environ`.
+    `memory_dir` (the snapshot directory the server wrote for a conversation turn) turns Memory
+    on (`build_options`), refused with a local sandbox (decisions.md C8), whose commands reach the
+    server's files; without it Memory is off, for `memory_off` (one of `MEMORY_OFF_REASONS`, the
+    server's) or else `NO_SNAPSHOT`. The `version` event records which (`memory_record`), and
+    `memory_dropped`, the sources the server left out of the snapshot."""
     if trial_write_envs and sandbox == "local":
         raise ConfigError(LOCAL_SANDBOX_REFUSAL.format(envs=", ".join(trial_write_envs)))
+    if memory_dir is not None and sandbox == "local":
+        raise ConfigError(MEMORY_LOCAL_REFUSAL)
     if task.type == "dbt" and shutil.which("dbt", path=env.get("PATH")) is None:
         raise ConfigError("dbt is not on PATH; dbt tasks run the dbt the environment provides")
     settings = ModelSettings.from_env(env) if models is None else models
@@ -3368,7 +3444,7 @@ async def run(
         if (
             reaches_local_commands(variable)
             or variable in settings.sdk_env()
-            or variable in (*settings.tool_env(), LEDGER_ENV, CHAT_ENV)
+            or variable in (*settings.tool_env(), LEDGER_ENV, CHAT_ENV, MEMORY_ENV)
             or variable.startswith(("BASH_", "CLAUDE_"))
         ):
             raise ConfigError(
@@ -3461,6 +3537,8 @@ async def run(
                 if plugins is not None and plugins.skill_tool
                 else {}
             ),
+            # Every run (ticket 175): Memory on or off, and why off.
+            memory=memory_record(memory_dir, memory_off, memory_dropped),
         )
         # Second, after `version` (decisions.md Q8).
         log.emit("config", **config_event(config, secrets, names))
@@ -3590,6 +3668,7 @@ async def run(
                 charts=charts,
                 plugins=plugins,
                 prompt_file=path.parent / PROMPTS_DIR / f"{path.stem}.md",
+                memory_dir=memory_dir,
             )
             if export is not None:
                 options = dataclasses.replace(options, env=options.env | export.context_env())

@@ -34,11 +34,6 @@ from memory_support import (
     stop_sessions,
 )
 
-TICKET_175 = pytest.mark.xfail(
-    strict=True, raises=AssertionError, reason="ticket 175: the memory switch is not built yet"
-)
-pytestmark = TICKET_175
-
 
 def plant_memory(home: Path) -> None:
     """A MEMORY.md where the CLI looks by default (`~/.claude/projects/<project>/memory/`)."""
