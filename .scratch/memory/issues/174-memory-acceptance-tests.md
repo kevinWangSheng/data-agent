@@ -1,6 +1,6 @@
 # 174 — Memory：验收测试（开关与评测强制关、存储与批准、读取接线、写入、网页接口、真实模型端到端）
 
-Status: in-review
+Status: done
 Blocked by: —
 Spec: ../spec.md（Testing Decisions"验收测试接缝""174 提议、人审的契约"）；决定：`docs/adr/0013-memory.md`、`../decisions.md` M1–M30
 Claimed by: claude-opus-5-5 (worktree 174c-memory-e2e-cancel)

@@ -1,6 +1,6 @@
 # 180 — 设置页的 Memory 部分（前端）：生效记忆、审批队列、运行结束后的提议状态
 
-Status: in-review
+Status: done
 Blocked by: 179
 Spec: ../spec.md（"作用域与权限"M22；"写入"M9、M11–M14）；ADR-0013 决定 2
 Claimed by: claude-opus-5-5 (implement session)
