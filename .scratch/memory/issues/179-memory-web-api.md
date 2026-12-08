@@ -1,6 +1,6 @@
 # 179 — Memory 网页后端接口：生效记忆的查看（按授权连接）、审批（组织管理员）、单次运行的提议状态
 
-Status: in-review
+Status: done
 Blocked by: 176、177
 Spec: ../spec.md（"作用域与权限"M21、M22；"写入"M9、M11–M14；Testing Decisions"网页接口"）；ADR-0013 决定 2
 Claimed by: claude (Opus 5.5)
