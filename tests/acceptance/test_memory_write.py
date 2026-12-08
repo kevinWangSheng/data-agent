@@ -381,17 +381,15 @@ def test_a_web_turn_and_its_steer_carry_server_made_ids_and_their_sender(tmp_pat
         assert steered.status_code == 202, steered.text
         turn = index_turn(app, conversation)
         [steer] = turn["steers"]
-        try:
-            wait_until(
-                lambda: (
-                    steer["id"]
-                    in "".join(path.read_text() for path in app.run_dir(run_id).glob("run-*.jsonl"))
-                ),
-                WEB_TIMEOUT,
-                "the run to take the steer in",
-            )
-        except RuntimeError as exc:  # a steer that never reaches the run: the behaviour failing
-            raise AssertionError(str(exc)) from exc
+        wait_until(
+            lambda: (
+                steer["id"]
+                in "".join(path.read_text() for path in app.run_dir(run_id).glob("run-*.jsonl"))
+            ),
+            WEB_TIMEOUT,
+            "the run to take the steer in",
+            behaviour=True,
+        )
         app.recorder.release()
         app.recorder.wait()
     assert steer["text"] == "Only 2024, please."
