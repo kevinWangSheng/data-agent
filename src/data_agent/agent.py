@@ -164,6 +164,8 @@ QUERY_TOOL = f"mcp__{MCP_SERVER}__query_database"
 # Served only to a conversation turn (spec decision 8); calling it ends the turn
 # (`clarification_hooks`).
 CLARIFICATION_TOOL = f"mcp__{MCP_SERVER}__clarification"
+# Memory's proposal tool (ticket 178), served with Memory on only.
+REMEMBER_TOOL = f"mcp__{MCP_SERVER}__remember"
 # Every run's built-in tools (ADR-0010): the file tools, kept in the workspace and off credential
 # files by the workspace guard. Shell commands and code go to the MCP server's sandbox_exec, and
 # dbt reaches the database only through its dbt_execute.
@@ -279,6 +281,27 @@ or how values are spread, and only when the result has enough points to show it.
 single number or a result of two or three rows. Show at most one or two charts in an answer. \
 The text answer must be complete without the charts: they only add to it, so never write "see \
 the chart" in place of a result.
+"""
+
+# Appended only with Memory on (ticket 178, decisions.md M4 and M20): when to propose a memory and
+# how to use the ones read. The same rules are the `remember` tool's description; not in a Skill.
+MEMORY_PROMPT = f"""
+## Memory
+
+This deployment keeps a shared memory of facts and definitions about its data sources, approved \
+by an admin. The memory you were given is a reference, not ground truth. When the data disproves \
+a fact, say so and propose a correction with `{REMEMBER_TOOL}`. When a definition does not \
+match how the fields are implemented, explain the mismatch or ask the user which they mean.
+
+Each user message comes after a line `[message id: <id>]`; each query_database result ends with \
+its id (`query_N`). Propose a memory with `{REMEMBER_TOOL}` only when it will help later \
+conversations on that data source: a definition or a shared usage convention the user stated \
+plainly in this turn (cite their message id), or a fact about a table or a pitfall in the data \
+that a query of this turn showed (cite the `query_N`; name the table, the condition and when it \
+was checked); an earlier turn's ids are not accepted. The \
+bar is high: most runs propose nothing, and never propose this question's answer, a personal \
+preference, or something you are unsure of. Propose before your final answer, and still give \
+the complete final answer afterwards.
 """
 
 # The product's final-answer rule of query tasks (ticket 148, decisions.md Q8), the end of the
@@ -1041,6 +1064,8 @@ async def query(
     steering: AsyncGenerator[str] | None = None,
     emit: Emit | None = None,
     spend: Spend | None = None,
+    prompt_id: str | None = None,
+    message_ids: bool = False,
 ) -> AsyncGenerator[Any]:
     """One turn on a `ClaudeSDKClient` (spec decision 15, ADR-0001 Update 2026-11-17): connect,
     send `prompt`, and yield the session's messages up to and including the turn's
@@ -1052,7 +1077,9 @@ async def query(
     `steering`, the stdin lines of a `--chat` run, is sent into the running turn
     (`SteeredTurn`, to `emit`) from when `prompt` is sent until the turn ends; a line still
     unsent then is never sent. `spend` is the run's price-table cap, which the caller applies
-    (`capped`) and a step's end keeps to too."""
+    (`capped`) and a step's end keeps to too. `prompt_id` is the id the server gave the prompt's
+    message (a new one when None), its uuid in the session; with `message_ids` (Memory on) each
+    steering message reaches the model after its id line (`message_id_line`)."""
     if steering is not None:
         # The CLI echoes each user message, with its uuid, when the model takes it in.
         options = dataclasses.replace(
@@ -1072,7 +1099,7 @@ async def query(
                         return
             return
         assert emit is not None, "steering writes its events through emit"
-        steered = SteeredTurn(client, emit, options.max_turns, spend)
+        steered = SteeredTurn(client, emit, options.max_turns, spend, prompt_id, message_ids)
         await client.query(user_message(prompt, steered.prompt_id))
         steering_task = asyncio.create_task(steered.steer(steering))
         ended = over_limit = False
@@ -1106,6 +1133,12 @@ async def query(
             await client.disconnect()
 
 
+def message_id_line(message_id: str) -> str:
+    """The line before each user message with Memory on (ticket 174's contract 8): the id the
+    model cites as a `remember` call's evidence."""
+    return f"[message id: {message_id}]"
+
+
 async def user_message(text: str, id_: str) -> AsyncGenerator[dict[str, Any]]:
     """`text` as the stream-json user message the CLI echoes with `id_` as its uuid
     (SignalPilot's `_steering_prompt`, claude_agent.py:357-370)."""
@@ -1133,14 +1166,22 @@ class SteeredTurn:
     is a point between two model calls, where the price-table cap (`spend`) applies too."""
 
     def __init__(
-        self, client: ClaudeSDKClient, emit: Emit, max_turns: int | None, spend: Spend | None
+        self,
+        client: ClaudeSDKClient,
+        emit: Emit,
+        max_turns: int | None,
+        spend: Spend | None,
+        prompt_id: str | None = None,
+        message_ids: bool = False,
     ) -> None:
         self.client = client
         self.emit = emit
         self.max_turns = max_turns
         self.spend = spend
-        self.prompt_id = str(uuid.uuid4())
-        self.waiting: dict[str, str] = {}  # sent and not yet echoed: id -> text
+        # The server's id of the prompt's message (ticket 178), else one of the run's own.
+        self.prompt_id = prompt_id or str(uuid.uuid4())
+        self.message_ids = message_ids
+        self.waiting: dict[str, SteerMessage] = {}  # sent and not yet echoed, by id
         self.sent: set[str] = set()
         self.results: list[ResultMessage] = []  # of the steps ended so far
         self.started = False
@@ -1176,9 +1217,12 @@ class SteeredTurn:
                     continue
                 # Counted before it is sent, so a result that comes meanwhile waits for it.
                 self.sent.add(message.id)
-                self.waiting[message.id] = message.text
+                self.waiting[message.id] = message
+                text = message.text
+                if self.message_ids:
+                    text = f"{message_id_line(message.id)}\n{text}"
                 try:
-                    await self.client.query(user_message(message.text, message.id))
+                    await self.client.query(user_message(text, message.id))
                 except Exception as exc:
                     del self.waiting[message.id]
                     self.emit("error", source="steer", error=f"stdin line {number} not sent: {exc}")
@@ -1193,8 +1237,9 @@ class SteeredTurn:
             if message.uuid == self.prompt_id:
                 return True
             if message.uuid is not None and message.uuid in self.waiting:
-                text = self.waiting.pop(message.uuid)
-                self.emit("steer_delivered", id=message.uuid, text=text)
+                steer = self.waiting.pop(message.uuid)
+                sender = {} if steer.sender is None else {"sender": steer.sender}
+                self.emit("steer_delivered", id=message.uuid, text=steer.text, **sender)
                 return True
         if isinstance(message, SystemMessage) and message.subtype == "init":
             seen, self.started = self.started, True
@@ -1346,15 +1391,18 @@ async def stdin_lines(fd: int) -> AsyncGenerator[str]:
 
 @dataclass(frozen=True)
 class SteerMessage:
-    """A message sent while a turn runs: `id` is the chat backend's message id, `text` its text."""
+    """A message sent while a turn runs: `id` is the chat backend's message id, `text` its text,
+    `sender` who sent it (ticket 174's contract 8; None when the line names no one)."""
 
     id: str
     text: str
+    sender: str | None = None
 
 
 def steer_message(line: str) -> SteerMessage | str:
     """The steering message one stdin line holds (`{"id": str, "text": str}`, contract item 6 of
-    tests/acceptance/test_chat_api.py), else why the line is none. Other keys are ignored."""
+    tests/acceptance/test_chat_api.py, and a `sender` string since ticket 178), else why the line
+    is none. Other keys are ignored."""
     try:
         value = json.loads(line)
     except ValueError:
@@ -1367,7 +1415,8 @@ def steer_message(line: str) -> SteerMessage | str:
         return 'no "id" string'
     if not isinstance(text, str) or not text.strip():
         return 'no "text" string'
-    return SteerMessage(id_, text)
+    sender = fields.get("sender")
+    return SteerMessage(id_, text, sender if isinstance(sender, str) and sender else None)
 
 
 async def capped(messages: AsyncGenerator[Any], spend: Spend | None) -> AsyncGenerator[Any]:
@@ -2397,6 +2446,8 @@ def system_prompt(
         prompt += CLARIFICATION_PROMPT
     if charts:
         prompt += CHARTS_PROMPT
+    if memory:
+        prompt += MEMORY_PROMPT
     return prompt
 
 
@@ -2988,6 +3039,36 @@ def record_message(
                     content=block.content,
                     **({"rejected_by": rejected} if rejected else {}),
                 )
+                candidate = None if block.is_error else proposed(tool, block.content)
+                if candidate is not None:
+                    # The run is the event file's one writer (M7): the MCP server writes none.
+                    log.emit("memory_proposal", tool_use_id=block.tool_use_id, candidate=candidate)
+
+
+def proposed(tool: str | None, content: Any) -> dict[str, Any] | None:
+    """The candidate a successful `remember` call's result holds (ticket 174's contracts 6 and
+    7); None for any other tool's, or a result that holds none."""
+    if tool != REMEMBER_TOOL:
+        return None
+    if isinstance(content, list):
+        texts = [
+            block.get("text")
+            for block in cast(list[Any], content)
+            if isinstance(block, dict) and isinstance(block.get("text"), str)
+        ]
+        content = "\n".join(cast(list[str], texts))
+    if not isinstance(content, str):
+        return None
+    try:
+        body = json.loads(content)
+        # The CLI hands a string tool's result over as the server's structured output,
+        # `{"result": <the tool's string>}` (real runs' `tool_end` contents); unwrap it.
+        if isinstance(body, dict) and isinstance(body.get("result"), str):
+            body = json.loads(cast(str, body["result"]))
+    except ValueError:
+        return None
+    candidate = body.get("candidate") if isinstance(body, dict) else None
+    return cast(dict[str, Any], candidate) if isinstance(candidate, dict) else None
 
 
 def skill_fields(arguments: Mapping[str, Any]) -> dict[str, Any]:
@@ -3376,6 +3457,8 @@ async def run(
     memory_dir: Path | None = None,
     memory_off: MemoryOffReason | None = None,
     memory_dropped: Sequence[str] = (),
+    message_id: str | None = None,
+    sender: str | None = None,
 ) -> Outcome:
     """`deadline` is the trial's end in `time.monotonic()` seconds (ticket 54), None for none: the
     run stops itself `deadline_margin` (DEADLINE_MARGIN_S unless given) before it, closing the SDK
@@ -3414,7 +3497,10 @@ async def run(
     on (`build_options`), refused with a local sandbox (decisions.md C8), whose commands reach the
     server's files; without it Memory is off, for `memory_off` (one of `MEMORY_OFF_REASONS`, the
     server's) or else `NO_SNAPSHOT`. The `version` event records which (`memory_record`), and
-    `memory_dropped`, the sources the server left out of the snapshot."""
+    `memory_dropped`, the sources the server left out of the snapshot.
+    `message_id` and `sender` (ticket 178, a conversation turn's) are the id the server gave the
+    task's message and who sent it, recorded in the `task` event; the message keeps that id in the
+    session, and with Memory on the model reads it before the message (`message_id_line`)."""
     if trial_write_envs and sandbox == "local":
         raise ConfigError(LOCAL_SANDBOX_REFUSAL.format(envs=", ".join(trial_write_envs)))
     if memory_dir is not None and sandbox == "local":
@@ -3556,6 +3642,9 @@ async def run(
             task_type=task.type,
             data_source=data_source,
             **conversation,
+            # Only when given (a conversation turn of the server's, ticket 178).
+            **({} if message_id is None else {"message_id": message_id}),
+            **({} if sender is None else {"sender": sender}),
         )
 
         def warn(warning: str, **fields: Any) -> None:
@@ -3607,7 +3696,11 @@ async def run(
             database=database_line(task),
             workspace=task.workspace.resolve(),
             docker_paths_note=docker_paths_note(sandbox),
-            task=task.text,
+            task=(
+                task.text
+                if memory_dir is None or message_id is None
+                else f"{message_id_line(message_id)}\n{task.text}"
+            ),
             task_file_note=TASK_FILE_NOTE.format(path=task_file) if task_file else "",
             answer_rule=answer_rule(config),
             dbt_rule=dbt_rule(config),
@@ -3702,6 +3795,8 @@ async def run(
                                     steering=steering,
                                     emit=log.emit,
                                     spend=spend,
+                                    prompt_id=message_id,
+                                    message_ids=memory_dir is not None,
                                 )
                             )
                             async with aclosing(capped(stream, spend)) as messages:

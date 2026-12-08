@@ -86,11 +86,6 @@ from memory_support import (
     web_app,
 )
 
-TICKET_178 = pytest.mark.xfail(
-    strict=True, raises=AssertionError, reason="ticket 178: writing Memory is not built yet"
-)
-pytestmark = TICKET_178
-
 TEXT = "Revenue means order amount net of refunds."
 
 

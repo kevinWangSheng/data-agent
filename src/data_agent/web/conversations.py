@@ -28,9 +28,11 @@ from data_agent.config import EffectiveConfig
 from data_agent.settings.access import Identity
 from data_agent.settings.resolve import Pinned, Where
 from data_agent.web.launcher import (
+    MEMORY_DIR_FLAG,
     SANDBOX,
     WORKSPACE,
     Launcher,
+    MemoryRun,
     Refused,
     Running,
     check_source,
@@ -40,6 +42,8 @@ from data_agent.web.runs import CONVERSATIONS, RunsDir, is_plain_name, web_threa
 from data_agent.web.sources import DataSource
 
 INDEX = "conversation.json"
+# The sender of a message in local mode or from the admin token (ticket 174's contract 8, M14).
+LOCAL_SENDER = "local"
 CLAUDE_CONFIG = "claude-config"
 # A conversation only queries (spec decision 3), with the server's config (every layer on by
 # default).
@@ -121,6 +125,7 @@ class Conversations:
         pinned: Pinned | None = None,
         owner: Identity | None = None,
         platform: str | None = None,
+        sender: str | None = None,
     ) -> dict[str, Any]:
         """A message: a new turn when the conversation has none running, else a steer into the
         running one. Refused (409) while a run of another conversation or of the run form is
@@ -137,7 +142,12 @@ class Conversations:
         `owner` (a message on the web) a new turn goes into the session index under the
         conversation's thread (`Launcher.launch`; a conversation made on the web keeps the owner
         it was made by). `platform`: the chat platform whose bot sends it (None: the web), which
-        decides whether a new turn reads Memory (`Launcher.memory_args`, ticket 177)."""
+        decides whether a new turn reads Memory (`Launcher.memory_args`, ticket 177).
+
+        Every message gets an id of the server's and its sender (ticket 178, decisions.md M10 and
+        M14), kept in the index and handed to the run: `sender` (a chat platform's user,
+        `slack:U...`), else `owner`'s user (the person signed in on the web), else `local` (local
+        mode, the admin token)."""
         if not text.strip():
             raise Refused(400, "the message is empty")
         with self.launcher.lock:
@@ -146,10 +156,12 @@ class Conversations:
             if live is not None and live.conversation == conversation:
                 if network and not live.network:
                     raise Refused(409, STEER_NETWORK_OFF)
-                return self.steer(index, live, text)
+                return self.steer(index, live, text, sender_of(owner, sender))
             settings = self.launcher.settings(where, overrides, pinned)
             online = self.launcher.network_for(network, settings)
-            return self.start_turn(index, text, online, settings, owner, platform)
+            return self.start_turn(
+                index, text, online, settings, owner, platform, sender_of(owner, sender)
+            )
 
     def cancel(self, conversation: str) -> dict[str, Any]:
         """Stops the conversation's running turn (as the run form's cancel stops a run); returns
@@ -170,6 +182,7 @@ class Conversations:
         settings: EffectiveConfig | None = None,
         owner: Identity | None = None,
         platform: str | None = None,
+        sender: str = LOCAL_SENDER,
     ) -> dict[str, Any]:
         self.launcher.check_configured()
         settings = self.launcher.settings() if settings is None else settings
@@ -182,16 +195,22 @@ class Conversations:
         workspace = directory / WORKSPACE
         number = len(index["turns"]) + 1
         resume = self.resume(index)
+        message_id = str(uuid.uuid4())
+        memory_on = False
 
         def prepare(run_dir: Path) -> tuple[list[str], Path]:
+            nonlocal memory_on
             workspace.mkdir(parents=True, exist_ok=True)
+            memory = self.launcher.memory_args(run_dir, settings, platform)
+            memory_on = MEMORY_DIR_FLAG in memory
             # The server's config, its sources the server's: every one, by name and kind.
             args = [
                 f"--task={text}",
                 *("--type", TASK_TYPE, *self.launcher.config_args(run_dir, network, settings)),
-                *self.launcher.memory_args(run_dir, settings, platform),
+                *memory,
                 *("--events-dir", str(run_dir), "--workspace", str(workspace)),
                 *("--chat", "--conversation-dir", str(directory), "--turn", str(number)),
+                *("--message-id", message_id, "--sender", sender),
                 *("--sandbox", SANDBOX),
                 *(("--network",) if network else ()),
                 "--charts",
@@ -202,18 +221,31 @@ class Conversations:
 
         running = self.launcher.launch(text, TASK_TYPE, prepare, index["id"], owner)
         running.network = network
+        if memory_on:
+            # Stored when the run has ended well (`Launcher.finish`, M8): its candidates were
+            # proposed on the sources this turn opened.
+            running.memory = MemoryRun(opened, sender)
         index["turns"].append(
-            {"turn": number, "run_id": running.run_id, "message": text, "steers": []}
+            {
+                "turn": number,
+                "run_id": running.run_id,
+                "message": text,
+                "steers": [],
+                "message_id": message_id,
+                "sender": sender,
+            }
         )
         write_index(directory, index)
         return {"kind": "turn", "turn": number, "run_id": running.run_id}
 
-    def steer(self, index: dict[str, Any], live: Running, text: str) -> dict[str, Any]:
+    def steer(
+        self, index: dict[str, Any], live: Running, text: str, sender: str = LOCAL_SENDER
+    ) -> dict[str, Any]:
         """Adds the message to the running turn's steers and writes it to the run's stdin. A run
         that has just stopped reading (it wrote its `result` and is exiting) never gets it; its
         event file then shows no `steer_delivered` for it."""
         [turn] = [turn for turn in index["turns"] if turn["run_id"] == live.run_id]
-        message = {"id": str(uuid.uuid4()), "text": text}
+        message = {"id": str(uuid.uuid4()), "text": text, "sender": sender}
         turn["steers"].append(message)
         write_index(self.root / index["id"], index)
         if live.stdin is not None:
@@ -280,13 +312,34 @@ class Conversations:
             "single_run": False,
             "created_at": index["created_at"],
             "running": live is not None and live.conversation == index["id"],
-            "turns": [{**turn, "status": self.status(turn["run_id"])} for turn in index["turns"]],
+            "turns": [
+                {
+                    **turn,
+                    # A steer's sender stays in the index (ticket 178); the row's steers keep
+                    # their shape (tests/acceptance/test_chat_api.py contract item 6).
+                    "steers": [
+                        {"id": steer["id"], "text": steer["text"]} for steer in turn["steers"]
+                    ],
+                    "status": self.status(turn["run_id"]),
+                }
+                for turn in index["turns"]
+            ],
         }
 
     def status(self, run_id: str) -> str:
         summary = self.runs.summary(run_id)
         # A turn's directory is made before its process starts; one removed since has failed.
         return summary["status"] if summary is not None else "failure"
+
+
+def sender_of(owner: Identity | None, sender: str | None) -> str:
+    """Who sent a message (M14): the chat platform's user, else the person signed in, else
+    `local` (local mode, the admin token)."""
+    if sender:
+        return sender
+    if owner is not None and owner.user:
+        return owner.user
+    return LOCAL_SENDER
 
 
 def single_row(summary: dict[str, Any], live: Running | None) -> dict[str, Any]:

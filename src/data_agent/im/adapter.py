@@ -199,7 +199,8 @@ class ConversationsLike(Protocol):
 
 class ScopedConversations(Protocol):
     """`Conversations.send` with a turn's settings (ticket 161), used only with a config, and the
-    platform's name, which decides whether the turn reads Memory (ticket 177: Slack only, C6)."""
+    platform's name, which decides whether the turn reads Memory (ticket 177: Slack only, C6),
+    and the message's sender (`<platform>:<user id>`, ticket 178)."""
 
     def send(
         self,
@@ -210,6 +211,7 @@ class ScopedConversations(Protocol):
         overrides: Mapping[str, Any] | None = None,
         pinned: Pinned | None = None,
         platform: str | None = None,
+        sender: str | None = None,
     ) -> dict[str, Any]: ...
 
 
@@ -462,7 +464,9 @@ class Adapter:
             if thread is not None:
                 self.joined.add(key)
             await self.write_map()
-        await self.send_turn(conversation, question, chat, thread, key, settings)
+        await self.send_turn(
+            conversation, question, chat, thread, key, settings, self.sender(message.user_id)
+        )
 
     async def handle_press(self, press: Press) -> None:
         if press.user_id not in self.allowed:
@@ -486,7 +490,19 @@ class Adapter:
         # A press names no workspace: the thread's settings are those its messages gave it.
         settings = await self.known_settings(key) if self.config is not None else None
         # A refused answer (another run going) leaves the question open, its buttons on.
-        await self.send_turn(question.conversation, option, chat, question.thread_id, key, settings)
+        await self.send_turn(
+            question.conversation,
+            option,
+            chat,
+            question.thread_id,
+            key,
+            settings,
+            self.sender(press.user_id),
+        )
+
+    def sender(self, user_id: str) -> str:
+        """A message's sender as a turn records it (M10, M14): `<platform>:<user id>`."""
+        return f"{self.platform.name}:{user_id}"
 
     async def send_turn(
         self,
@@ -496,12 +512,15 @@ class Adapter:
         thread: str | None,
         key: Key | None = None,
         settings: ThreadSettings | None = None,
+        sender: str | None = None,
     ) -> bool:
         """Whether `send()` took the message (a turn or a steer); a refusal is told. A taken
         message, pressed or typed, answers the conversation's open questions, so they close.
         With the thread's `settings` (a config given), the turn is started at its scope with its
         overrides and what it pinned, its first turn pinning them; a new turn is recorded in the
-        session index."""
+        session index. `sender` (the platform user who sent it) goes with it when a config is
+        given and it is known; the unscoped `send` takes none."""
+        known: dict[str, Any] = {} if sender is None else {"sender": sender}
         try:
             if settings is not None and key is not None:
                 if settings.pinned is None and not await self.pin(settings, key, chat, thread):
@@ -515,13 +534,14 @@ class Adapter:
                     overrides=dict(settings.overrides),
                     pinned=settings.pinned,
                     platform=self.platform.name,
+                    **known,
                 )
             elif self.config is not None:
                 # A thread with no settings (a press the adapter has none for): the platform
                 # still decides Memory (C6).
                 scoped = cast(ScopedConversations, self.conversations)
                 sent = await asyncio.to_thread(
-                    scoped.send, conversation, text, platform=self.platform.name
+                    scoped.send, conversation, text, platform=self.platform.name, **known
                 )
             else:
                 sent = await asyncio.to_thread(self.conversations.send, conversation, text)

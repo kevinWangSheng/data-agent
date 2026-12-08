@@ -50,7 +50,7 @@ from data_agent.settings import memory
 from data_agent.settings.access import Identity
 from data_agent.settings.resolve import Pinned, Where, opened, resolve
 from data_agent.settings.store import SettingsError, Store
-from data_agent.web.runs import RunsDir, web_thread
+from data_agent.web.runs import RunsDir, read_from, web_thread
 from data_agent.web.sources import DataSource, check_layout, overlap, source_leaves
 from data_agent.workspace_guard import (
     is_credential,
@@ -85,6 +85,7 @@ DUCKDB_SIDE_SUFFIXES = (".wal",)
 # directory named by the server, never after a source (M19).
 MEMORY_DIR_PREFIX = "memory-"
 MEMORY_FILE = "MEMORY.md"
+MEMORY_DIR_FLAG = "--memory-dir"
 # The chat platforms whose turns read Memory (decisions.md C6); a web turn (no platform) does too.
 MEMORY_PLATFORMS = ("slack",)
 
@@ -150,6 +151,15 @@ class StdinWriter:
             self.stdin.close()
 
 
+@dataclass(frozen=True)
+class MemoryRun:
+    """What a turn with Memory on needs for its candidates to be stored once it has ended well
+    (ticket 178, M8): the data sources it was open to and who started it (M14)."""
+
+    sources: list[str]
+    started_by: str
+
+
 @dataclass
 class Running:
     run_id: str
@@ -167,6 +177,8 @@ class Running:
     network: bool | None = None
     # Set once the server has seen the run exit and cleaned up after it (`finish`).
     done: bool = False
+    # A conversation turn with Memory on (ticket 178); None for every other run.
+    memory: MemoryRun | None = None
 
 
 Prepare = Callable[[Path], tuple[list[str], Path]]
@@ -310,7 +322,7 @@ class Launcher:
             log.exception("Memory is off for this run: its snapshot could not be made")
             return memory_off("snapshot_failed")
         dropped = [arg for name in snapshot.dropped for arg in dropped_arg(name)]
-        return ["--memory-dir", str(directory), *dropped]
+        return [MEMORY_DIR_FLAG, str(directory), *dropped]
 
     def network_for(self, asked: bool | None, settings: EffectiveConfig | None = None) -> bool:
         """Whether a run gets the network: as the request asks, else as the server's switch is.
@@ -518,8 +530,9 @@ class Launcher:
             self.finish(running)
 
     def finish(self, running: Running) -> None:
-        """After the run's process exits: stops what it left running in its group, and records
-        how it ended when it wrote no `result` event. Runs once per run."""
+        """After the run's process exits: stops what it left running in its group, records
+        how it ended when it wrote no `result` event, and stores a Memory turn's candidates when
+        it ended well (`store_proposals`). Runs once per run."""
         if running.done:
             return
         if running.group and group_alive(running.process.pid):
@@ -530,6 +543,30 @@ class Launcher:
         if running.stdin is not None:
             running.stdin.close()
         running.done = True
+        self.store_proposals(running)
+
+    def store_proposals(self, running: Running) -> None:
+        """The `memory_proposal` candidates of a Memory turn that ended well (decisions.md C3: a
+        successful `result` and an `answer` event), checked and stored in the settings store as
+        proposals (`memory.ingest`, M8). A run that failed, was cancelled or ran out of time
+        has its candidates dropped (M9). The event file is only read, never written (M9). A
+        failure is logged: it never keeps the server from going on."""
+        if running.memory is None or self.store is None:
+            return
+        try:
+            path = self.runs.event_file(running.run_id)
+            events = [] if path is None else read_from(path).events
+            if not ended_well(events):
+                return
+            memory.ingest(
+                self.store,
+                running.run_id,
+                events,
+                sources=running.memory.sources,
+                started_by=running.memory.started_by,
+            )
+        except Exception:
+            log.exception("run %s: its Memory candidates could not be stored", running.run_id)
 
     def stop(self, running: Running) -> None:
         """SIGTERM, then SIGKILL for whatever is left after the grace period. A run that leads its
@@ -549,6 +586,19 @@ def config_file(path: Path, leaves: dict[str, Any]) -> list[str]:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(toml_text(leaves), encoding="utf-8")
     return ["--config", str(path)]
+
+
+def ended_well(events: Sequence[Mapping[str, Any]]) -> bool:
+    """Decisions.md C3: the run's last event is a successful `result`, and it wrote an `answer`."""
+    if not events:
+        return False
+    last = events[-1]
+    succeeded = (
+        last.get("type") == "result"
+        and last.get("subtype") == "success"
+        and not last.get("is_error")
+    )
+    return succeeded and any(event.get("type") == "answer" for event in events)
 
 
 def memory_off(reason: str) -> list[str]:
