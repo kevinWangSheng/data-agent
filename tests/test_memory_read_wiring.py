@@ -14,6 +14,7 @@ from typing import Any
 
 import pytest
 
+from data_agent import cli
 from data_agent.agent import memory_record
 from data_agent.config import load_effective_config
 from data_agent.settings import memory
@@ -275,3 +276,18 @@ def test_a_snapshot_directory_inside_a_skills_directory_turns_memory_off(tmp_pat
         args = t.turn()
     assert flag(args, "--memory-off") == "unsafe_location" and "--memory-dir" not in args
     assert snapshot_files(t.runs_dir) == []
+
+
+@pytest.mark.parametrize("name", ["crm", "-archive"])
+def test_a_dropped_source_s_name_reaches_the_run_s_parser_as_one_value(
+    tmp_path: Path, name: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A source name may start with `-` (Codex review): it must not read as an option."""
+    tokens = launcher_module.dropped_arg(name)
+    capsys.readouterr()
+    with pytest.raises(SystemExit):
+        # No --memory-dir: parsed, then refused by the run's own check, after the value is read.
+        cli.main(["run", "--task", "x", "--type", "query", *tokens])
+    err = capsys.readouterr().err
+    assert "expected one argument" not in err, err
+    assert "required: --workspace" in err or "--memory-dropped goes with" in err, err

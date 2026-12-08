@@ -309,7 +309,7 @@ class Launcher:
         except Exception:
             log.exception("Memory is off for this run: its snapshot could not be made")
             return memory_off("snapshot_failed")
-        dropped = [arg for name in snapshot.dropped for arg in ("--memory-dropped", name)]
+        dropped = [arg for name in snapshot.dropped for arg in dropped_arg(name)]
         return ["--memory-dir", str(directory), *dropped]
 
     def network_for(self, asked: bool | None, settings: EffectiveConfig | None = None) -> bool:
@@ -553,6 +553,12 @@ def config_file(path: Path, leaves: dict[str, Any]) -> list[str]:
 
 def memory_off(reason: str) -> list[str]:
     return ["--memory-off", reason]
+
+
+def dropped_arg(name: str) -> list[str]:
+    """`--memory-dropped NAME`; attached (`--memory-dropped=NAME`) for a source name starting
+    with `-`, which the run's parser would otherwise take for an option."""
+    return [f"--memory-dropped={name}"] if name.startswith("-") else ["--memory-dropped", name]
 
 
 class UnsafeLocation(Exception):
