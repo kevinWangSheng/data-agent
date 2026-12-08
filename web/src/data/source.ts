@@ -100,6 +100,79 @@ export type Layer = {
 /** A change of a layer (`GET /api/settings/history`); a secret's has `secret` and no value. */
 export type Change = { user: string; at: string; scope: string; key: string; before: unknown; after: unknown; secret: boolean }
 
+/** Who did something to a memory, as recorded: a platform user id, or `local` for local mode and
+ *  the admin token (memory decision M14). */
+export type Actor = string
+
+/** An active memory (`GET /api/memory`). An ordinary person gets `id`, `source`, `kind` and `text`
+ *  only (M22); an org admin the whole row. */
+export type MemoryRow = {
+  id: number
+  source: string
+  kind: string
+  text: string
+  replaces?: number | null
+  proposal_id?: number | null
+  created_by?: Actor
+  created_at?: string
+}
+
+/** A proposal as stored (`GET /api/memory/proposals`, pending ones only). `previously`: the same
+ *  text was declined or deleted before (M13). `started_by` is who started the run, `senders` who
+ *  sent the messages it cites (M14). */
+export type Proposal = {
+  id: number
+  run_id: string
+  tool_use_id: string | null
+  source: string | null
+  kind: string | null
+  text: string | null
+  evidence_refs: string[]
+  replaces: number | null
+  status: string
+  reason: string | null
+  previously: 'declined' | 'deleted' | null
+  started_by: Actor
+  senders: Actor[]
+  created_at: string
+  decided_by: Actor | null
+  decided_at: string | null
+}
+
+/** What one of a proposal's evidence refs is in its run's events: a message, a query (its SQL,
+ *  data source and the start of its result), or nothing the events hold (`kind` null). */
+export type Evidence =
+  | { ref: string; kind: 'message'; text: string | null; sender: Actor | null }
+  | { ref: string; kind: 'query'; sql: string | null; source: string | null; result: string }
+  | { ref: string; kind: null }
+
+/** A run's candidate and what became of it (`GET /api/runs/{id}/memory`, M9): stored (`pending`,
+ *  `duplicate`, `rejected` with its reason, or decided since), or `unsaved` (`id` null: the run
+ *  did not end well, or its candidates are not stored yet). */
+export type RunProposal = {
+  id: number | null
+  run_id: string
+  source: string | null
+  kind: string | null
+  text: string | null
+  status: string
+  reason: string | null
+}
+
+/** Memory: the active memories (anyone), and the review of proposals (org admins only; the
+ *  server answers 403 to anyone else). A refusal fails with the server's reason (409 a conflict). */
+export interface MemorySource {
+  memories(): Promise<MemoryRow[]>
+  proposals(): Promise<Proposal[]>
+  evidence(id: number): Promise<Evidence[]>
+  /** Makes the proposal an active memory; answers it. */
+  approve(id: number): Promise<MemoryRow>
+  decline(id: number): Promise<Proposal>
+  /** A new memory of `text` replacing this one (M12); answers the new one. */
+  edit(id: number, text: string): Promise<MemoryRow>
+  remove(id: number): Promise<void>
+}
+
 /** The signed-in person and the settings (local and cloud servers). */
 export interface AccountSource {
   me(): Promise<Me>
@@ -117,6 +190,8 @@ export interface AccountSource {
   history(scope: string): Promise<Change[]>
   /** Takes the config files' values of `keys` into the layer; answers the layer. */
   useFile(scope: string, keys: string[]): Promise<Layer>
+  /** Only a server with a settings store has it. */
+  memory?: MemorySource
 }
 
 /** A 401 of an `/api` call: no session, or one that ended. */
@@ -167,6 +242,8 @@ export interface LiveSource {
   send(id: string, text: string, network?: boolean): Promise<Sent>
   /** Stops the conversation's running turn; answers its row. */
   cancelTurn(id: string): Promise<ConversationRow>
+  /** The run's memory candidates, each with its status (M9). */
+  runMemory?(runId: string): Promise<RunProposal[]>
 }
 
 export interface DataSource {
@@ -334,6 +411,8 @@ export function localSource(
       throw error
     }
     if (!response.ok) throw new Error(await reason(response))
+    // A 204 (a memory's delete) has no body.
+    if (response.status === 204) return undefined as T
     return (await response.json()) as T
   }
   const put = <T,>(path: string, body: unknown) =>
@@ -350,6 +429,7 @@ export function localSource(
   const rows = () => send<RunRow[]>('runs')
   const runPath = (id: string) => `runs/${encodeURIComponent(id)}`
   const conversationPath = (id: string) => `conversations/${encodeURIComponent(id)}`
+  const proposalPath = (id: number) => `memory/proposals/${encodeURIComponent(id)}`
 
   const follow = (id: string, after: number, on: FollowHandlers) => {
     let last = after
@@ -448,6 +528,7 @@ export function localSource(
       startConversation: async () => (await post<{ id: string }>('conversations', {})).id,
       send: (id, text, network) => post<Sent>(`${conversationPath(id)}/messages`, network === undefined ? { text } : { text, network }),
       cancelTurn: (id) => post<ConversationRow>(`${conversationPath(id)}/cancel`),
+      runMemory: async (runId) => (await send<{ proposals: RunProposal[] }>(`${runPath(runId)}/memory`)).proposals,
     },
     account: {
       me: () => send<Me>('me'),
@@ -466,6 +547,15 @@ export function localSource(
       writeSetting: (scope, key, value) => put<Layer>(scoped('settings', scope), { key, value }),
       history: (scope) => send<Change[]>(scoped('settings/history', scope)),
       useFile: (scope, keys) => post<Layer>(scoped('settings/use-file', scope), { keys }),
+      memory: {
+        memories: async () => (await send<{ memories: MemoryRow[] }>('memory')).memories,
+        proposals: async () => (await send<{ proposals: Proposal[] }>('memory/proposals')).proposals,
+        evidence: async (id) => (await send<{ evidence: Evidence[] }>(`${proposalPath(id)}/evidence`)).evidence,
+        approve: (id) => post<MemoryRow>(`${proposalPath(id)}/approve`),
+        decline: (id) => post<Proposal>(`${proposalPath(id)}/decline`),
+        edit: (id, text) => put<MemoryRow>(`memory/${encodeURIComponent(id)}`, { text }),
+        remove: (id) => send<void>(`memory/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+      },
     },
   }
 }

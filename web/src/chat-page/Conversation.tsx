@@ -3,11 +3,12 @@
 // it will be. A single run takes no follow-up.
 
 import { Send, Square } from 'lucide-react'
-import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 
 import type { LiveSource } from '../data/source'
 import { errorText } from '../format'
 import { answerable, composer, conversationTitle, type Composer } from './layout'
+import { ProposalStatus } from './ProposalStatus'
 import { Transcript } from './Transcript'
 import { useConversation } from './useConversation'
 
@@ -86,6 +87,9 @@ export function Conversation({
     }
   }, [live])
   const networkAsked = network ?? startsWith
+  // The run's memory proposals, after each turn ends (memory ticket 180); a server without Memory
+  // has no such call.
+  const runMemory = useMemo(() => (live.runMemory ? (runId: string) => live.runMemory!(runId) : undefined), [live])
   const [busy, setBusy] = useState(false)
   const [actionError, setActionError] = useState<string | null>(null)
   const input = useRef<HTMLTextAreaElement>(null)
@@ -159,6 +163,7 @@ export function Conversation({
       onPick={(option) => void post(option, false)}
       runHref={runHref}
       onGo={onGo}
+      afterTurn={runMemory && ((turn) => <ProposalStatus runId={turn.runId} status={turn.status} load={runMemory} />)}
       notice={error && <div className="banner banner-fail mx-4 mt-2 text-[12px]">Lost touch with the backend: {error}</div>}
       empty={<div className="py-16 text-center text-ink-3">Ask a question about your data. The agent picks the data sources it needs.</div>}
       footer={

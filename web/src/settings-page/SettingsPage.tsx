@@ -2,7 +2,8 @@
 // workspace, channel, personal), each with where its value comes from; what the person may change
 // here is editable, a key `[policy]` locks is greyed out, the deployment's keys and data sources
 // are shown only. Where the config files and the stored org layer disagree it says so, and an
-// organisation admin may take the files' values. Each layer's change history is below.
+// organisation admin may take the files' values. Each layer's change history is below, then the
+// deployment's Memory (./MemorySection.tsx).
 //
 // `<base>settings?scope=<scope id>` opens a layer (the link `!configure` gives opens a channel's).
 
@@ -11,6 +12,7 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 
 import type { AccountSource, Change, Layer, Me, SettingRow } from '../data/source'
 import { errorText } from '../format'
+import { MemorySection } from './MemorySection'
 import { changeText, editText, grouped, parseValue, scopeLabel, shownValue, sourceLabel, tabsFor } from './model'
 
 /** The page's address for a layer. */
@@ -123,6 +125,8 @@ export function SettingsPage({ account, scope, onScope }: { account: AccountSour
         {!layer && !error && <div className="text-ink-3">Loading {scopeLabel(shown, me)}…</div>}
         {layer && <LayerView account={account} layer={layer} me={me} saving={saving} onChange={change} />}
         {layer && <HistoryView history={history} />}
+        {/* The deployment's, not the layer's (memory ticket 180); once the page knows who is in. */}
+        {account.memory && me && <MemorySection memory={account.memory} admin={me.org_admin} />}
       </div>
     </div>
   )
