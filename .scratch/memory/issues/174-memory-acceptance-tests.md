@@ -1,10 +1,10 @@
 # 174 — Memory：验收测试（开关与评测强制关、存储与批准、读取接线、写入、网页接口、真实模型端到端）
 
-Status: done
+Status: in-review
 Blocked by: —
 Spec: ../spec.md（Testing Decisions"验收测试接缝""174 提议、人审的契约"）；决定：`docs/adr/0013-memory.md`、`../decisions.md` M1–M30
-Claimed by: claude-opus-5-5 (worktree 174b-memory-xfail-fix)
-Branch: worktree-174b-memory-xfail-fix
+Claimed by: claude-opus-5-5 (worktree 174c-memory-e2e-cancel)
+Branch: worktree-174c-memory-e2e-cancel
 
 ## Goal
 
@@ -117,9 +117,9 @@ spec"验收测试接缝"的每一组都有验收测试，写在约定的接缝�
 
 ## Ledger
 
-- Attempts: 2 (this rework)
-- Review rounds: 1 (rework)
-- Model spend: $0 (no data-agent model calls)
+- Attempts: 3 (rework round 2)
+- Review rounds: 1 (rework 2)
+- Model spend: $0
 
 ## Comments
 
@@ -291,3 +291,34 @@ spec"验收测试接缝"的每一组都有验收测试，写在约定的接缝�
   2. A sibling helper (`test_chat_e2e.py:157`) uses `error: type[Exception]` where this one uses a bool. Not fixed: the ticket says to copy helpers into this file rather than share them, both forms are explicit, and the bool marks setup waits versus feature waits, which is the line this rework is about.
   3. `wait_until` has no direct test. Not fixed: the evidence is the before/after pytest runs above, and Codex's separate check covered each exception type.
 - `eng:code-review main`, Spec: pass. Nothing missing and no scope creep. One nit, the steer-wait duplication, is the same one fixed in `1008cc2`.
+
+### 2026-12-08 主会话：退回（第 2 轮）
+
+退回：原因——服务器上真实模型跑 `test_memory_e2e.py`（`--runxfail`，main `d95a94f`）：3 passed、1 failed。失败的是 `test_a_cancelled_run_stores_nothing`（`test_memory_e2e.py:326` `assert proposals(server, run_id) == []`），实际返回一行 `{'id': None, ..., 'status': 'unsaved'}`。取消本身正确：`/cancel` 200、轮次 `cancelled`、事件文件有 1 条 `memory_proposal` 且无 `result`；设置库里没有这次运行的任何提议（只有别的测试批准过的 1 行）。原因：179 的 `GET /api/runs/{id}/memory` 按 M9 把从未入库的候选列为 `unsaved`（`id: None`），180 的前端据此显示"未保存"；契约 11 只写了"该运行的提议"，本测试把"什么都没存"读成了空列表。
+
+修法（照 M9 与契约 11，不改其他契约）：取消那条测试的断言改为"没有任何已入库的提议"——返回的每一行都是 `status == "unsaved"` 且 `id is None`（或直接查设置库里该 run 没有行），并保留"取消真的发生了"的前置断言。同时检查 `test_memory_e2e.py` 与 `memory_support.py` 里其他把路由空列表当"没入库"的地方（如普通问数那条：它本来就没有候选，`[]` 仍然对，保持）。只改断言的判定方式，不改输入、超时、流程。
+
+证据：本地 `make check`；e2e 不在本地跑（要模型），由主会话在服务器复跑。新分支从 origin/main 建（原分支已合入）。
+
+### 2026-12-08 工单 agent 最终回复（主会话抄入）
+
+### 2026-12-08 Ticket agent, rework round 2 (branch `worktree-174c-memory-e2e-cancel`)
+- **Commits:**
+  - `356f938`: the cancelled run's check becomes "no stored proposal" (M9, C15).
+  - `b1d8f3f`: the same check written the way the contract words it, `status == "unsaved"` and `id is None` (review nit).
+  - `git diff main...HEAD --stat`: only `tests/acceptance/test_memory_e2e.py`, 3 lines added and 1 removed.
+- **Other uses of the route checked:**
+  - The plain question at `:284` has no candidate, so `== []` stays.
+  - `:249` and `:268` only filter `pending` rows.
+  - `memory_support.py` never compares the route's result with an empty list.
+- **`make check`** (on `356f938`, saved in `runs/make-check.txt`):
+  - ruff: "All checks passed!"; basedpyright: "0 errors, 0 warnings, 0 notes".
+  - pytest: `4848 passed, 3 skipped, 116 deselected`.
+  - web: `Tests 511 passed (511)`; exit 0.
+  - On `b1d8f3f` (which only rewrites the check) I re-ran ruff check, ruff format and basedpyright on the file: all clean.
+  - `pytest -m integration --collect-only`: all 4 e2e tests collect.
+- **Real run:** none here; it needs the model. The main session re-runs `test_memory_e2e.py` on the server (`--runxfail`).
+- **Reviews:**
+  - `da-review main` (on `356f938`): no findings ("No actionable defects found"; `runs/da-review.txt`).
+  - `eng:code-review main`, Standards: no hard violations. One nit: use `is None` and state the check the positive way. Fixed in `b1d8f3f`.
+  - `eng:code-review main`, Spec: nothing missing and no scope creep. The same `is None` nit, fixed in `b1d8f3f`.

@@ -342,3 +342,15 @@ async def test_a_telegram_turn_with_no_thread_settings_still_names_its_platform(
     key = ("telegram", "-100777", None)
     assert await adapter.send_turn("conv1", "How many orders?", "-100777", None, key, None)
     assert conversations.sent == [{"platform": "telegram"}]
+
+
+async def test_a_slack_turn_with_no_thread_settings_names_its_sender(tmp_path: Path) -> None:
+    """Ticket 178 (M10): the press path's scoped `send` carries the platform user who sent it."""
+    runs = RunsDir(tmp_path)
+    conversations = RecordingConversations(runs)
+    config = load_effective_config([write_config(tmp_path, MEMORY_ON, None)], {}, {})
+    adapter = Adapter(QuietPlatform("slack"), conversations, runs, ["U0ALICE01"], config=config)
+    key = ("slack", "C0SALES01", None)
+    sender = adapter.sender("U0ALICE01")
+    assert await adapter.send_turn("conv1", "Yes.", "C0SALES01", None, key, None, sender)
+    assert conversations.sent == [{"platform": "slack", "sender": "slack:U0ALICE01"}]

@@ -1,10 +1,10 @@
 # 178 — Memory 写入：`remember` 工具、提示词那一节、`memory_proposal` 事件、消息 id 与发送人、运行成功后服务端入库
 
-Status: ready-for-agent
+Status: done
 Blocked by: 177
 Spec: ../spec.md（"写入"M4–M10、M14；"读取"M20；"作用域与权限"M22 最后一条；Testing Decisions"写入"）；ADR-0013 决定 2
-Claimed by: —
-Branch: —
+Claimed by: claude-opus-5-5 (ticket agent)
+Branch: worktree-178-memory-write
 
 ## Goal
 
@@ -117,10 +117,135 @@ Branch: —
 
 ## Ledger
 
-- Attempts: 0
-- Review rounds: 0
-- Model spend: $0 (data-agent model calls only, read from run event files; Claude Code / Codex subscription usage is not recorded)
-- Outcome: — (accepted | returned)
-- Human review minutes: — (filled by the human at merge, optional)
+- Attempts: 1
+- Review rounds: 1 (da-review: 1 fix; eng:code-review: 2 fixes, the rest with reasons above)
+- Model spend: $0 (the ticket agent called no model)
+- Outcome: —
+
+---
 
 ## Comments
+
+### 2026-12-08 工单 agent 最终回复（主会话抄入）
+
+**What was built**
+- **Tool:** `remember` is served only when Memory is on.
+  - Arguments are checked immediately: source, kind, text, evidence, and `replaces` must be a valid id.
+  - `query_N` is resolved to its data source inside the MCP server. Only `query_database` results count (C9); the same text in `sandbox_exec` output does not.
+  - The reply is the candidate plus the fixed "not saved yet" sentence (contract 7).
+- **Prompt and tool description:** with Memory on, the system prompt gets a "Memory" section (M4, M20), and the tool description carries the same rules.
+- **Event:** the run writes `memory_proposal` only after a successful `remember` result (M7).
+- **Message ids and senders:**
+  - The server makes an id for every message, first and steered, and records the sender: the signed-in user on the web, `slack:<user id>` from Slack, `local` in local or token mode.
+  - Both are written to the conversation index and passed to the run with `--message-id` / `--sender`.
+  - With Memory on, the model sees `[message id: …]` before each message.
+- **Storing:** after `Launcher.finish`, a turn that had Memory on and ended well (C3: successful `result` plus an `answer`) has its candidates stored with `memory.ingest`. The event file is only read, never written.
+
+**Evidence**
+- `make check`: `All checks passed!`; `4830 passed, 3 skipped, 116 deselected, 4 xfailed`.
+- `uv run pytest tests/acceptance/test_memory_write.py -v`: `24 passed in 14.31s`.
+- `git diff main -- tests/acceptance | grep '^[-+]' | grep -v '^[-+][-+]'` shows only these deleted lines (nothing under `tests/fixtures`):
+  ```
+  -TICKET_178 = pytest.mark.xfail(
+  -    strict=True, raises=AssertionError, reason="ticket 178: writing Memory is not built yet"
+  -)
+  -pytestmark = TICKET_178
+  -
+  ```
+- **Real run (step 3, no model):** `uv run python runs/178/real_server.py runs/178/real` starts `data-agent mcp-server --config … --duckdb …` over stdio with `DATA_AGENT_MEMORY=1`, on a one-source config. Output:
+  ```
+  remember listed: True
+  query_database: [result id: query_1; give it to display_chart as query_id to chart it]
+  remember table query_1: isError=False: {"candidate": {"source": "shop", "kind": "table", ..., "queries": {"query_1": "shop"}}, ...
+  remember table query_9: isError=True: Error executing tool remember: query_9 is no query_database result of this run
+  remember definition 949a6b3b: isError=False: {"candidate": {... "evidence_refs": ["949a6b3b-..."], "queries": {}}, ...
+  ```
+- **No clean baseline:** the first full-suite run happened while I was already editing the same tree. The only clean baseline is the acceptance file before the change: 24 xfailed.
+
+**Edits beyond what the ticket's Authority lists (each needed to make the contract hold)**
+1. **`cli.py`, `mcp-server` branch:** passes `source_name=name` to `build_server`. A one-source server keys its database as `""`, so without this every `remember` call in a one-source deployment would fail on the source name. I checked the real path: `Task.data_source` is the source name (`cli.py:577`), and `server_config` points that source's path at the run's file, so the server finds the same name.
+2. **`sandbox.py`:** besides the read method `source_of`, `QueryResults.add` now takes an optional `source` so it can record where each result came from.
+3. **`conversations.py`:** the conversation row returned by the API keeps steers as `{id, text}`, because `tests/acceptance/test_chat_api.py:371` pins that shape. The index keeps `{id, text, sender}` (contract 8).
+4. **`tests/test_web_shutdown.py:262`:** this unit test pinned the steer stdin line to `{id, text}`. Contract 8 requires `sender` on that line, so the test now expects `"sender": "local"`.
+
+**Reviews**
+- **`da-review main`:** one P2. `replaces=0/-1/2**63` passed the tool and was only rejected at ingest. Fixed with a test written to fail first (`2f1ac02`).
+- **`eng:code-review main`, Standards:** no hard violations.
+  - Fixed: the duplicated event-file reader in the launcher now uses `runs.read_from`, and the source-naming expression is simpler (`5fe91d0`).
+  - Not fixed: the rules in `check_remember` repeat `settings.memory.check_candidate`. The inputs differ (live query results in the server vs. events at ingest), and Authority forbids editing `settings/`.
+  - Not fixed: the prompt and the tool description repeat the same rules. M4 requires the rules in both places.
+  - Not fixed: the remaining smells (data clumps, the `--memory-dir` flag check, `QueryResults.source_of`) are judgement calls. Each fix would add a type or indirection for one caller.
+- **`eng:code-review main`, Spec:** no blocking defects.
+  - The `cli.py` edit outside Authority is item 1 above.
+  - `ended_well` also requires `result` to be the last event. That matches how `runs.has_result` already reads it, so I left it.
+  - Following the advisor's check, I also changed both texts to say evidence must be this turn's ids, and added a test for the sender on the Slack button-press path (`7a970f8`).
+
+**Known limitations, for later tickets**
+- **`replaces`:** snapshot lines (`- [kind] text`) carry no memory id, so the model has no way to know which id to pass. The prompt doesn't offer `replaces`, but the tool description still does. Rendering ids into the snapshot would belong to 176/177.
+- **IM without a config:** the unscoped `ConversationsLike.send` cannot carry a sender (the spec forbids changing it), so those turns are recorded as `local`. Memory is off in that mode anyway.
+- **API widening:** the conversation row now also shows each turn's `message_id` and `sender`.
+- **Fake ids:** the tool only checks a message id's shape; a made-up UUID is accepted by the tool and rejected at ingest.
+
+### 2026-12-08 主会话：退回（第 1 轮）
+
+退回：原因——服务器真实运行（`7a970f8`，`[memory] enabled = true`、docker、真实模型）里，模型以 `source: "shop"` 调 `remember` 成功（`is_error: false`，候选带 `queries: {"query_11": "shop"}`，`evidence_refs` 含本轮服务端消息 id），但事件文件里没有 `memory_proposal`，`memory_proposals` 表为空。根因（真实事件文件与本地复现）：真实栈里 MCP 工具返回的纯字符串结果到 SDK 时被包成 `{"result": "<工具字符串>"}`；`agent.py` 的 `proposed()`（约 3049–3067 行）对它 `json.loads` 后在顶层找 `candidate`，找不到就返回 None，于是不写事件、收尾也没东西入库。本地：`proposed(REMEMBER_TOOL, inner)` 得到候选，`{"result": inner}` 得到 None。单元测试只用了裸形状。
+
+修法：照真实形状解析（先确认真实 SDK 消息里 `ToolResultBlock.content` 的确切形状——可能是 `{"result": ...}` 字符串，也可能是 content block 列表——用真实记录的形状写测试，修前失败）。同时核对 `query_N` 解析、`record_message` 里其他读工具结果的地方是否有同样问题。修完由主会话在服务器重跑真实检查（对话 1 产生 `memory_proposal` 且入库 pending；批准后新对话用上）。
+
+### 2026-12-08 工单 agent 最终回复（退回第 1 轮后）
+
+**What went wrong and the fix**
+- **Shape actually delivered:** the real CLI hands a string MCP tool's successful result to the run as the string `{"result":"<the tool's string>"}`. I checked this against the `tool_end` events of MCP tools under the main checkout's `runs/`, grouped by shape and `is_error`:
+  - successful, wrapped string: 178,601
+  - successful, plain string (older runs): 1,136
+  - error, always plain string: 7,358
+  - Example from `runs/v18t-no-context-agnews/.../events.jsonl`: `"content": "{\"result\":\"Result \`var_1\`:\\n[...]\"}"`.
+- **Fix (`e365d69`):** `proposed()` (`src/data_agent/agent.py:3062-3069`) now unwraps `{"result": <str>}` before looking for `candidate`. It still reads a plain string or a list of text blocks.
+- **Test:** `test_a_fact_from_a_one_database_run_is_stored_pending` takes a new parameter, `as-the-cli-delivers`. It runs the real MCP server's `query_database` and `remember` outputs in the wrapped shape through `record_message` and `memory.ingest`, and expects a `pending` row. Before the fix it failed with `ValueError: not enough values to unpack (expected 1, got 0)` because no proposal was written. In `49c50ba` the review turned it from a copied test into a parameter.
+
+**Other readers of tool results checked**
+- **`rejected_by` (gateway rejection):** only reads error results, which are always plain. No change needed.
+- **`query_N` → data source:** resolved inside the MCP server by `QueryResults.source_of`, which never sees the CLI's wrapping. No change needed.
+- **Ingest, `settings/memory.py` `run_facts`: affected, not fixed (outside Authority).**
+  - `RESULT_ID` reads only the last line of a `query_database` result. That stops an id written inside a cell from counting. In the wrapped shape the newlines are escaped, so the whole result is one line and that protection is gone.
+  - In the normal case ingest still resolves correctly; the new test shows this.
+  - Repro `runs/178/planted.py`: a cell holds `[result id: query_7]` and the real id is `query_2`. Plain gives `{'query_2': {'shop'}}`; wrapped gives `{'query_7': {'shop'}}`.
+  - Impact: a correct candidate citing `query_2` is rejected at ingest. `query_7` is the one recorded instead, but C9 still stops `remember` at call time unless `query_7` is a real result of this run.
+  - Proposed fix: unwrap `{"result": …}` in `memory.text_of`, or before `run_facts` reads it. This belongs to 176's code, so the main session decides: an exception to this ticket's Authority, or a later ticket.
+
+**Evidence**
+- **`make check`** (HEAD `49c50ba`, `runs/178/check-r3.txt`): `All checks passed!`; basedpyright `0 errors`; `4848 passed, 3 skipped, 116 deselected`; web tests `511 passed`; `EXIT 0`.
+- **Earlier `make check`** on `e365d69` (`runs/178/check-r2.txt`): `1 failed, 4847 passed`.
+  - The failure was `tests/test_lsb_trial_write.py::test_prepare_needs_the_trial_password` with `ssl.SSLEOFError: UNEXPECTED_EOF_WHILE_READING`.
+  - That test makes a real HTTPS request inside a check meant to be offline. This branch does not touch it, the file passed alone (`46 passed`), and it passed on the rerun above.
+- **`uv run pytest tests/acceptance/test_memory_write.py -v`:** `24 passed in 14.56s`.
+- **`git diff main -- tests/acceptance tests/fixtures | grep '^[-+]' | grep -v '^[-+][-+]'`:** only the marker deletions:
+  ```
+  -TICKET_178 = pytest.mark.xfail(
+  -    strict=True, raises=AssertionError, reason="ticket 178: writing Memory is not built yet"
+  -)
+  -pytestmark = TICKET_178
+  -
+  ```
+- **Step 3 (real run):** nothing went through the real CLI or model this round, because ticket agents cannot load the model env. The test's shape is built by hand from the recorded events above.
+
+**Reviews**
+- **`da-review main`:** no findings. Codex also checked by itself that `proposed()` reads all four shapes: plain, wrapped, and each inside a text block.
+- **`eng:code-review main`, Standards:** no hard violations.
+  - Fixed in `49c50ba`: the new test was a copy of the one-database test and is now a parameter of it. The `delivered: Any` argument is now `to_content: ToContent | None`, and the unclear `shape` name is now `content_of`.
+  - Not changed: the `cast` at `agent.py:3067`. basedpyright needs it.
+- **`eng:code-review main`, Spec:** the fix is correct and there is no scope creep. Its one finding is the ingest single-line issue above, not fixed because it is outside Authority.
+
+**For the main session (server rerun)**
+1. Deploy `49c50ba` with `da-remote` and `[memory] enabled = true`.
+2. Web conversation 1 states a definition. Check that the event file has a `memory_proposal`, the final answer is complete, and the `memory_proposals` table has a row with status `pending`.
+3. Approve it, then start a new conversation and check it uses the memory.
+4. Ask an ordinary data question and check that no proposal is made.
+
+### 2026-12-08 主会话：真实运行（退回修复后，服务器 `49c50ba`，花费约 $0.021）
+
+- 对话 1（声明口径并提问）：`version.memory.enabled = true`；`remember` 首次 `source: "DuckDB"` 被拒，重试 `shop` 成功；事件 `memory_proposal`（seq 70，在 `answer`、`result` 之前），`evidence_refs` 为本轮服务端消息 id `f3fdc5da-…`；答案完整（Revenue 1459.75）；运行结束后 `memory_proposals` 行 1 为 `pending`，`senders ["local"]`，在 `result` 后 6 秒内已入库。
+- 对话 2（普通问数"How many orders"）：无 `remember`、无 `memory_proposal`，表里仍只有 1 行。
+- 批准（`memory.approve`）后新对话 3 只问"What was revenue?"：快照 `MEMORY.md` 含该口径，答案按存的口径回答（$1,459.75）。该运行另提一条 `pitfall`（首次 251 字符被拒，缩短后成功，入库 pending）。
+- 清理：按核实过的 PID 停 web 进程，临时目录已删。
+- 首轮真实运行（`7a970f8`）的失败与根因见"退回（第 1 轮）"。
