@@ -1,6 +1,6 @@
 # 175 — Memory 开关与生效条件：所有评测入口强制关（含 DAB）、local 拒绝启动、`version` 记实际状态和原因
 
-Status: in-review
+Status: done
 Blocked by: 174
 Spec: ../spec.md（"开关与生效条件""评测"；Testing Decisions 第一组）；ADR-0013 决定 3、4；decisions.md M23–M28
 Claimed by: claude (worktree 175-memory-switch-and-eval-off)
@@ -137,3 +137,10 @@ Branch: worktree-175-memory-switch-and-eval-off
 **Left for you (via `da-remote`, small run, ≤ $1):**
 1. Run one evaluation task on the server, for example one jaffle case through `evals/jaffle.py`, with `--no-network`. Confirm the first event's `version.memory` is `{"enabled": false, "reason": "no_snapshot", "dropped": []}`. I haven't checked the exact `da-remote exec` syntax.
 2. Following spike §3.2, put a `MEMORY.md` with a passphrase in the default memory directory `~/.claude/projects/<project>/memory/`. Then ask a plain `data-agent run` for the passphrase and confirm it can't answer.
+
+### 2026-12-08 主会话：C1 重录与真实运行（子 agent）
+
+- C1 重录：`8477118`，6 份评测快照每份只多 `env` 里的 `CLAUDE_CODE_DISABLE_AUTO_MEMORY="1"`、`DATA_AGENT_MEMORY=""`（逐键脚本比对，args、提示词、工具不变）；快照、评测隔离、memory 开关、postgres 测试 86 passed。
+- 真实运行（服务器，`da-remote setup 8477118`，花费约 $0.01）：
+  - DAB `stockmarket` query1 `no-context`（`da-remote start 175-real -- dab ... --budget 1`）：首个事件 `version.memory = {"enabled": false, "reason": "no_snapshot", "dropped": []}`。
+  - 默认 auto memory 目录预置暗号（spike §3.2）：改动前的 `0116f74` 答出"HERON-5926"；175 head 上 CLI 进程环境 `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 DATA_AGENT_MEMORY=`，回答"暗号：不知道"，`version.memory.enabled=false`。预置目录已删除并核实不存在。
