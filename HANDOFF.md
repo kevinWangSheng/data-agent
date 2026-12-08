@@ -122,9 +122,9 @@
    - 博客（可选）：排在视频之后，给视频引流，没准备好就推迟。
    - 报告和 README 中文版：做不做待人定。
    - 求职材料：只排了顺序（冻结后做），内容没讨论。
-   - 项目终点：2026-11-23 已定（plan §10）。顺序：可观测性（spec 已定，工单 111–114 待拆）→ 外部 MCP 接入（spec 已定，工单 115–117 待拆；不做对外暴露 MCP）→ 答案图表（spec 已定，工单 118–120 待拆）→ IM 入口（spec 已定，工单 121–124 待拆）→ 小范围自动改写 Skill（spec 已定，工单 125–126）→ LiveSQLBench（spec 已定，工单 127–129；标准答案由人发邮件申请，全量在里程碑由人批准） → 小范围自动改写 Skill → LiveSQLBench；Memory 放后面；上面的展示类最后做。
+   - 项目终点：2026-11-23 已定（plan §10）。顺序：可观测性（spec 已定，工单 111–114 待拆）→ 外部 MCP 接入（spec 已定，工单 115–117 待拆；不做对外暴露 MCP）→ 答案图表（spec 已定，工单 118–120 待拆）→ IM 入口（spec 已定，工单 121–124 待拆）→ 小范围自动改写 Skill（spec 已定，工单 125–126）→ LiveSQLBench（spec 已定，工单 127–129；标准答案由人发邮件申请，全量在里程碑由人批准） → 小范围自动改写 Skill → LiveSQLBench；上面的展示类最后做。Memory 已定做，方案和工单见 `.scratch/memory/spec.md`（ADR-0013）。
 - 11-18 的 4 个清理分支（`cleanup-prune-features`、`test-cleanup`、`cleanup-prune-tests`、`cleanup-speed`）和 `chore/glossary-rename` 已由人定删除（2026-11-23，未合入；内容见 `6adb612`、`e84a615`、`0447ec4` 等提交，可能被 gc 回收）。
-- **一期外的功能候选**（各 spec 的 Out of Scope，要做先在对齐会话讨论）：答案里出图表；查数任务读 dbt 模型说明当业务语义（现在只有验证者读 `target/manifest.json`）；在对话里做 dbt；对话总花费上限。其余（Memory、登录多用户、公网部署、MongoDB 连接器、Langfuse、LiveSQLBench、澄清层消融等）价值低或偏平台。
+- **一期外的功能候选**（各 spec 的 Out of Scope，要做先在对齐会话讨论）：答案里出图表；查数任务读 dbt 模型说明当业务语义（现在只有验证者读 `target/manifest.json`）；在对话里做 dbt；对话总花费上限。其余（登录多用户、公网部署、MongoDB 连接器、Langfuse、LiveSQLBench、澄清层消融等）价值低或偏平台。
 
 ## 已知限制
 
