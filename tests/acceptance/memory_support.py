@@ -76,6 +76,10 @@ Contracts proposed by ticket 174 (spec "174 提议、人审的契约" 1-11)
      the sources the server dropped (M17). `--memory-off REASON`: Memory off, for that reason
      (contract 5). Neither: off, `no_snapshot`. `--memory-dir` with `--sandbox local` is refused
      (exit 2, naming `--memory-dir`; C8).
+   - `data-agent web` with `memory.enabled` exits 2 (C8, C5) with `[sandbox].backend = "local"`
+     (stderr naming `sandbox.backend`), with `[server].db_path` inside a source's docs, a
+     `[skills].dirs` or a `[plugins].dirs` directory (naming `server.db_path`), and with the runs
+     directory there (naming `runs_dir` or `--runs-dir`).
    - The web server, for a conversation turn with `memory.enabled` (and the Slack bot's turns):
      `--memory-dir`; with `memory.enabled` false `--memory-off disabled`; when rendering failed
      `--memory-off snapshot_failed`; when the run-start location check fails (C10)
