@@ -50,7 +50,7 @@ from data_agent.config import (
     parts_of,
 )
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 ORG = "org"
 # The writer of the org layer's seed: the config files, not a person.
 SEED_USER = "config:files"
@@ -92,6 +92,31 @@ MIGRATIONS: dict[int, tuple[str, ...]] = {
     4: (
         # A thread's runs found without reading the whole table (`Store.session`; ticket 162).
         "CREATE INDEX session_runs_by_thread ON session_runs (thread)",
+    ),
+    5: (
+        # Memory (ticket 176, `settings.memory`): the memories in effect and those that were,
+        # per data source (M21). `status`: `active`, `replaced` (by `replaces` of a later one,
+        # an approval or an admin's edit, M12), `deleted`. `norm`: `memory.normalized(text)`.
+        # `proposal_id`: the proposal it was approved from, None for an edit. `ended_by` /
+        # `ended_at`: who replaced or deleted it, and when (M14).
+        "CREATE TABLE memories (id INTEGER PRIMARY KEY AUTOINCREMENT, source TEXT NOT NULL, "
+        "kind TEXT NOT NULL, text TEXT NOT NULL, norm TEXT NOT NULL, status TEXT NOT NULL, "
+        "replaces INTEGER REFERENCES memories (id), "
+        "proposal_id INTEGER REFERENCES memory_proposals (id), "
+        "created_by TEXT NOT NULL, created_at TEXT NOT NULL, ended_by TEXT, ended_at TEXT)",
+        "CREATE INDEX memories_by_source ON memories (source, status)",
+        # A run's candidates as checked when the run ended (M8). `status`: `pending`,
+        # `duplicate`, `rejected` (with `reason`), then `approved` or `declined` (by
+        # `decided_by`, at `decided_at`). `started_by` and `senders` (a JSON list): who started
+        # the run and who sent the cited messages (M14). `previously`: `declined` or `deleted`
+        # when the same text was before (M13).
+        "CREATE TABLE memory_proposals (id INTEGER PRIMARY KEY AUTOINCREMENT, "
+        "run_id TEXT NOT NULL, tool_use_id TEXT, source TEXT, kind TEXT, text TEXT, norm TEXT, "
+        "evidence_refs TEXT NOT NULL, queries TEXT NOT NULL, replaces INTEGER, "
+        "status TEXT NOT NULL, reason TEXT, previously TEXT, started_by TEXT NOT NULL, "
+        "senders TEXT NOT NULL, created_at TEXT NOT NULL, decided_by TEXT, decided_at TEXT, "
+        "UNIQUE (run_id, tool_use_id))",
+        "CREATE INDEX memory_proposals_by_text ON memory_proposals (source, kind, norm)",
     ),
 }
 assert sorted(MIGRATIONS) == list(range(1, SCHEMA_VERSION + 1))

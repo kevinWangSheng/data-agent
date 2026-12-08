@@ -29,6 +29,7 @@ CHANNEL = "channel:slack:T1:C1"
 WORKSPACE = "workspace:slack:T1"
 TABLES_V1 = {"organizations", "workspaces", "overrides", "changes"}
 TABLES_V2 = TABLES_V1 | {"sessions", "session_runs"}
+TABLES_V5 = TABLES_V2 | {"memories", "memory_proposals"}
 
 
 def config_of(tmp_path: Path, text: str = "") -> EffectiveConfig:
@@ -55,7 +56,7 @@ def test_a_new_file_is_made_at_the_current_version_with_every_table(tmp_path: Pa
     db = tmp_path / "settings.sqlite"
     store = open_store(db, config_of(tmp_path))
     assert store.version() == SCHEMA_VERSION == user_version(db)
-    assert tables(db) == TABLES_V2
+    assert tables(db) == TABLES_V5
     with sqlite3.connect(db) as con:
         assert con.execute("SELECT id FROM organizations").fetchall() == [(ORG,)]
 
@@ -65,7 +66,7 @@ def test_an_empty_sqlite_file_is_made_a_store(tmp_path: Path) -> None:
     sqlite3.connect(db).close()
     assert db.is_file() and user_version(db) == 0
     open_store(db, config_of(tmp_path, '[limits]\neffort = "high"\n'))
-    assert tables(db) == TABLES_V2
+    assert tables(db) == TABLES_V5
     assert read_store(db).get(ORG, "limits.effort") == "high"
 
 
@@ -76,7 +77,7 @@ def test_each_migration_step_upgrades_an_older_file_and_keeps_its_rows(tmp_path:
     assert tables(db) == TABLES_V1 and user_version(db) == 1
     old.set(CHANNEL, "limits.effort", "high", by=BY)
     upgraded = open_store(db, config)
-    assert tables(db) == TABLES_V2 and user_version(db) == SCHEMA_VERSION
+    assert tables(db) == TABLES_V5 and user_version(db) == SCHEMA_VERSION
     assert upgraded.get(CHANNEL, "limits.effort") == "high"
     assert [c.after for c in upgraded.history(CHANNEL)] == ["high"]
     # A later open changes nothing.
