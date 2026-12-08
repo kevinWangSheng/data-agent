@@ -244,3 +244,7 @@ The full log is `runs/180-evidence/make-check-r2.log`.
   - *A network failure on the first read still shows nothing:* the earlier behaviour, which the return did not ask to change. Known limitation.
   - *An extra admin page test:* the positive case that goes with the requested ordinary-person test. Kept.
 - Review rounds this attempt: 1.
+
+### 2026-12-08 主会话：PR #185 复审（上下文干净的 Opus 子 agent）
+
+无阻断。5 项都成立：重读失败不再误显示"未保存"；最后一次失败显示中性的"Could not confirm"；新测试在旧代码上失败（2 failed）且不靠墙钟（3 次连跑都过）；页面级权限测试经变异验证（`admin={true}` 时失败）；无回归（41 文件 / 538 测试）。一条 nit（effect 重启时不重置状态）目前不可达，不修。

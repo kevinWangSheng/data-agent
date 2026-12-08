@@ -322,3 +322,7 @@ spec"验收测试接缝"的每一组都有验收测试，写在约定的接缝�
   - `da-review main` (on `356f938`): no findings ("No actionable defects found"; `runs/da-review.txt`).
   - `eng:code-review main`, Standards: no hard violations. One nit: use `is None` and state the check the positive way. Fixed in `b1d8f3f`.
   - `eng:code-review main`, Spec: nothing missing and no scope creep. The same `is None` nit, fixed in `b1d8f3f`.
+
+### 2026-12-08 主会话：服务器复跑 e2e（`b1d8f3f`，子 agent）
+
+`uv run --no-sync pytest -m integration tests/acceptance/test_memory_e2e.py --runxfail -v`：`4 passed in 163.44s`（口径提议→批准→新对话用上、普通问数不提议、取消的运行不存、单次运行读不到预置记忆）。取消的运行有 1 条 `memory_proposal`、无 `result`，设置库里没有它的行。花费 $0.0234。
