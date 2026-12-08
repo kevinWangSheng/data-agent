@@ -99,9 +99,16 @@ def test_the_prompt_has_the_memory_section_only_with_memory_on(tmp_path: Path) -
 # --- One database: the tool, the event and the store agree on the source's name -----------------
 
 
-def recorded(path: Path, calls: Sequence[tuple[str, str, dict[str, Any], str, bool]]) -> list[Any]:
-    """The events `record_message` writes for each (id, tool, input, result text, is_error)."""
+def recorded(
+    path: Path,
+    calls: Sequence[tuple[str, str, dict[str, Any], str, bool]],
+    delivered: Any = None,
+) -> list[Any]:
+    """The events `record_message` writes for each (id, tool, input, result text, is_error).
+    `delivered` turns a result text into the `ToolResultBlock.content` the SDK hands the run; by
+    default one text block."""
     tools: dict[str, str] = {}
+    shape = delivered or (lambda text: [{"type": "text", "text": text}])
     with EventLog(path, secrets=[]) as log:
         for call_id, tool, arguments, text, is_error in calls:
             record_message(
@@ -118,7 +125,7 @@ def recorded(path: Path, calls: Sequence[tuple[str, str, dict[str, Any], str, bo
                     content=[
                         ToolResultBlock(
                             tool_use_id=call_id,
-                            content=[{"type": "text", "text": text}],
+                            content=shape(text),
                             is_error=is_error,
                         )
                     ]
@@ -157,6 +164,46 @@ async def test_a_fact_from_a_one_database_run_is_stored_pending(
     )
     [proposal] = [e for e in events if e["type"] == "memory_proposal"]
     assert proposal["tool_use_id"] == "toolu_r"
+    config = load_effective_config([], {}, {})
+    store = open_store(tmp_path / "settings.sqlite", config)
+    [row] = memory.ingest(store, "run-1", events, sources=[SHOP], started_by="local")
+    assert (row.status, row.reason) == ("pending", None)
+
+
+def as_the_cli_delivers(text: str) -> str:
+    """A string MCP tool's result as the real run's `ToolResultBlock.content` holds it: the
+    server's structured output `{"result": <text>}`, serialized (recorded in real event files,
+    e.g. a `query_database` `tool_end` content `{"result":"Result `var_1`:\\n[...]"}`)."""
+    return json.dumps({"result": text}, separators=(",", ":"))
+
+
+async def test_a_remember_result_wrapped_as_the_cli_delivers_it_is_stored_pending(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(MEMORY_ENV, "1")
+    server = one_database_server(tmp_path)
+    sql = {"sql": "SELECT count(*) AS n FROM orders"}
+    error, rows = await call(server, "query_database", sql)
+    assert not error, rows
+    fact = {
+        "source": SHOP,
+        "kind": "table",
+        "text": "orders has 12 rows; checked 2026-12-08, no filter.",
+        "evidence_refs": ["query_1"],
+    }
+    error, reply = await call(server, "remember", fact)
+    assert not error, reply
+
+    events = recorded(
+        tmp_path / "events.jsonl",
+        [
+            ("toolu_q", QUERY_TOOL, sql, rows, False),
+            ("toolu_r", REMEMBER_TOOL, fact, reply, False),
+        ],
+        delivered=as_the_cli_delivers,
+    )
+    [proposal] = [e for e in events if e["type"] == "memory_proposal"]
+    assert proposal["candidate"]["queries"] == {"query_1": SHOP}
     config = load_effective_config([], {}, {})
     store = open_store(tmp_path / "settings.sqlite", config)
     [row] = memory.ingest(store, "run-1", events, sources=[SHOP], started_by="local")

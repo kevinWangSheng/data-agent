@@ -3061,6 +3061,10 @@ def proposed(tool: str | None, content: Any) -> dict[str, Any] | None:
         return None
     try:
         body = json.loads(content)
+        # The CLI hands a string tool's result over as the server's structured output,
+        # `{"result": <the tool's string>}` (real runs' `tool_end` contents); unwrap it.
+        if isinstance(body, dict) and isinstance(body.get("result"), str):
+            body = json.loads(cast(str, body["result"]))
     except ValueError:
         return None
     candidate = body.get("candidate") if isinstance(body, dict) else None
