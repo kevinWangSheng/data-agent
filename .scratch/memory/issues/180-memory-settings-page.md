@@ -77,3 +77,13 @@ Branch: —
 - Human review minutes: — (filled by the human at merge, optional)
 
 ## Comments
+
+### 2026-12-08 主会话：179 实际接口（抄自 179 最终回复，供实现时对照）
+
+**Notes for ticket 180**
+- `local` in `started_by`, `senders`, `created_by` or `decided_by` should display as "本地 / 令牌".
+- Ordinary people's memory rows are `id/source/kind/text` only.
+- `/api/memory/proposals` returns pending proposals only.
+- `DELETE` returns 204.
+- Run route: an `unsaved` row has `id: null` (proposal fields from the candidate). A run that hasn't been ingested yet also shows its candidates as `unsaved`.
+- 404 is an unknown id; 422 is a bad text.
