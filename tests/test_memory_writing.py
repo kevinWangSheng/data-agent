@@ -379,3 +379,22 @@ def test_a_run_without_memory_has_nothing_stored(tmp_path: Path) -> None:
     process.wait(timeout=30)
     launcher.store_proposals(Running("run-1", process, False, {}))
     assert memory.proposals(store) == []
+
+
+@pytest.mark.parametrize("replaces", [0, -1, 2**63])
+async def test_a_replaces_that_is_no_memory_id_is_a_tool_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, replaces: int
+) -> None:
+    monkeypatch.setenv(MEMORY_ENV, "1")
+    server = one_database_server(tmp_path)
+    stated = {
+        "source": SHOP,
+        "kind": "definition",
+        "text": "Revenue is net of refunds.",
+        "evidence_refs": [str(uuid.uuid4())],
+    }
+    error, text = await call(server, "remember", {**stated, "replaces": replaces})
+    assert error, text
+    assert "replaces" in text
+    error, text = await call(server, "remember", {**stated, "replaces": 7})
+    assert not error, text

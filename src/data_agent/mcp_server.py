@@ -519,6 +519,10 @@ def register_remember_tool(
         replaces: int | None = None,
     ) -> str:
         queries = check_remember(sources, results, source, kind, text, evidence_refs)
+        # Whether it names an active memory of the source only the store can tell (at ingest);
+        # one that is no memory id at all fails now.
+        if replaces is not None and memory.as_id(replaces) is None:
+            raise ToolError(f"replaces {replaces} is no memory id")
         candidate = {
             "source": source,
             "kind": kind,
