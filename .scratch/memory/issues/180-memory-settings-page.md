@@ -1,6 +1,6 @@
 # 180 — 设置页的 Memory 部分（前端）：生效记忆、审批队列、运行结束后的提议状态
 
-Status: ready-for-agent
+Status: in-review
 Blocked by: 179
 Spec: ../spec.md（"作用域与权限"M22；"写入"M9、M11–M14）；ADR-0013 决定 2
 Claimed by: claude-opus-5-5 (implement session)
@@ -179,3 +179,68 @@ pnpm --dir web typecheck: clean · pnpm --dir web test: 41 files / 534 tests pas
 2. （顺手，低成本）`SettingsPage.tsx:129` 的 `admin={me.org_admin}` 没有页面级测试：加一个页面级测试，普通用户（`org_admin: false`）看不到审批队列和按钮、不请求 `/api/memory/proposals`。
 
 不修（记为已知限制）：~63 秒的退避窗口——178 的真实运行里入库在 `result` 后 6 秒内完成，正常情况够用；超时后显示"未保存"直到刷新。删除无确认、错误提示位置、`source.ts:198` 注释不准：nit，工单 agent 可顺手改注释，其余不做。
+
+### 2026-12-08 工单 agent 最终回复（退回第 1 轮后，主会话抄入）
+
+### 2026-12-08 ticket agent (claude-opus-5-5): returned round 1, fixed
+
+**Commits** (on top of `e048eef`; only `web/src/` changed):
+- `f5a3e05`: the two returned items, plus the `source.ts` comment.
+- `45cf2f9`: review nits.
+- `1f617c4`: removes timing flakiness from the retry tests.
+
+**Return item 1: a failed re-read made a successful turn show "not saved"** (`web/src/chat-page/ProposalStatus.tsx`). The fix does both things the return comment allowed:
+- **A failed read after an answer** keeps the last answer and counts as one of the reads, so checking continues.
+- **When the last read fails** and a candidate still reads `unsaved`, it shows a neutral "Could not confirm (the server could not be reached; reload the page to see whether it was saved)". It never shows "Proposal not saved" in that case.
+- **A failure on the very first read** still shows nothing, as before (a server without the route).
+- **New tests:**
+  - "unsaved → 502 → saved" should end at "Proposal saved".
+  - "unsaved → every later read fails" should end at "Could not confirm" after 7 reads.
+  - Both failed against the old `ProposalStatus.tsx`: `2 failed | 8 passed`. Both pass now.
+
+**Return item 2: page-level test of `admin={me.org_admin}`.** Two tests added to `SettingsPage.dom.test.ts`:
+- With `org_admin: false`, the Memory section has no queue and 0 buttons. The only memory call made is `['memories']`, so proposals are never requested.
+- An org admin gets the queue and the buttons.
+- Mutation check: changing it to `admin={true}` makes the ordinary-person test fail (`1 failed | 21 passed`).
+
+**`source.ts` comment:** now reads "The live server's account always has it; optional so stand-ins without memory need not."
+
+**Flake found and fixed.** In `make check`, the round-1 test "a successful turn's candidates not stored yet are read again" failed once. The 5 ms retry could fire before the "Checking…" assertion ran. In `1f617c4` the second read now waits on a promise the test releases, and the other retry tests wait for the outcome instead of sleeping a fixed time. After that, 5 runs of that test file in a row passed.
+
+**`make check` (HEAD `1f617c4`, exit 0)**
+```
+ruff: All checks passed! · 642 files already formatted · basedpyright: 0 errors, 0 warnings, 0 notes
+pytest: 4798 passed, 3 skipped, 116 deselected, 24 xfailed, 1 warning in 1170.16s
+pnpm --dir web typecheck: clean · pnpm --dir web test: 41 files / 538 tests passed · make-exit=0
+```
+The full log is `runs/180-evidence/make-check-r2.log`.
+
+**Real run (local server, preset data from round 1, no model calls)**
+- Commands:
+  - `pnpm --dir web build:local`
+  - `uv run data-agent web --runs-dir runs/180-evidence/runs --port 8798 --config runs/180-evidence/sources/sources.toml`
+- Headless Playwright opened `/chats/c-memory-demo` and intercepted `**/api/runs/run-chat-1/memory`:
+  - **Scenario A:** read 1 was rewritten to `unsaved`, read 2 returned 502, read 3 passed through to the server.
+    - First display: "Checking… Weeks start on Monday. (not stored yet)".
+    - Final display: "Proposal saved Weeks start on Monday. (approved)" and "Proposal not saved Revenue means … (the same memory is already there or waiting for approval)".
+    - Screenshot: `runs/180-evidence/r2-retry-after-502.png`.
+  - **Scenario B:** read 1 was rewritten to `unsaved`, reads 2–7 all returned 502.
+    - After 63 s it showed "Could not confirm … (the server could not be reached; reload the page to see whether it was saved)" on both lines.
+    - The failed turn 2 still showed "Proposal not saved … (the turn did not finish, so its proposals were dropped)".
+    - Screenshot: `runs/180-evidence/r2-last-read-failed.png`.
+- I stopped the server afterwards.
+
+**Review.** This is a frontend ticket, so no `da-review`. `eng:code-review e048eef` ran with Standards and Spec reviewers (Opus):
+- **Spec:** both return items are done. The reviewer traced first-read failure, unsaved → fail → unsaved, a failure on the last read, and failed turns; all were correct. No blockers.
+- **Standards:** no hard violations.
+- **Fixed in `45cf2f9`:**
+  - The `RETRIES` doc now mentions the failed-last-read case.
+  - Renamed `unknown` → `lastReadFailed` and `open` → `hasUnsaved`.
+  - The new tests no longer use fixed sleeps.
+- **Not fixed, with reasons:**
+  - *Two booleans could be one state, and the "unconfirmed" text bypasses `whatBecame`:* merging them is a refactor beyond what was returned. Behaviour and tests are correct as they are.
+  - *`as unknown as` cast on the memory stub in the page test:* this is the existing pattern in this repo's test fakes. The component-level tests already type-check the memory calls.
+  - *State not reset when `runId` changes:* this was already the case before this change. Each turn mounts its own `ProposalStatus` (Conversation.tsx), so `runId` never changes on a mounted instance.
+  - *A network failure on the first read still shows nothing:* the earlier behaviour, which the return did not ask to change. Known limitation.
+  - *An extra admin page test:* the positive case that goes with the requested ordinary-person test. Kept.
+- Review rounds this attempt: 1.
