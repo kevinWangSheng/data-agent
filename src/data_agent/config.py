@@ -414,6 +414,10 @@ SCHEMA = Table(
                 "behavior_admins_only": Leaf("bool"),
             }
         ),
+        # Memory (.scratch/memory/spec.md "开关与生效条件", ADR-0013): a deployment key, off unless
+        # a file turns it on. On, the server's conversation turns get a snapshot (`--memory-dir`);
+        # every other run, the evaluations' included, has it off.
+        "memory": Table({"enabled": Leaf("bool", False)}),
     }
 )
 

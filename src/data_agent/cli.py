@@ -27,12 +27,15 @@ from typing import Any
 from data_agent.agent import (
     EFFORTS,
     LOCAL_SANDBOX_REFUSAL,
+    MEMORY_OFF_REASONS,
+    SKILLS_DIR,
     ConfigError,
     ConversationTurn,
     ModelSettings,
     Outcome,
     Task,
     dictionary_cache_dir,
+    linked_skill_dirs,
     run,
     source_gateway,
     stdin_lines,
@@ -630,6 +633,119 @@ def check_mode(
     )
 
 
+def check_memory(parser: argparse.ArgumentParser, config: EffectiveConfig, runs_dir: Path) -> None:
+    """Exit 2 when `memory.enabled` goes with what lets a run reach the memory store or its
+    snapshots (.scratch/memory/spec.md "开关与生效条件"): the local sandbox backend, whose commands
+    run on the server itself (decisions.md C8), or the runs directory (where the snapshots go) or
+    the settings store (`store_path`) inside a directory the agent reads (`agent_read_dirs`), such
+    a directory inside the runs directory (but for the server's git pulls under it), or the store
+    inside a run's workspace (C5). A directory that cannot be read for the check refuses too.
+    Checked before the store is opened, and again once the git values are pulled (the store is
+    open by then); each run's start checks again (ticket 177)."""
+    if not config.value("memory.enabled"):
+        return
+    enabled = f"memory.enabled (from {config.source('memory.enabled')})"
+    if config.value("sandbox.backend") == "local":
+        parser.error(
+            f'{config.source("sandbox.backend")}: sandbox.backend = "local" cannot go with '
+            f"{enabled}: a local sandbox command runs on the server itself and could reach the "
+            "memory store; use the docker backend"
+        )
+    runs = runs_dir.resolve()
+    store = store_path(config, runs_dir)
+    assert store is not None
+    store = store.resolve()
+    try:
+        read_dirs = agent_read_dirs(config)
+    except (OSError, ConfigError) as exc:
+        parser.error(f"with {enabled}, a directory the agent reads could not be checked: {exc}")
+    pulls = server_root(runs)
+    for what, directory in read_dirs:
+        if directory.is_relative_to(runs) and not directory.is_relative_to(pulls):
+            parser.error(
+                f"{what} {directory} is inside the runs directory {runs} (--runs-dir or "
+                f"server.runs_dir); with {enabled} the agent must not read where the Memory "
+                "snapshots go: move one of them"
+            )
+        if runs.is_relative_to(directory):
+            parser.error(
+                f"the runs directory {runs} (--runs-dir or server.runs_dir) is inside {what} "
+                f"{directory}, which the agent reads; with {enabled} the Memory snapshots must "
+                "not be: move it"
+            )
+        if store.is_relative_to(directory):
+            parser.error(
+                f"server.db_path {store} is inside {what} {directory}, which the agent reads; "
+                f"with {enabled} the settings store must not be: move it"
+            )
+    from data_agent.web.launcher import WORKSPACE
+
+    if store.is_relative_to(runs) and WORKSPACE in store.relative_to(runs).parts[:-1]:
+        parser.error(
+            f"server.db_path {store} is inside a run's workspace, which the agent writes; with "
+            f"{enabled} the settings store must not be: move it"
+        )
+
+
+def agent_read_dirs(config: EffectiveConfig) -> list[tuple[str, Path]]:
+    """The directories a run's agent reads, by what they are: each source's docs (a docker
+    sandbox mounts them), the built-in Skill directory, the `[skills].dirs` and the
+    `[plugins].dirs` (copied into the sandbox, or read with the Skill tool), and what a link at
+    any depth in these Skill directories points to outside them (the copy follows every link,
+    `packaged_skills`), a plugin's manifest Skill entries outside it too (`linked_skill_dirs`).
+    Resolved; a git value not pulled yet is left out, each on its own (`serve_web` checks again
+    once they are). OSError or ConfigError when one cannot be read."""
+    docs: list[tuple[str, Path]] = []
+    for name in config.names("sources"):
+        value = config.value(Key(("sources", name, "docs")))
+        if value is not None and not is_git_value(value):
+            docs.append((f"sources.{name}.docs", Path(value).resolve()))
+    skills: list[tuple[str, Path]] = [("the built-in Skill directory", SKILLS_DIR.resolve())]
+    plugins: list[Path] = []
+    for key in ("skills.dirs", "plugins.dirs"):
+        paths = [Path(item).resolve() for item in config.value(key) or () if not is_git_value(item)]
+        skills += [(key, path) for path in paths]
+        if key == "plugins.dirs":
+            plugins = paths
+    linked: list[tuple[str, Path]] = []
+    for what, directory in skills:
+        if not directory.is_dir():
+            continue
+        targets = [*links_out(directory)]
+        if directory in plugins:
+            targets += [real for real, _ in linked_skill_dirs(directory)]
+        linked += [(f"a path {what} links to", target) for target in dict.fromkeys(targets)]
+    return docs + skills + linked
+
+
+def links_out(directory: Path) -> list[Path]:
+    """Where the links anywhere under `directory` lead outside it, resolved, as a copy that
+    follows every link reaches them: a linked directory's own links are followed in turn.
+    OSError when a directory cannot be listed."""
+    found: list[Path] = []
+    seen = {directory}
+    pending = [directory]
+
+    def raise_error(exc: OSError) -> None:
+        raise exc
+
+    while pending:
+        walked = pending.pop()
+        for root, dirs, files in os.walk(walked, onerror=raise_error):
+            for name in [*dirs, *files]:
+                path = Path(root) / name
+                if not path.is_symlink():
+                    continue
+                target = path.resolve()
+                if target.is_relative_to(directory) or target in seen:
+                    continue
+                seen.add(target)
+                found.append(target)
+                if target.is_dir():
+                    pending.append(target)
+    return found
+
+
 def server_overrides(args: argparse.Namespace) -> dict[str, Any]:
     """`mcp-server`'s `--network` and `--dbt-target` given, as the config keys `run`'s set."""
     overrides: dict[str, Any] = {}
@@ -1100,6 +1216,32 @@ def main(argv: list[str] | None = None) -> None:
         help=DBT_TARGET_HELP + " (default: [policy].dbt_target, else scratch)",
     )
     run_cmd.add_argument("--charts", action="store_true", help=CHARTS_HELP)
+    # Memory (ticket 175, .scratch/memory/spec.md "开关与生效条件"): the web server gives a
+    # conversation turn its snapshot directory, or the reason it has none; a single run and every
+    # evaluation give neither, so Memory is off (`no_snapshot`).
+    memory = run_cmd.add_mutually_exclusive_group()
+    memory.add_argument(
+        "--memory-dir",
+        type=Path,
+        metavar="DIR",
+        help="turn Memory on, reading the MEMORY.md the server wrote in DIR (the docker sandbox "
+        "only; the web server passes it)",
+    )
+    memory.add_argument(
+        "--memory-off",
+        choices=MEMORY_OFF_REASONS,
+        metavar="REASON",
+        help="Memory off, for this reason, recorded in the run's events "
+        f"({', '.join(MEMORY_OFF_REASONS)}; the web server passes it)",
+    )
+    run_cmd.add_argument(
+        "--memory-dropped",
+        action="append",
+        default=[],
+        metavar="NAME",
+        help="a data source the server left out of the Memory snapshot (repeatable; needs "
+        "--memory-dir)",
+    )
     # Ticket 144: a product run reuses the value dictionary of a catalog it has seen before; an
     # evaluation entry passes this (ticket 146), so each trial builds its own as before.
     run_cmd.add_argument(
@@ -1271,6 +1413,10 @@ def main(argv: list[str] | None = None) -> None:
         run_cmd.error(f"--agent-timeout-sec must be positive, got {args.agent_timeout_sec}")
     if not args.workspace.is_dir():
         run_cmd.error(f"workspace directory not found: {args.workspace}")
+    if args.memory_dropped and args.memory_dir is None:
+        run_cmd.error("--memory-dropped goes with --memory-dir")
+    if args.memory_dir is not None and not args.memory_dir.is_dir():
+        run_cmd.error(f"--memory-dir: directory not found: {args.memory_dir}")
     try:
         # The instructions files and docs directories the run's prompt names (ticket 148).
         check_context(settings)
@@ -1428,6 +1574,9 @@ def run_task(
                 dictionary_cache=cache,
                 dictionary_origins=dictionary_origins(settings, task),
                 trial_write_envs=trial_envs,
+                memory_dir=args.memory_dir,
+                memory_off=args.memory_off,
+                memory_dropped=args.memory_dropped,
             )
         )
     except ConfigError as exc:
@@ -1546,6 +1695,8 @@ def serve_web(
     runs_dir = Path(runs_dir)
     if not runs_dir.is_dir():
         parser.error(f"runs directory not found: {runs_dir}")
+    # Before the store is opened, so a refused start makes no store file where it must not be.
+    check_memory(parser, config, runs_dir)
     store = web_store(parser, config, runs_dir)
     port = int(setting(config, "server.port", WEB_PORT)) if port is None else port
     git: GitSources | None = None
@@ -1555,6 +1706,8 @@ def serve_web(
         git = git_sources(config, server_root(runs_dir.resolve()), server=True)
         git_log_to_stderr()
         config = pull_git(parser, config, git)
+        # Again with the git values' local paths, which the first check left out.
+        check_memory(parser, config, runs_dir)
         # What an earlier server left.
         git.prune()
         every = config.value("server.refresh")

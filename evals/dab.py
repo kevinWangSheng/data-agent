@@ -70,6 +70,7 @@ from data_agent.agent import (
     ended_by_sdk,
     git_commit,
     load_skills,
+    memory_record,
     query,
     record_message,
     skill_version,
@@ -491,6 +492,9 @@ async def run_once(
             cli_version=__cli_version__,
             # As `data-agent run` (ticket 104): only when given.
             **({} if effort is None else {"effort": effort}),
+            # As `data-agent run`'s (ticket 175): an evaluation never has Memory, so
+            # `build_options` below gets no snapshot directory.
+            memory=memory_record(None),
             dab={
                 "commit": dab_commit(dab_root),
                 "dataset": dab_query.dataset,
