@@ -1,6 +1,6 @@
 # 178 — Memory 写入：`remember` 工具、提示词那一节、`memory_proposal` 事件、消息 id 与发送人、运行成功后服务端入库
 
-Status: in-review
+Status: done
 Blocked by: 177
 Spec: ../spec.md（"写入"M4–M10、M14；"读取"M20；"作用域与权限"M22 最后一条；Testing Decisions"写入"）；ADR-0013 决定 2
 Claimed by: claude-opus-5-5 (ticket agent)
