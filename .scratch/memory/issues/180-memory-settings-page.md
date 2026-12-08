@@ -1,10 +1,10 @@
 # 180 — 设置页的 Memory 部分（前端）：生效记忆、审批队列、运行结束后的提议状态
 
-Status: ready-for-agent
+Status: in-review
 Blocked by: 179
 Spec: ../spec.md（"作用域与权限"M22；"写入"M9、M11–M14）；ADR-0013 决定 2
-Claimed by: —
-Branch: —
+Claimed by: claude-opus-5-5 (implement session)
+Branch: worktree-180-memory-settings-page
 
 ## Goal
 
@@ -70,11 +70,11 @@ Branch: —
 
 ## Ledger
 
-- Attempts: 0
-- Review rounds: 0
-- Model spend: $0 (data-agent model calls only, read from run event files; Claude Code / Codex subscription usage is not recorded)
+- Attempts: 1
+- Review rounds: 1
+- Model spend: $0 (no data-agent model calls)
 - Outcome: — (accepted | returned)
-- Human review minutes: — (filled by the human at merge, optional)
+- Human review minutes: —
 
 ## Comments
 
@@ -87,3 +87,85 @@ Branch: —
 - `DELETE` returns 204.
 - Run route: an `unsaved` row has `id: null` (proposal fields from the candidate). A run that hasn't been ingested yet also shows its candidates as `unsaved`.
 - 404 is an unknown id; 422 is a bad text.
+
+### 2026-12-08 工单 agent 最终回复（主会话抄入）
+
+### 2026-12-08 ticket agent (claude-opus-5-5): implemented
+
+**What changed (all within Authority, `web/src/` only)**
+- `data/source.ts`:
+  - New types `MemoryRow`, `Proposal`, `Evidence`, `RunProposal`, `MemorySource`.
+  - The memory calls hang off an optional `AccountSource.memory`, plus an optional `LiveSource.runMemory`. Optional so the existing test fakes compile unchanged.
+  - `send` now accepts a 204 with no body (`DELETE /api/memory/{id}`).
+- `settings-page/MemorySection.tsx` and `memory.ts`, mounted in `SettingsPage.tsx`:
+  - **Everyone:** active memories grouped by connection.
+  - **Org admins only:** each memory has Made by, Edit and Delete. Edit is a `PUT` that creates a replacement memory (M12).
+  - **Approval queue:** each card shows connection, kind, text and a "previously declined / deleted" mark (M13). It also shows who started the run and who sent the cited messages; `local` is shown as "local / token" (M14). There is an evidence view, plus Approve and Decline.
+  - Pending proposals have no edit control (M12). A non-admin never requests `/api/memory/proposals`.
+  - Any refusal (409 or 422) shows its `detail` in a `role="alert"`, and both lists are re-read after every action.
+- `chat-page/ProposalStatus.tsx`, wired through an optional `Transcript.afterTurn` and `Conversation.tsx`:
+  - Once a turn ends, it reads `GET /api/runs/{id}/memory` and shows "Proposal saved / Proposal not saved" with the reason (M9).
+  - A running turn is not asked. A turn with no proposals, or a failed read, shows nothing.
+  - The online replay never fetches it.
+
+**Decisions made (recorded here, not asked)**
+- **English labels.** The web UI is all English, so 本地 / 令牌 → "local / token" and 提议已保存 / 未保存 → "Proposal saved / Proposal not saved".
+- **Ingest lag.** 179 reports a run's candidates as `unsaved` until they are ingested, and ingest happens after the turn's `result` event. So for a successful turn, `unsaved` shows as "Checking…". It is re-read 6 times with doubling waits starting at 1 s (about 1 minute in total). Only after that does it show "Proposal not saved".
+- **Ordinary-user screenshot.** Local mode is always the org admin, so for that one screenshot the browser session intercepted `/api/me` (`org_admin: false`) and trimmed `/api/memory` to `id/source/kind/text`. All the other screenshots use the real backend.
+
+**Tests (`pnpm --dir web test`, this ticket's files)**
+```
+✓ src/data/memory.test.ts (5): reads memories and pending proposals; evidence; approve/decline/edit/delete each call their route (DELETE 204 → undefined); conflict fails with detail; a run's proposals
+✓ src/settings-page/MemorySection.dom.test.ts (10): ordinary person sees memories by source, no queue or buttons, proposals never asked; no memory yet; admin queue shows connection/kind/text, started_by, senders ("local / token"), previously declined/deleted; pending proposal has only Evidence/Approve/Decline (M12); evidence view; approve and decline call routes + re-read; delete; edit replaces with new text; 409 detail shown in role=alert; empty queue
+✓ src/chat-page/ProposalStatus.dom.test.ts (8): saved proposal waiting for approval; duplicate/rejected not saved with reason; failed turn not saved; nothing proposed → nothing shown; running turn not asked; unstored candidates show "Checking…" then re-read to saved; still unstored after last read → not saved; failed read shows nothing
+Test Files  41 passed (41)   Tests  534 passed (534)   (baseline before this ticket: 38 files / 511 tests)
+```
+The existing vitest, `web/src/*/acceptance/` and `web/e2e/` files were not changed.
+
+**`make check` (HEAD `e048eef`)**
+```
+ruff: All checks passed! · 642 files already formatted · basedpyright: 0 errors, 0 warnings, 0 notes
+pytest: 4798 passed, 3 skipped, 116 deselected, 24 xfailed, 1 warning in 1138.12s
+pnpm --dir web typecheck: clean · pnpm --dir web test: 41 files / 534 tests passed · exit 0
+```
+
+**Real run (local server, preset data, no model calls)**
+- Commands:
+  - `pnpm --dir web build:local`
+  - `uv run python tests/fixtures/chat/build_sources.py runs/180-evidence/sources`
+  - `uv run python runs/180-evidence/seed.py runs/180-evidence/runs orders,customers`
+  - `uv run data-agent web --runs-dir runs/180-evidence/runs --port 8798 --config runs/180-evidence/sources/sources.toml`
+- The seed scripts are gitignored and not committed.
+- Seed output: `proposals [(1,'approved',None),(2,'approved',None),(3,'approved',None),(4,'declined',None),(5,'pending','declined'),(6,'pending',None),(7,'duplicate',None)]`
+- Screenshots (Playwright, in `runs/180-evidence/`):
+  - `ordinary.png`: memories only, `buttons: 0`, `queue: 0`, and the only memory request was `/api/memory`.
+  - `admin-queue.png`: queue with a "previously declined" card and an evidence view open.
+  - `conflict.png`: a real 409. Proposal 5 was declined through the API, then Approve was clicked on the stale page, which showed `proposal 5 is declined, not pending`.
+  - `chat-status.png`:
+    - Turn 1: "Proposal saved Weeks start on Monday. (waiting for an organisation admin's approval)" and "Proposal not saved Revenue means … (the same memory is already there or waiting for approval)".
+    - Turn 2 (failed): "Proposal not saved Refunds are recorded in their own table. (the turn did not finish, so its proposals were dropped)".
+- Approve, edit and delete in the browser against the real API:
+  - Approve added `4:Weeks start on Monday.`
+  - Edit produced `5:Revenue means order amount net of refunds and tax. (replaces 1)`
+  - Delete removed memory 2.
+
+**Reviews.** Frontend ticket, so no `da-review`. `eng:code-review main` ran with Standards and Spec reviewers (Opus):
+- **Standards:** no hard violations.
+- **Fixed in `e048eef`:**
+  - Spec (c)1: a wrong "not saved" could show during ingest lag; it now shows "Checking…" with a ~1 min backoff.
+  - The two lists' load errors overwrote each other; they are now separate.
+  - Opening the evidence again mid-read sent a second request; there is now an in-flight guard.
+  - Removed a needless `useMemo` wrapper.
+  - `saved` was computed three times; it is now computed once.
+  - `bySource` was O(n²) because it rebuilt each group by spread; it now uses `push`.
+  - The types were missing the backend fields `queries`, `status`, `ended_by` and `ended_at`; they now have them.
+- **Not fixed, with reasons:**
+  - *Status as a union type:* the server owns the status set. An unknown status falls back to showing its raw name, which is safer than an exhaustive union that breaks when the backend adds a status.
+  - *Props passed through `ActiveMemories` and `Queue`:* that is two levels in one file, and a context would add machinery for no behaviour.
+  - *Up to 4N requests on opening a conversation:* bounded, and only while candidates read `unsaved`.
+  - *A run with a successful `result` whose process then fails:* the UI cannot tell this apart. After the backoff it shows "Proposal not saved (the server did not store it)", which is correct in the end.
+- Review rounds: 1.
+
+**Note for merge (step 7):**
+- Real proposal status needs 178 merged. Until then a live run produces no `memory_proposal` events.
+- The ~1 min backoff assumes ingest finishes within about a minute of the turn's `result` event. Worth checking in a real run after 178 merges.
