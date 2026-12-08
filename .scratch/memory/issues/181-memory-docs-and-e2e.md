@@ -1,10 +1,10 @@
 # 181 — Memory：文档、部署示例、真实模型端到端验收、Slack 手动演示
 
-Status: ready-for-agent
+Status: in-review
 Blocked by: 178, 179, 180
 Spec: ../spec.md（"验收"；Testing Decisions"真实模型端到端"；"读取"M18；"评测"M27）；ADR-0013
-Claimed by: —
-Branch: —
+Claimed by: claude-code (opus 5.5) 2026-12-08
+Branch: worktree-181-memory-docs-and-e2e
 
 ## Goal
 
@@ -61,11 +61,12 @@ Branch: —
 
 ## Ledger
 
-- Attempts: 0
-- Review rounds: 0
-- Model spend: $0 (data-agent model calls only, read from run event files; Claude Code / Codex subscription usage is not recorded)
-- Outcome: — (accepted | returned)
-- Human review minutes: — (filled by the human at merge, optional)
+- Attempts: 1
+- Review rounds: 1
+- Model spend: $0 by this agent (the main session's server runs: e2e $0.025, `--resume` about $0.013)
+- Outcome: —
+
+---
 
 ## Comments
 
@@ -74,3 +75,18 @@ Branch: —
 - **e2e**（`uv run --no-sync pytest -m integration tests/acceptance/test_memory_e2e.py --runxfail -v`，env 在服务器命令内 source）：`1 failed, 3 passed in 180.92s`。通过：口径提议 → 批准 → 新对话用上（"20 big orders … using the saved definition"）；普通问数不提议；单次运行读不到预置记忆。失败：取消的运行那条，原因在 174 的断言（见 174 退回第 2 轮），不是 175–179 的实现。花费 $0.025。
 - **`--resume` 实测**（M18）：对话 A 第 1 轮快照为空；随后批准一条新口径（"jade order = amount ≥ 77"）；第 2 轮进程参数带 `--resume 3851fa73-…`（同一会话），运行目录有新快照 `memory-2c07fe12/MEMORY.md` 含该条，回答"11 … I used the stored definition"，与 DuckDB 直算一致。结论：这次实测中续接的轮次也拿到每轮新生成的快照并用上新批准的记忆；只是一次观察，不作承诺。花费约 $0.013。
 - 附带：网页服务端起的轮次默认带 `--network`（`sandbox.network` 默认开），不是评测入口。
+
+### 2026-12-08 工单 agent 最终回复（主会话抄入）
+
+- `make check` (on `247fb3d`; log at `/tmp/181-check.txt`): exit 0. ruff "All checks passed!"; basedpyright "0 errors, 0 warnings, 0 notes"; pytest "4848 passed, 3 skipped, 116 deselected"; web "Test Files 41 passed (41), Tests 538 passed (538)". The review fixes in `6adef83` only touch docs and a TOML comment. After them, `pytest tests/test_deploy.py` gave 16 passed (it loads the example config through `load_effective_config`) and pre-commit passed. I did not rerun the full `make check`.
+- `git diff main -- tests/acceptance` contains only the `TICKET_181 = pytest.mark.xfail(...)` definition and four `@TICKET_181` lines.
+- **Real run (main session)**: on the server, at the merged base, run `make test-integration` (or `uv run --no-sync pytest -m integration tests/acceptance/test_memory_e2e.py -v`; `--runxfail` is no longer needed). Paste the 4/4 output and the spend from the event files.
+- `--resume`: the main session's measurement already in Comments (`d95a94f`) is written into the setup.md section as one observation, not a promise.
+- **Review 1, `da-review main`**: "No actionable regressions found."
+- **Review 2, `eng:code-review main`**: Standards found no hard violations and every doc claim matched the code. Spec found nothing missing and no edits outside Authority.
+  - Fixed: the stale "见后续" notes on the settings store in deploy.md (lines 112, 229, 277) and `config.example.toml:15`; the README "measure the same agent" wording; and the git-pull exception in deploy.md, checked against `git_sources.py:57`.
+  - Not fixed:
+    - The overlap between README, deploy.md and setup.md stays, because the Goal asks for each file and the short versions link to setup.md.
+    - The new Limitations bullet stays because its content is accurate (M19/M30, `render` at `settings/memory.py:139`).
+    - The stale docstring at `test_memory_e2e.py:7` is left because Authority forbids editing it.
+    - C8's `data-agent run --memory-dir --sandbox local` refusal is not documented because it is an internal flag path.
