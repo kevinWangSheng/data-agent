@@ -112,9 +112,10 @@ test('a running turn is not asked', async () => {
 })
 
 test("a successful turn's candidates not stored yet are read again", async () => {
-  const answers = [[proposal({ id: null, status: 'unsaved' })], [proposal({})]]
+  // The second read answers only when the test says so: what shows meanwhile does not hang on timing.
+  let stored: (rows: RunProposal[]) => void = () => {}
   let n = 0
-  const load = async () => answers[Math.min(n++, answers.length - 1)]
+  const load = async () => (n++ === 0 ? [proposal({ id: null, status: 'unsaved' })] : new Promise<RunProposal[]>((r) => (stored = r)))
   container = document.createElement('div')
   document.body.append(container)
   root = createRoot(container)
@@ -123,7 +124,9 @@ test("a successful turn's candidates not stored yet are read again", async () =>
   expect(lines()[0]).toContain('Checking…')
   expect(lines()[0]).not.toContain('Proposal not saved')
   // The read again comes after `retryMs`.
-  await act(async () => new Promise((r) => setTimeout(r, 30)))
+  await vi.waitFor(() => expect(n).toBe(2))
+  expect(lines()[0]).toContain('Checking…')
+  await act(async () => stored([proposal({})]))
   expect(lines()[0]).toContain('Proposal saved')
   expect(n).toBe(2)
 })
@@ -139,9 +142,8 @@ test("a successful turn's candidate still not stored after the last read was not
   root = createRoot(container)
   await act(async () => root!.render(createElement(ProposalStatus, { runId: 'r1', status: 'success', load, retryMs: 1 })))
   // Waits of 1, 2, 4, 8, 16 and 32 ms.
-  await act(async () => new Promise((r) => setTimeout(r, 150)))
+  await vi.waitFor(() => expect(lines()[0]).toContain('Proposal not saved'))
   expect(n).toBe(7)
-  expect(lines()[0]).toContain('Proposal not saved')
 })
 
 test('a failed read shows nothing', async () => {
