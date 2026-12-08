@@ -328,3 +328,56 @@ test('while a change is on its way, no other is sent: an older answer cannot und
   await act(async () => answer(layer(SALES)))
   expect(save('limits.effort').disabled).toBe(false)
 })
+
+describe('the Memory section (memory ticket 180)', () => {
+  const ROW = { id: 1, source: 'shop', kind: 'definition', text: 'Revenue means order amount net of refunds.' }
+  const PROPOSAL = {
+    id: 5,
+    source: 'shop',
+    kind: 'preference',
+    text: 'Weeks start on Monday.',
+    status: 'pending',
+    previously: null,
+    started_by: 'local',
+    senders: ['local'],
+  }
+
+  /** A stand-in of the memory routes that records which were asked. */
+  function memoryOf(asked: string[]) {
+    const call =
+      <T>(name: string, answer: T) =>
+      async () => {
+        asked.push(name)
+        return answer
+      }
+    return {
+      memories: call('memories', [ROW]),
+      proposals: call('proposals', [PROPOSAL]),
+      evidence: call('evidence', []),
+      approve: call('approve', ROW),
+      decline: call('decline', PROPOSAL),
+      edit: call('edit', ROW),
+      remove: call('remove', undefined),
+    } as unknown as NonNullable<AccountSource['memory']>
+  }
+
+  const section = () => container.querySelector('[data-testid="memory"]') as HTMLElement | null
+
+  test('an ordinary person sees the memories only: no queue, no buttons, and the proposals are never asked', async () => {
+    const asked: string[] = []
+    await render(fakeAccount(ALICE, layer(SALES), { memory: memoryOf(asked) }), SALES)
+    await vi.waitFor(() => expect(section()?.textContent).toContain('Revenue means order amount net of refunds.'))
+    expect(section()!.querySelector('[data-testid="memory-queue"]')).toBeNull()
+    expect(section()!.querySelectorAll('button')).toHaveLength(0)
+    expect(asked).toEqual(['memories'])
+  })
+
+  test("an org admin gets the queue and the memories' buttons", async () => {
+    const asked: string[] = []
+    await render(fakeAccount(ROOT, layer(SALES), { memory: memoryOf(asked) }), SALES)
+    await vi.waitFor(() => expect(section()?.querySelector('[data-testid="memory-queue"]')).not.toBeNull())
+    expect(section()!.textContent).toContain('Weeks start on Monday.')
+    expect(section()!.querySelectorAll('button').length).toBeGreaterThan(0)
+    expect(asked).toContain('proposals')
+  })
+})

@@ -195,7 +195,7 @@ export interface AccountSource {
   history(scope: string): Promise<Change[]>
   /** Takes the config files' values of `keys` into the layer; answers the layer. */
   useFile(scope: string, keys: string[]): Promise<Layer>
-  /** Only a server with a settings store has it. */
+  /** The live server's account always has it; optional so stand-ins without memory need not. */
   memory?: MemorySource
 }
 

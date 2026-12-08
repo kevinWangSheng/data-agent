@@ -153,3 +153,39 @@ test('a failed read shows nothing', async () => {
   await act(async () => new Promise((r) => setTimeout(r, 20)))
   expect(status()).toBeNull()
 })
+
+test('a read that fails after an unsaved answer is read again, not taken for "not saved"', async () => {
+  let n = 0
+  const load = async () => {
+    n++
+    if (n === 1) return [proposal({ id: null, status: 'unsaved' })]
+    if (n === 2) throw new Error('502 Bad Gateway')
+    return [proposal({})]
+  }
+  container = document.createElement('div')
+  document.body.append(container)
+  root = createRoot(container)
+  await act(async () => root!.render(createElement(ProposalStatus, { runId: 'r1', status: 'success', load, retryMs: 1 })))
+  await act(async () => new Promise((r) => setTimeout(r, 30)))
+  expect(n).toBe(3)
+  expect(lines()[0]).toContain('Proposal saved')
+  expect(lines()[0]).not.toContain('not saved')
+})
+
+test('when the last read fails, an unsaved candidate is not confirmed, never "not saved"', async () => {
+  let n = 0
+  const load = async () => {
+    n++
+    if (n === 1) return [proposal({ id: null, status: 'unsaved' })]
+    throw new Error('502 Bad Gateway')
+  }
+  container = document.createElement('div')
+  document.body.append(container)
+  root = createRoot(container)
+  await act(async () => root!.render(createElement(ProposalStatus, { runId: 'r1', status: 'success', load, retryMs: 1 })))
+  // Waits of 1, 2, 4, 8, 16 and 32 ms.
+  await act(async () => new Promise((r) => setTimeout(r, 150)))
+  expect(n).toBe(7)
+  expect(lines()[0]).toContain('Could not confirm')
+  expect(lines()[0]).not.toContain('not saved')
+})
