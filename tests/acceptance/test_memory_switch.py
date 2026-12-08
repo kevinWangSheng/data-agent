@@ -66,12 +66,6 @@ from memory_support import (
     write_file,
 )
 
-TICKET_175 = pytest.mark.xfail(
-    strict=True, raises=AssertionError, reason="ticket 175: the memory switch is not built yet"
-)
-pytestmark = TICKET_175
-
-
 # --- The key (contract 3) -------------------------------------------------------------------------
 
 

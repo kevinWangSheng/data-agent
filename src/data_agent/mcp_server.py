@@ -18,6 +18,7 @@ from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import Field
 
+from data_agent.agent import MEMORY_ENV
 from data_agent.charts import DESCRIPTION as CHART_DESCRIPTION
 from data_agent.charts import ChartError, ChartSeries, ChartType, chart_payload
 from data_agent.classify import (
@@ -400,6 +401,13 @@ def data_server(
             contexts[name] = ContextDatabase(db.run, db.catalog, db.gateway.dialect, dictionary)
         register_context_tools(server, contexts)
     return server, databases
+
+
+def memory_on(environ: Mapping[str, str] | None = None) -> bool:
+    """Whether the run has Memory on, which serves the `remember` tool (ticket 178): set by
+    `build_options` through the environment (`MEMORY_ENV`, `1` or blank), as the clarification
+    tool's switch is. Off unless exactly `1`."""
+    return (os.environ if environ is None else environ).get(MEMORY_ENV) == "1"
 
 
 def register_clarification_tool(server: MCPServer) -> None:

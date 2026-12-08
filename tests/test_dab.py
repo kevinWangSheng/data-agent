@@ -949,6 +949,21 @@ async def test_each_run_writes_a_trace_and_a_submission_entry(
         assert events[-1]["cost_usd"] > 0
 
 
+async def test_a_dab_run_has_memory_off_and_records_why(
+    monkeypatch: pytest.MonkeyPatch, dab_root: Path, tmp_path: Path
+) -> None:
+    """Ticket 175: DAB calls `build_options` itself, with no snapshot directory, and writes its
+    own `version` event, which records Memory off as `data-agent run`'s does."""
+    out = tmp_path / "out"
+    [seen] = await run_dab(monkeypatch, dab_root, out, runs=1)
+    options = seen["options"]
+    assert options.env["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] == "1"
+    assert options.env["DATA_AGENT_MEMORY"] == ""
+    assert "autoMemoryDirectory" not in json.loads(options.settings)
+    events = read_events(dab.run_dir(out, "toyset", "1", 0) / "events.jsonl")
+    assert events[0]["memory"] == {"enabled": False, "reason": "no_snapshot", "dropped": []}
+
+
 async def test_the_agent_gets_the_task_and_dab_tools_but_no_answer(
     monkeypatch: pytest.MonkeyPatch, dab_root: Path, tmp_path: Path
 ) -> None:
