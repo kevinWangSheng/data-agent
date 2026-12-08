@@ -1,10 +1,10 @@
 # 177 — Memory 读取接线：对话和 Slack 轮次开始时生成快照并交给运行；生成失败显式关闭；舍弃记事件
 
-Status: ready-for-agent
+Status: in-review
 Blocked by: 175, 176
 Spec: ../spec.md（"读取"M15–M19；"开关与生效条件"M23、M25；Testing Decisions"读取接线"和守门）；ADR-0013 决定 1、4
-Claimed by: —
-Branch: —
+Claimed by: claude (worktree 177-memory-read-wiring)
+Branch: worktree-177-memory-read-wiring
 
 ## Goal
 
@@ -93,10 +93,80 @@ Branch: —
 
 ## Ledger
 
-- Attempts: 0
-- Review rounds: 0
-- Model spend: $0 (data-agent model calls only, read from run event files; Claude Code / Codex subscription usage is not recorded)
-- Outcome: — (accepted | returned)
-- Human review minutes: — (filled by the human at merge, optional)
+- Attempts: 1
+- Review rounds: 2 (Codex round 1, then `eng:code-review`; Codex round 2 clean)
+- Model spend: $0
+- Outcome: —
 
 ## Comments
+
+### 2026-12-08 工单 agent 最终回复（主会话抄入）
+
+**What changed** (commits `ed4b7a9`, `efbe2e6`, `51d51cb`)
+- **Snapshot** (`Launcher.memory_args`, `src/data_agent/web/launcher.py`):
+  - It renders the approved memories of the sources this turn opens, using 176's `memory.render`.
+  - It writes them to `<run_dir>/memory-<random hex>/MEMORY.md`. The directory name never contains a source name. The file is written to a temporary file first, then renamed.
+  - The run gets an absolute `--memory-dir`, plus one `--memory-dropped` per source the size limit dropped.
+  - With no approved memories the turn still gets Memory on, with an empty `MEMORY.md`. The same switch registers 178's `remember` tool, so turning Memory off here would block every first proposal.
+- **Off reasons** (`--memory-off`):
+  - `disabled`: `memory.enabled` is false.
+  - `platform`: a Telegram or Discord turn (C6).
+  - `unsafe_location`: the run-start location check fails (C10). It reuses `cli.check_memory` against this turn's settings. Any error inside the check also counts as unsafe, so the turn goes on without Memory instead of failing.
+  - `snapshot_failed`: rendering or writing fails, or the server has no settings store (M16). The turn still runs, and no snapshot directory is left behind.
+  - The run form (`submit`) is unchanged, so its runs stay off with `no_snapshot`. The run records the reason and dropped list itself through 175's `memory_record`; the server writes no events.
+- **Platform**:
+  - `Conversations.send` and `start_turn` got a new last parameter, `platform: str | None = None`, where None means a web turn. `send` is outside the Authority's literal wording, which names only `start_turn`. It is the only route to `start_turn`, and spec M10 allows adding parameters with defaults to `Conversations.send`.
+  - `ScopedConversations.send` got the same parameter. Whenever the adapter has a config, it now passes `platform=self.platform.name`, including for a thread it holds no settings for.
+  - `ConversationsLike.send` is unchanged. The real platform names are `slack`, `telegram` and `discord` (the `PLATFORM` constants), and only `slack` is allowed.
+- **Acceptance tests**: the `TICKET_177` marks are removed.
+
+**Evidence**
+- `make check`: ruff passed; basedpyright `0 errors, 0 warnings, 0 notes`; `4781 passed, 3 skipped, 116 deselected, 28 xfailed`. Web tests: 38 files and 511 tests passed. This was on the tree before `51d51cb`, with that commit's changes already in it.
+- `uv run pytest tests/acceptance/test_memory_read.py -v` on HEAD: **16 passed**. That is all 8 former `TICKET_177` tests (10 cases, counting the parametrized Telegram/Discord test) plus the 6 existing guard tests.
+- `git diff main -- tests/acceptance tests/fixtures | grep '^[-+]' | grep -v '^[-+][-+]'` shows deletions only:
+  ```
+  -TICKET_177 = pytest.mark.xfail(
+  -    strict=True, raises=AssertionError, reason="ticket 177: reading Memory is not wired in yet"
+  -)
+  -
+  -@TICKET_177   (×8)
+  ```
+  The blank line had to go for ruff's import formatting.
+- Unit tests in `tests/test_memory_read_wiring.py` (15 tests):
+  - the snapshot directory name and its atomic rename;
+  - only the sources the turn opens;
+  - an empty snapshot keeps Memory on;
+  - an unreadable store (`DROP TABLE memories`) gives `snapshot_failed`;
+  - a failed write leaves nothing behind;
+  - `memory.enabled` false gives `disabled`;
+  - Telegram and Discord give `platform`, Slack gets a snapshot;
+  - C10: the store inside a source's docs, and the runs directory inside `[skills].dirs`;
+  - a dropped source name starting with `-` gets through the real `data-agent run` argument parser;
+  - a Telegram turn with no thread settings still passes its platform.
+- **Run record of the reason** (Acceptance bullet 3): covered by the acceptance test `test_a_snapshot_that_cannot_be_rendered_turns_memory_off_with_its_reason`. It replays the turn's real arguments through `data-agent run` in-process and checks the `version` event shows `snapshot_failed`. I removed a unit-level assertion that only called `memory_record` directly, because it tested nothing from this change.
+- **$0 real run**: this used `create_app` with a stand-in `start_run` (the ticket allows a stand-in), not the `data-agent web` command itself. Config had `memory.enabled = true`, sources `shop` and `crm`, and one approved `shop` memory.
+  ```
+  turn: 201 {'kind': 'turn', 'turn': 1, 'run_id': '20261208T123247Z-6061a0'}
+  memory args: ['--memory-dir', '/private/tmp/177-demo/root2/runs/20261208T123247Z-6061a0/memory-88bef7ef'] | --memory-off in args: False
+  workspace: /tmp/177-demo/root2/runs/conversations/20261208T123247Z-32b428/workspace
+  snapshot dir listing: ['MEMORY.md']
+  MEMORY.md:
+  ## shop
+  - [definition] Revenue means order amount net of refunds.
+  ```
+
+**Reviews**
+- **`da-review main`, round 1**, one finding, fixed in `efbe2e6`: a dropped source named like `-archive` is a valid config name, but `data-agent run` read it as an option and the turn failed. Such names are now passed as `--memory-dropped=NAME`. The two-token form is kept for other names because the acceptance helper reads it that way.
+- **`eng:code-review main`** (Standards and Spec reviewers), fixed in `51d51cb`:
+  - The adapter could reach the unscoped `send` for a button press with a config but no thread settings. That send carries no platform, so a Telegram turn would have had Memory on. It now always uses the scoped send when there is a config.
+  - The location check caught only its own refusal. It now treats any error as unsafe.
+  - Removed the unused default on `memory_args(platform)` and the test that tested nothing.
+- **`da-review main`, round 2** on HEAD: "No actionable regressions found".
+- **Not fixed, with reasons**:
+  - `LocationCheck(argparse.ArgumentParser)` raises instead of exiting so the code can reuse `cli.check_memory` unchanged. The cleaner version needs a `cli.py` refactor, which the Authority allows only for run-side recording.
+  - A server with no store reports `snapshot_failed`. The reason list is fixed by contract 5, and without a store no snapshot can be made.
+  - Test duplication and the string-typed reasons are minor, and the reasons are command-line tokens.
+- **Known limits**:
+  - The run-start check works out the store path from the config (`server.db_path`, else `<runs_dir>/settings.sqlite`), not from the store actually opened. These match under `data-agent web`.
+  - `sandbox.backend = "local"` would show as `unsafe_location`, but `data-agent web` already refuses to start in that case.
+  - The no-config adapter branch still sends without a platform. `data-agent web` always gives the adapter a config (`im/service.py`).
