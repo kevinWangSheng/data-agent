@@ -125,8 +125,9 @@ def text_problem(text: Any) -> str | None:
     if len(text) > MAX_TEXT:
         return f"text has {len(text)} characters, over {MAX_TEXT}"
     for char in text:
-        # Cc holds the newlines and control characters; Zl / Zp break a line as well.
-        if unicodedata.category(char) in ("Cc", "Cs", "Zl", "Zp"):
+        # Cc holds the newlines and control characters; Zl / Zp break a line; Cf (bidi overrides,
+        # zero-width characters) would hide what an approver reads.
+        if unicodedata.category(char) in ("Cc", "Cf", "Cs", "Zl", "Zp"):
             return f"text holds a newline or control character (U+{ord(char):04X})"
     return None
 
@@ -497,7 +498,7 @@ def check_new_memory(
         raise MemoryConflict(f"{source} already has this {kind} in effect")
     entries = [(k, t) for id_, k, t in active_of(con, source) if id_ != replaces]
     entries.append((kind, text))
-    if not fits(section(source, entries), SECTION_BYTES, SECTION_LINES):
+    if not fits(section(source, entries) + "\n", SECTION_BYTES, SECTION_LINES):
         raise MemoryConflict(
             f"{source}'s memory would pass {SECTION_BYTES // 1024} KB or {SECTION_LINES} lines"
         )

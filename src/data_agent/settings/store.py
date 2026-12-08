@@ -101,7 +101,8 @@ MIGRATIONS: dict[int, tuple[str, ...]] = {
         # `ended_at`: who replaced or deleted it, and when (M14).
         "CREATE TABLE memories (id INTEGER PRIMARY KEY AUTOINCREMENT, source TEXT NOT NULL, "
         "kind TEXT NOT NULL, text TEXT NOT NULL, norm TEXT NOT NULL, status TEXT NOT NULL, "
-        "replaces INTEGER REFERENCES memories (id), proposal_id INTEGER, "
+        "replaces INTEGER REFERENCES memories (id), "
+        "proposal_id INTEGER REFERENCES memory_proposals (id), "
         "created_by TEXT NOT NULL, created_at TEXT NOT NULL, ended_by TEXT, ended_at TEXT)",
         "CREATE INDEX memories_by_source ON memories (source, status)",
         # A run's candidates as checked when the run ended (M8). `status`: `pending`,

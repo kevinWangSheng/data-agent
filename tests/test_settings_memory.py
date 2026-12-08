@@ -68,7 +68,9 @@ def ingest(store: Store, run_id: str, events: list[dict[str, Any]]) -> list[memo
 def seed(store: Store, source: str, texts: list[str]) -> list[memory.Memory]:
     made: list[memory.Memory] = []
     for start in range(0, len(texts), memory.QUOTA):
-        rows = ingest(store, f"seed-{source}-{start}", run_events(texts[start : start + 3], source))
+        rows = ingest(
+            store, f"seed-{source}-{start}", run_events(texts[start : start + memory.QUOTA], source)
+        )
         assert [r.status for r in rows] == ["pending"] * len(rows), rows
         made += [memory.approve(store, r.id, by=BY, sources=SOURCES) for r in rows]
     return made
@@ -206,10 +208,10 @@ def test_the_audit_fields_name_the_starter_and_the_senders(tmp_path: Path) -> No
     assert (edited.replaces, edited.created_by, edited.proposal_id) == (made.id, "local", None)
 
 
-def test_a_line_separator_is_refused_as_a_newline(tmp_path: Path) -> None:
+def test_a_line_separator_or_a_format_character_is_refused(tmp_path: Path) -> None:
     store = store_of(tmp_path)
-    [row] = ingest(store, "run-1", run_events(["Revenue means\u2028net."]))
-    assert row.status == "rejected" and row.reason
+    rows = ingest(store, "run-1", run_events(["Revenue means\u2028net.", "Revenue \u202eten."]))
+    assert [(r.status, bool(r.reason)) for r in rows] == [("rejected", True)] * 2
     with pytest.raises(ValueError):
         memory.edit(store, 1, "two\nlines", by=BY, sources=SOURCES)
 
