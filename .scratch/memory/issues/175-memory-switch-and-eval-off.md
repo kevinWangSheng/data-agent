@@ -54,11 +54,11 @@ Branch: —
 - **快照重录**（C1：只允许多出 Memory 开关相关的 env 键，不算改验收测试）：
   - 本工单让 `tests/fixtures/product_config/snapshots/*.json` 的 `env` 多出 Memory 开关的键：`CLAUDE_CODE_DISABLE_AUTO_MEMORY`，以及契约 4 若用环境变量给 MCP server 传工具开关时的那一个（照 `CHAT_ENV` 关闭时显式设空的做法，`agent.py:2708-2710`，免得继承的环境把工具打开）。快照逐键比较（`product_config_support.py:408`、`:630-631`），所以 `test_config_snapshot.py`、`test_config_eval_isolation.py`、`test_settings_eval_isolation.py` 会失败。
   - 工单 agent 不重录。在最终回复贴出失败的 diff，确认每份只多这些键。
-  - C1 是 AGENTS.md 硬规矩（不改验收测试）的例外，**待人批准**。人批准前不重录。
+  - C1 是 AGENTS.md 硬规矩（不改验收测试）的例外，**人 2026-12-08 已批准**（decisions.md）。重录仍由主会话做，工单 agent 不重录。
   - 顺序：
     1. 工单 agent 提交实现（此时三个快照测试是红的，其余全绿）；
     2. 对这个提交跑两道审查（`da-review main`、`eng:code-review main`）；
-    3. 人批准 C1 后，主会话按 `product_config_support.py:20-31` 在本分支重录快照，单独补一个提交；
+    3. 主会话按 `product_config_support.py:20-31` 在本分支重录快照，单独补一个提交；
     4. 再审查重录那个提交的 diff：只允许多出 Memory 开关相关的 env 键，args、提示词、工具不变。记进 Comments。
   - 除这些键外有任何别的差异（args、提示词、工具），就是 bug，要修。
 - **评测快照的其余部分**（工具、提示词、MCP server 参数）不能变：关闭时不注册工具、不加提示词。
@@ -93,7 +93,6 @@ Branch: —
 - 快照差异不止 Memory 开关的键，而且不是本工单的 bug。
 - 要改 `evals/` 里 `dab.py` 以外的文件，或者要改 `web/`、`settings/`。
 - 人推翻了 C1、C2、C5 或 C8。
-- C1 还没获人批准：做完 Context"快照重录"顺序的第 2 步就停下，把快照 diff 交给主会话。
 - 第二轮审查修复后仍不过。
 - 不停止、不重启本机的 Docker / colima 守护进程。
 
