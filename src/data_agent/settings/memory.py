@@ -46,9 +46,12 @@ SECTION_LINES = 40
 SNAPSHOT_BYTES = 24 * 1024
 SNAPSHOT_LINES = 190
 # The data server's query tool (agent.QUERY_TOOL, not imported: the settings package does not
-# load the agent) and the line its result text holds (sandbox.ResultStore.note).
+# load the agent) and the line it appends to a result's text (sandbox.ResultStore.note,
+# mcp_server's query_database): only the last line, so a cell's text never names an id.
 QUERY_TOOL = "mcp__data__query_database"
-RESULT_ID = re.compile(r"\[result id: (query_\d+)[;\]]")
+RESULT_ID = re.compile(r"\[result id: (query_\d+)[;\]][^\n]*\Z")
+# A decimal id longer than this is no sqlite INTEGER (and int() refuses past 4,300 digits).
+MAX_ID_DIGITS = 19
 # Proposal statuses that took a place of the run's quota.
 SAVED = ("pending", "approved", "declined")
 
@@ -196,7 +199,8 @@ def run_facts(events: Iterable[Mapping[str, Any]]) -> RunFacts:
             databases[event["tool_use_id"]] = event.get("database")
         elif kind == "tool_end" and event.get("tool") == QUERY_TOOL and not event.get("is_error"):
             call = event.get("tool_use_id")
-            for result_id in RESULT_ID.findall(text_of(event.get("content"))):
+            last_line = text_of(event.get("content")).rstrip().rsplit("\n", 1)[-1]
+            for result_id in RESULT_ID.findall(last_line):
                 queries.setdefault(result_id, set()).add(
                     databases.get(call) if isinstance(call, str) else None
                 )
@@ -227,7 +231,12 @@ def as_id(value: Any) -> int | None:
     is none."""
     if isinstance(value, bool):
         return None
-    if isinstance(value, str) and value.isascii() and value.isdecimal():
+    if (
+        isinstance(value, str)
+        and value.isascii()
+        and value.isdecimal()
+        and len(value) <= MAX_ID_DIGITS
+    ):
         value = int(value)
     if isinstance(value, int) and 0 < value <= MAX_ID:
         return value
