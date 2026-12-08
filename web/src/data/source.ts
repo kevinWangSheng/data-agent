@@ -111,10 +111,13 @@ export type MemoryRow = {
   source: string
   kind: string
   text: string
+  status?: string
   replaces?: number | null
   proposal_id?: number | null
   created_by?: Actor
   created_at?: string
+  ended_by?: Actor | null
+  ended_at?: string | null
 }
 
 /** A proposal as stored (`GET /api/memory/proposals`, pending ones only). `previously`: the same
@@ -128,6 +131,8 @@ export type Proposal = {
   kind: string | null
   text: string | null
   evidence_refs: string[]
+  /** Each cited `query_N`'s data source. */
+  queries: Record<string, string>
   replaces: number | null
   status: string
   reason: string | null

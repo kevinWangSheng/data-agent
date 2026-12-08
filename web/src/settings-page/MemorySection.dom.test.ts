@@ -30,6 +30,7 @@ const proposal = (patch: Partial<Proposal>): Proposal => ({
   kind: 'preference',
   text: 'Weeks start on Monday.',
   evidence_refs: ['msg_1', 'query_1'],
+  queries: { query_1: 'shop' },
   replaces: null,
   status: 'pending',
   reason: null,

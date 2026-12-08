@@ -15,6 +15,10 @@ export function actorLabel(actor: Actor): string {
  *  order (oldest first). */
 export function bySource(rows: readonly MemoryRow[]): [string, MemoryRow[]][] {
   const groups = new Map<string, MemoryRow[]>()
-  for (const row of rows) groups.set(row.source, [...(groups.get(row.source) ?? []), row])
+  for (const row of rows) {
+    const group = groups.get(row.source)
+    if (group) group.push(row)
+    else groups.set(row.source, [row])
+  }
   return [...groups].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
 }

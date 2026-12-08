@@ -3,7 +3,7 @@
 // it will be. A single run takes no follow-up.
 
 import { Send, Square } from 'lucide-react'
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
+import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
 
 import type { LiveSource } from '../data/source'
 import { errorText } from '../format'
@@ -89,7 +89,7 @@ export function Conversation({
   const networkAsked = network ?? startsWith
   // The run's memory proposals, after each turn ends (memory ticket 180); a server without Memory
   // has no such call.
-  const runMemory = useMemo(() => (live.runMemory ? (runId: string) => live.runMemory!(runId) : undefined), [live])
+  const runMemory = live.runMemory
   const [busy, setBusy] = useState(false)
   const [actionError, setActionError] = useState<string | null>(null)
   const input = useRef<HTMLTextAreaElement>(null)

@@ -5,7 +5,7 @@
 // deletes. Editing is a new memory replacing the old (M12); a pending proposal is not edited. A
 // refusal (409: the proposal is no longer pending, the section is full…) shows the server's reason.
 
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 
 import type { Evidence, MemoryRow, MemorySource, Proposal } from '../data/source'
 import { errorText } from '../format'
@@ -14,7 +14,9 @@ import { actorLabel, bySource } from './memory'
 export function MemorySection({ memory, admin }: { memory: MemorySource; admin: boolean }) {
   const [rows, setRows] = useState<MemoryRow[] | null>(null)
   const [queue, setQueue] = useState<Proposal[] | null>(null)
-  const [loadError, setLoadError] = useState<string | null>(null)
+  /** Each read's failure on its own, so one read's success does not hide the other's failure. */
+  const [rowsError, setRowsError] = useState<string | null>(null)
+  const [queueError, setQueueError] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
 
@@ -22,15 +24,16 @@ export function MemorySection({ memory, admin }: { memory: MemorySource; admin: 
   const load = useCallback(async () => {
     try {
       setRows(await memory.memories())
-      setLoadError(null)
+      setRowsError(null)
     } catch (e: unknown) {
-      setLoadError(errorText(e))
+      setRowsError(errorText(e))
     }
     if (!admin) return
     try {
       setQueue(await memory.proposals())
+      setQueueError(null)
     } catch (e: unknown) {
-      setLoadError(errorText(e))
+      setQueueError(errorText(e))
     }
   }, [memory, admin])
 
@@ -66,7 +69,8 @@ export function MemorySection({ memory, admin }: { memory: MemorySource; admin: 
           {error}
         </div>
       )}
-      {loadError && <div className="px-3 pt-2 text-[12px] text-fail">Could not load Memory: {loadError}</div>}
+      {rowsError && <div className="px-3 pt-2 text-[12px] text-fail">Could not load the memories{rows ? ' again; these may be out of date' : ''}: {rowsError}</div>}
+      {queueError && <div className="px-3 pt-2 text-[12px] text-fail">Could not load the proposals{queue ? ' again; these may be out of date' : ''}: {queueError}</div>}
       {rows && <ActiveMemories rows={rows} admin={admin} busy={busy} act={act} memory={memory} />}
       {admin && queue && <Queue queue={queue} busy={busy} act={act} memory={memory} />}
     </section>
@@ -182,15 +186,20 @@ function ProposalCard({ proposal, busy, act, memory }: { proposal: Proposal; bus
   const [evidence, setEvidence] = useState<Evidence[] | null>(null)
   const [open, setOpen] = useState(false)
   const [evidenceError, setEvidenceError] = useState<string | null>(null)
+  /** A read of the evidence on its way: opening again meanwhile does not ask twice. */
+  const reading = useRef(false)
   const toggle = async () => {
     const next = !open
     setOpen(next)
-    if (!next || evidence) return
+    if (!next || evidence || reading.current) return
+    reading.current = true
     try {
       setEvidence(await memory.evidence(proposal.id))
       setEvidenceError(null)
     } catch (e: unknown) {
       setEvidenceError(errorText(e))
+    } finally {
+      reading.current = false
     }
   }
   return (

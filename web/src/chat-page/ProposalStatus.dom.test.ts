@@ -119,11 +119,29 @@ test("a successful turn's candidates not stored yet are read again", async () =>
   document.body.append(container)
   root = createRoot(container)
   await act(async () => root!.render(createElement(ProposalStatus, { runId: 'r1', status: 'success', load, retryMs: 5 })))
-  expect(lines()[0]).toContain('Proposal not saved')
+  // Not stored yet: being checked, not "not saved".
+  expect(lines()[0]).toContain('Checking…')
+  expect(lines()[0]).not.toContain('Proposal not saved')
   // The read again comes after `retryMs`.
   await act(async () => new Promise((r) => setTimeout(r, 30)))
   expect(lines()[0]).toContain('Proposal saved')
   expect(n).toBe(2)
+})
+
+test("a successful turn's candidate still not stored after the last read was not saved", async () => {
+  let n = 0
+  const load = async () => {
+    n++
+    return [proposal({ id: null, status: 'unsaved' })]
+  }
+  container = document.createElement('div')
+  document.body.append(container)
+  root = createRoot(container)
+  await act(async () => root!.render(createElement(ProposalStatus, { runId: 'r1', status: 'success', load, retryMs: 1 })))
+  // Waits of 1, 2, 4, 8, 16 and 32 ms.
+  await act(async () => new Promise((r) => setTimeout(r, 150)))
+  expect(n).toBe(7)
+  expect(lines()[0]).toContain('Proposal not saved')
 })
 
 test('a failed read shows nothing', async () => {
