@@ -37,6 +37,8 @@ KINDS = ("definition", "preference", "table", "pitfall")
 FACT_KINDS = frozenset({"table", "pitfall"})
 STATED_KINDS = frozenset({"definition", "preference"})
 MAX_TEXT = 200
+# The largest id sqlite's INTEGER holds.
+MAX_ID = 2**63 - 1
 QUOTA = 3
 # A source's section (`## <source>` and its lines) and the whole snapshot, as rendered (M17).
 SECTION_BYTES = 6 * 1024
@@ -220,13 +222,23 @@ class Checked:
 
 
 def as_id(value: Any) -> int | None:
+    """`value` as a row id (an int, or its decimal string, within sqlite's INTEGER); None when it
+    is none."""
     if isinstance(value, bool):
         return None
-    if isinstance(value, int):
+    if isinstance(value, str) and value.isascii() and value.isdecimal():
+        value = int(value)
+    if isinstance(value, int) and 0 < value <= MAX_ID:
         return value
-    if isinstance(value, str) and value.isdecimal():
-        return int(value)
     return None
+
+
+def storable(text: Any) -> str | None:
+    """`text` as sqlite can store it: an unpaired surrogate (JSON lets one through) escaped, so a
+    rejected candidate is stored rather than failing the run's ingest."""
+    if not isinstance(text, str):
+        return None
+    return text.encode("utf-8", "backslashreplace").decode("utf-8")
 
 
 def check_candidate(event: Mapping[str, Any], facts: RunFacts, sources: Sequence[str]) -> Checked:
@@ -247,10 +259,10 @@ def check_candidate(event: Mapping[str, Any], facts: RunFacts, sources: Sequence
 
     def checked(reason: str | None) -> Checked:
         return Checked(
-            call if isinstance(call, str) else None,
-            source if isinstance(source, str) else None,
-            kind if isinstance(kind, str) else None,
-            text.strip() if isinstance(text, str) else None,
+            storable(call),
+            storable(source),
+            storable(kind),
+            storable(text.strip() if isinstance(text, str) else None),
             refs,
             queries,
             replaces,
@@ -441,7 +453,7 @@ def store_candidate(con: sqlite3.Connection, run_id: str, item: Checked, started
             json.dumps(item.queries),
             item.replaces,
             status,
-            reason,
+            storable(reason),
             previously,
             started_by,
             json.dumps(list(item.senders)),

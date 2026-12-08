@@ -360,3 +360,25 @@ def ingest_and_approve(
         )
         made += [memory.approve(store, r.id, by=BY, sources=sources) for r in rows]
     return made
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"replaces": 2**63},
+        {"text": "Bad" + chr(0xD800) + "text"},
+        {"source": "shop" + chr(0xDC00)},
+        {"evidence_refs": ["m" + chr(0xDC00)]},
+    ],
+)
+def test_a_candidate_sqlite_cannot_bind_is_rejected_and_the_rest_kept(
+    tmp_path: Path, bad: dict[str, Any]
+) -> None:
+    store = store_of(tmp_path)
+    events = run_events(["Order dates are in UTC.", "Amounts are in cents."])
+    proposed = [e for e in events if e["type"] == "memory_proposal"]
+    proposed[1]["candidate"].update(bad)
+    rows = ingest(store, "run-1", events)
+    assert [r.status for r in rows] == ["pending", "rejected"], rows
+    assert rows[1].reason
+    assert len(memory.proposals(store)) == 2
