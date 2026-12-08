@@ -215,7 +215,7 @@ data-agent 容器把宿主机目录 `DATA_AGENT_DIR` 以**同一路径**挂进�
 | 路径 | 内容 |
 | --- | --- |
 | `config.toml` | 配置文件（从 `deploy/config.example.toml` 复制） |
-| `runs/` | `[server].runs_dir`：每次运行的事件记录和工作区 `runs/<id>/workspace/`（沙箱挂的就是它）、对话；设置库（settings 158 合入后）也放这个目录下，同一个挂载 |
+| `runs/` | `[server].runs_dir`：每次运行的事件记录和工作区 `runs/<id>/workspace/`（沙箱挂的就是它）、对话、Memory 每轮的快照 `runs/<id>/memory-<随机名>/`；设置库 `runs/settings.sqlite`（`[server].db_path` 的默认，Memory 的记忆和待批建议也在里面）也在这个目录下，同一个挂载 |
 | `cache/` | 值字典缓存 |
 | 数据源的文件 | DuckDB 文件、`dbt_project`、`[sources.*].docs`（沙箱只读挂 docs，所以 docs 也必须在这个目录下） |
 
@@ -227,6 +227,14 @@ data-agent 容器把宿主机目录 `DATA_AGENT_DIR` 以**同一路径**挂进�
 - **colima（Mac）**：colima 只把 `$HOME` 以同一路径共享进 VM，`DATA_AGENT_DIR` 要放在 `$HOME` 下（如 `$HOME/data-agent`），配置里的路径跟着改。virtiofs 会映射所有权，不用 `chown`。
 
 备份：停服务后复制整个目录，`docker compose -f deploy/docker-compose.yml stop`，`cp -a /srv/data-agent <备份位置>`，再 `start`。设置库的备份（复制库文件）、启动时的自动迁移、首次启动用 `config.toml` 播种：**见后续**（settings 158）。
+
+## Memory
+
+示例配置 `deploy/config.example.toml` 打开了 Memory（`[memory] enabled = true`）：网页对话和 Slack 对话里，agent 可以提议记住某个数据源的口径或事实，组织管理员在设置页的 Memory 一节批准后，之后新建的对话会用上。键、生效条件、权限和生效时机见 `docs/setup.md` 的"Memory"一节。不要就删掉这两行（默认关）。
+
+- **只用 Docker 沙箱**：cloud 模式本来就拒绝 local 沙箱；local 模式下 `memory.enabled` 和 `[sandbox].backend = "local"` 一起时也拒绝启动。
+- **位置**：设置库（记忆存在这里）和快照都在 `runs/` 下（上面"持久目录"），沙箱只挂这次运行的工作区 `runs/<id>/workspace/` 和数据源的 docs，碰不到它们。所以 docs、Skill、插件目录要放在 `runs/` 外面（和 `runs/` 并列），`runs/` 也不能放进它们里面，设置库不能放进某次运行的工作区；不满足时 `data-agent web` 拒绝启动并点名是哪个目录。
+- **备份**：记忆随设置库一起备份（复制 `runs/settings.sqlite`，见"持久目录"）；快照每轮重新生成，不用备份。
 
 ## 沙箱
 

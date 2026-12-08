@@ -30,6 +30,12 @@ description = "The warehouse"
 # dbt_project = "/srv/data-agent/data/shop_dbt"
 # docs = "/srv/data-agent/docs/shop"
 
+# Memory (docs/deploy.md "Memory"): web and Slack conversations may propose what to remember of a
+# data source; an org admin approves it on the settings page, and later conversations read it.
+# Needs the docker sandbox. Off by default; delete these two lines to keep it off.
+[memory]
+enabled = true
+
 # Cloud runs have no network unless a config file turns it on.
 # [sandbox]
 # network = true

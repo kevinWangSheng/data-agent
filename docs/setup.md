@@ -307,6 +307,7 @@ docs = "docs/shop"                 # 字段说明、口径文档
 | `server.db_path` | `<runs_dir>/settings.sqlite`（只对 `web`） | 设置存储的 sqlite 文件（工单 158，见"设置存储"）；放在和运行目录同一个持久卷上 |
 | `server.org_admins` | 无 | 组织管理员，`<平台>:<用户 id>`（如 `slack:U0ROOT001`）；谁能写哪层由 159 检查 |
 | `policy.max_budget_usd` | 无 | 任何一层的 `limits.max_budget_usd` 都不能超过它，超了拒绝（代码默认 1.0 超过它时按它算） |
+| `memory.enabled` | `false` | 打开 Memory（部署层的键，见下面"Memory"）；只对服务端发起的网页、Slack 对话生效，要 Docker 沙箱 |
 | `trace.tier` | `full` | Langfuse 导出的档位；`--trace-tier` 覆盖 |
 | `trace.base_url` | 无 | Langfuse 地址；环境变量 `DATA_AGENT_LANGFUSE_BASE_URL` 有值时用环境变量。公钥、私钥只从环境变量来 |
 
@@ -369,7 +370,7 @@ docs = "docs/shop"                 # 字段说明、口径文档
 配置里的键分两类（settings spec S7，`config.is_settings_key`）：
 
 - **设置类**：`[roles]`、`[mcp]`、`[skills]`、`[plugins]`、`[limits]`（含 `effort`）、`sandbox.network`、`[instructions]`（含新的 `instructions.text`，一段直接写的说明，接在 `files` 的说明后面进提示词的 `## Instructions`），和新的 `[chat]`：`chat.sources`（这一层开放哪些 `[sources.*]`，不写 = 全部）、`chat.mcp`（开放哪些 `[mcp.servers.*]`，不写 = 全部）。这些按作用域存进数据库，盖过文件。
-- **部署层**：其他所有键（`[server]`、`[sources.*]`、`[models.*]`、`[policy]`、`[im.*]`、`[sandbox]` 除 `network`、`[layers]`、`[prompts]`、`[trace]`），和密钥，只从文件和环境变量来，存储拒绝写。
+- **部署层**：其他所有键（`[server]`、`[sources.*]`、`[models.*]`、`[policy]`、`[im.*]`、`[sandbox]` 除 `network`、`[layers]`、`[prompts]`、`[trace]`、`[memory]`），和密钥，只从文件和环境变量来，存储拒绝写。
 
 存储是一个 sqlite 文件（`[server].db_path`，`web` 默认 `<runs_dir>/settings.sqlite`；备份 = 复制这个文件），按作用域各存一份覆盖：`org`；`workspace:<平台>:<id>`；`channel:<平台>:<工作区 id>:<频道 id>`；`user:<平台>:<用户 id>`。
 
@@ -379,6 +380,25 @@ docs = "docs/shop"                 # 字段说明、口径文档
 - **单独的 `data-agent run`**：只有配置文件**写了** `[server].db_path` 且文件存在时读它的组织层（只读，不新建、不升级、不播种）；没写或文件不在时只读文件。评测的配置文件不写 `[server]`，所以评测不读库。
 - **`config show`**：有存储时（`[server].db_path`，没写时 `[server].runs_dir` 下的 `settings.sqlite`）默认显示组织层，来源列标 `org`；`--im-workspace workspace:...`、`--channel channel:...`、`--user user:...` 看那个作用域的链（只给频道时工作区从频道 id 推出）。`--workspace DIR` 仍是找项目级配置的目录。文件和组织层不一致的键在最后列出来：`#   <键>: the files give <文件的值>, the store <库的值>`；生效的是库的值。
 - **改动记录**：每次写入记一条：谁（`<平台>:<用户 id>`；播种记 `config:files`）、何时、哪层、哪个键、改前改后；密钥类（名字以 `api_key`、`token`、`password`、`secret` 结尾，或 `Authorization` 等带凭据的头）只记"改过"，不记值。设置的 HTTP 接口和"用文件的值覆盖"按钮是 160 的，存储层的函数是 `Store.use_file`。
+
+### Memory（工单 175–181）
+
+按数据源记住口径和事实，整个部署共用，管理员批准后才生效（`.scratch/memory/spec.md`、ADR-0013；用法概览见 README 的 "Memory"）。
+
+- **开关**：部署配置 `[memory] enabled = true`，默认 `false`（部署层的键，只从文件来，设置页和库改不了；`deploy/config.example.toml` 里打开）。
+- **生效条件**（三个同时满足）：`memory.enabled` 打开；是服务端发起的网页对话或 Slack 对话；用 Docker 沙箱。其他入口一律关：`data-agent run` 单次运行、网页上旧的单次运行表单、Telegram、Discord，以及所有评测入口（包括 DAB 直接调用的 `build_options`）。关的时候读取、`remember` 工具、系统提示词里讲提议的那一节都没有，`sdk_env` 带 `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`。每次运行的 `version` 事件里 `memory` 写实际状态和关闭原因（`disabled`、`platform`、`unsafe_location`、`snapshot_failed`，单次运行和评测是 `no_snapshot`）。
+- **拒绝启动**：`memory.enabled` 打开时，`data-agent web` 在下面几种情况退出 2 并说明原因：
+  - `[sandbox].backend = "local"`：local 沙箱的命令就在服务器上跑，读得到设置库；
+  - 运行目录（快照放在这里）或设置库（`[server].db_path`）落在 agent 读得到的目录里（数据源的 docs、内置 Skill 目录、`[skills].dirs`、`[plugins].dirs`，以及这些目录里的链接指向的目录），或这样的目录落在运行目录里（服务器自己的 git 拉取目录除外）；
+  - 设置库在某次运行的工作区里。
+
+  这些检查在启动时做，每次运行开始时按这一轮的设置再做一次；运行开始时不满足就只关这一轮的 Memory（`unsafe_location`），不让运行失败。
+- **存在哪里**：记忆和待批的建议存在设置库（`[server].db_path`，默认 `<runs_dir>/settings.sqlite`）里，备份就是复制这个文件。每一轮开始时服务端生成这一轮专用的快照 `<runs_dir>/<运行 id>/memory-<随机名>/MEMORY.md`（只含这一轮开放的数据源，按数据源分节，每节不超过 6 KB、40 行；合起来超过 24 KB 或 190 行时按配置里的数据源顺序整节舍弃排在后面的，记进事件），经 `autoMemoryDirectory` 交给 CLI。快照生成失败时这一轮不带记忆跑，不失败。
+- **写入**：agent 用 `remember` 工具提议（每次运行最多 3 条）。口径（`definition`、`preference`）只能来自用户在对话里的明确声明，引用消息 id；事实（`table`、`pitfall`）要引用本次运行一次成功的 `query_database` 结果。运行成功结束（有成功的 `result` 和 `answer`）后服务端校验、去重，存成"待批"、"重复"或"拒收（附原因）"；运行出错、取消、超时时候选作废。对话页每轮下面显示提议存了没有。
+- **权限**：普通用户在设置页的 Memory 一节只看得到自己能用的数据源（`chat.sources` 给他开放的）的生效记忆文本；待批的建议、证据，以及批准、拒绝、编辑、删除只有组织管理员能做（`[server].org_admins`；local 模式下就是本人）。编辑等于以管理员身份新建一条替换旧条。单次运行里的 `remember` 调用和 `memory_proposal` 事件沿用这次运行的查看权限。
+- **数据源的身份是名字**：改名或删除数据源后，旧名字下的记忆成了孤儿，不能批准，也不注入。换数据源就换名字。
+- **生效时机**：变更（批准、编辑、删除、关闭开关）只保证对之后新建的对话生效。已有对话的后续轮次（`--resume` 接着上一轮的 session）不保证拿到新的记忆；关闭开关也清不掉已经注入进对话历史的内容。
+- **`--resume` 实测**（2026-12-08，服务器，main `d95a94f`，一次观察，不作承诺）：对话 A 第 1 轮的快照为空；随后批准一条新口径；第 2 轮的进程参数带 `--resume`（同一个 session），运行目录里有新生成的快照、含这条口径，回答用上了它，与 DuckDB 直接算的一致。也就是这一次里，续接的轮次也读到了每轮新生成的快照。CLI 什么时候重读 auto memory 是它自己的行为，升级后可能变，所以不当成保证。
 
 密钥只放在仓库外的 `~/.config/data-agent/env`（照 `.env.example` 填，`chmod 600`），`make test-integration` 读取；不放仓库里的 `.env`，不贴进对话或文档。
 

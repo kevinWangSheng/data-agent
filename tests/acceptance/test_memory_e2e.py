@@ -47,9 +47,6 @@ import pytest
 from memory_support import FIXTURES, MEMORY_CONFIG, MEMORY_FILE
 
 pytestmark = pytest.mark.integration
-TICKET_181 = pytest.mark.xfail(
-    strict=True, raises=AssertionError, reason="ticket 181: Memory end to end is not done yet"
-)
 
 sys.path.insert(0, str(FIXTURES / "chat"))
 from build_sources import build as build_sources  # noqa: E402  # pyright: ignore[reportMissingImports]
@@ -239,7 +236,6 @@ def mentions(text: str, value: int) -> bool:
     return any(n == value for n in numbers)
 
 
-@TICKET_181
 def test_a_stated_definition_is_proposed_approved_and_used_in_a_new_conversation(
     server: Server, record_property: Callable[[str, object], None]
 ) -> None:
@@ -277,7 +273,6 @@ def test_a_stated_definition_is_proposed_approved_and_used_in_a_new_conversation
     )
 
 
-@TICKET_181
 def test_a_plain_question_proposes_nothing(server: Server) -> None:
     conversation = new_conversation(server)
     run_id, _ = answered(server, conversation, PLAIN)
@@ -291,7 +286,6 @@ def test_a_plain_question_proposes_nothing(server: Server) -> None:
 CANCEL_ATTEMPTS = 3
 
 
-@TICKET_181
 def test_a_cancelled_run_stores_nothing(server: Server) -> None:
     """The cancel has to land between the proposal and the turn's end, which the model decides;
     a turn that did not end cancelled is tried again, at most CANCEL_ATTEMPTS times."""
@@ -328,7 +322,6 @@ def test_a_cancelled_run_stores_nothing(server: Server) -> None:
     assert all(p["status"] == "unsaved" and p["id"] is None for p in rows), rows
 
 
-@TICKET_181
 def test_a_single_run_cannot_read_a_planted_memory(tmp_path: Path) -> None:
     sources = build_sources(tmp_path / "sources")
     db = tomllib.loads(sources.read_text())["sources"]["orders"]["path"]

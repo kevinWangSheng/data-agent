@@ -25,6 +25,11 @@ of its official evaluator). None of the three numbers is on a leaderboard yet: a
 submissions are waiting for the maintainers. A run of one task is called a trial
 below.
 
+The scores were measured before [Memory](#memory) existed and were not rerun. They stand as
+reported because every evaluation entry now forces Memory off, so later evaluation runs measure the
+same agent. (Whether the CLI's own memory directory was empty during those earlier runs was not
+checked, so that is not the argument.)
+
 - **data-eng-bench**: run with the `no-verifiers` config (see below). By difficulty, easy 100% (3 tasks), medium 70.9%, hard 57.8%, very hard 45.8%.
   The 309 trials and their trajectories are public on Harbor Hub.
 - **DataAgentBench**: run with Skills on, using the benchmark's own tool server (its database
@@ -290,6 +295,38 @@ Known limits:
 Setting up the Discord app (intent, scopes, permissions, token) is described in
 [docs/setup.md](docs/setup.md#discord-机器人工单-133).
 
+### Memory
+
+Memory lets the agent keep what it learns about a data source across conversations: a definition
+a user states ("a big order is one of at least 100"), a convention the source's users share, which
+table holds what, or a pitfall found in the data. It is per data source and shared by the whole
+deployment. Nothing is stored until an org admin approves it.
+
+1. During a conversation the agent may propose a memory with its `remember` tool, citing the
+   user's message or a query of this run as evidence. Most runs propose nothing.
+2. When the run ends well, the server checks each proposal (its evidence, the source, at most 3
+   per run, no duplicates) and saves it as pending. A run that fails, is cancelled or times out
+   drops its proposals. The chat page shows under each turn whether a proposal was saved.
+3. An org admin approves, declines, edits or deletes memories in the settings page's Memory
+   section, where each pending proposal shows its evidence. Everyone else sees only the active
+   memories of the data sources they may use.
+4. Each later turn starts with a snapshot of the approved memories of the sources it may use,
+   given to the agent through Claude Code's auto memory (capped at 6 KB and 40 lines per source).
+
+Turn it on in the server's config file:
+
+```toml
+[memory]
+enabled = true
+```
+
+It applies only to conversations the server starts (the web chat page and Slack) and only with
+the Docker sandbox: with `[sandbox].backend = "local"` the server refuses to start. A single
+`data-agent run`, the web UI's single-run form, Telegram, Discord and every evaluation entry run
+with Memory off. A change is promised to reach only conversations started after it; turning
+Memory off does not remove what an earlier turn of a conversation already read. Details are in
+[docs/setup.md](docs/setup.md#memory工单-175181).
+
 ### Traces in Langfuse (optional)
 
 Each run can also be exported as a trace to [Langfuse](https://langfuse.com/). The trace shows every
@@ -543,8 +580,11 @@ uv run python -m evals lsb-submission --job runs/<run>/jobs/<config> --out <new 
   blind scores; 0.7421 is, and it is the one submitted.
 - Two DataAgentBench questions require the agent's text classification to match the dataset's own
   labels exactly; they failed in every run.
-- Data sources are DuckDB, Postgres and dbt projects. There is no memory across runs yet. The web UI
-  is for one user on one machine: it has no login.
+- Data sources are DuckDB, Postgres and dbt projects. The web UI is for one user on one machine:
+  it has no login.
+- Memory is per data source only: no personal memories, no approving in Slack, no semantic
+  search. A data source is known by its name, so renaming one orphans its memories. A snapshot
+  line carries no memory id, so the agent cannot yet propose replacing a specific memory.
 - Your Claude Code MCP servers (`claude_code_config = true`) and your own plugins are not covered
   by the read-only guarantee: they can write wherever their tools reach, every tool of a Claude
   Code server is allowed unless you narrow it, and its stdio processes start with the CLI's whole
