@@ -447,7 +447,7 @@ data): only what a successful query_database call of this run showed, citing its
 (`query_N`) and naming the table, the condition and when it was checked.
 - `text`: one line of at most {memory.MAX_TEXT} characters.
 - `evidence_refs`: the message ids (`[message id: ...]` before each user message) and query \
-result ids (`query_N`) it rests on.
+result ids (`query_N`) of this turn it rests on; an earlier turn's ids are not accepted.
 - `replaces`: the id of an approved memory of the same source this one corrects, when data \
 disproved it.
 

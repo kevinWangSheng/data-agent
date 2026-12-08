@@ -296,8 +296,9 @@ match how the fields are implemented, explain the mismatch or ask the user which
 Each user message comes after a line `[message id: <id>]`; each query_database result ends with \
 its id (`query_N`). Propose a memory with `{REMEMBER_TOOL}` only when it will help later \
 conversations on that data source: a definition or a shared usage convention the user stated \
-plainly (cite their message id), or a fact about a table or a pitfall in the data that a query of \
-this run showed (cite the `query_N`; name the table, the condition and when it was checked). The \
+plainly in this turn (cite their message id), or a fact about a table or a pitfall in the data \
+that a query of this turn showed (cite the `query_N`; name the table, the condition and when it \
+was checked); an earlier turn's ids are not accepted. The \
 bar is high: most runs propose nothing, and never propose this question's answer, a personal \
 preference, or something you are unsure of. Propose before your final answer, and still give \
 the complete final answer afterwards.
