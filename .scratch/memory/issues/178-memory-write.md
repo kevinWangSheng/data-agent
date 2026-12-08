@@ -1,10 +1,10 @@
 # 178 — Memory 写入：`remember` 工具、提示词那一节、`memory_proposal` 事件、消息 id 与发送人、运行成功后服务端入库
 
-Status: ready-for-agent
+Status: in-review
 Blocked by: 177
 Spec: ../spec.md（"写入"M4–M10、M14；"读取"M20；"作用域与权限"M22 最后一条；Testing Decisions"写入"）；ADR-0013 决定 2
-Claimed by: —
-Branch: —
+Claimed by: claude-opus-5-5 (ticket agent)
+Branch: worktree-178-memory-write
 
 ## Goal
 
@@ -117,10 +117,71 @@ Branch: —
 
 ## Ledger
 
-- Attempts: 0
-- Review rounds: 0
-- Model spend: $0 (data-agent model calls only, read from run event files; Claude Code / Codex subscription usage is not recorded)
-- Outcome: — (accepted | returned)
-- Human review minutes: — (filled by the human at merge, optional)
+- Attempts: 1
+- Review rounds: 1 (da-review: 1 fix; eng:code-review: 2 fixes, the rest with reasons above)
+- Model spend: $0 (the ticket agent called no model)
+- Outcome: —
+
+---
 
 ## Comments
+
+### 2026-12-08 工单 agent 最终回复（主会话抄入）
+
+**What was built**
+- **Tool:** `remember` is served only when Memory is on.
+  - Arguments are checked immediately: source, kind, text, evidence, and `replaces` must be a valid id.
+  - `query_N` is resolved to its data source inside the MCP server. Only `query_database` results count (C9); the same text in `sandbox_exec` output does not.
+  - The reply is the candidate plus the fixed "not saved yet" sentence (contract 7).
+- **Prompt and tool description:** with Memory on, the system prompt gets a "Memory" section (M4, M20), and the tool description carries the same rules.
+- **Event:** the run writes `memory_proposal` only after a successful `remember` result (M7).
+- **Message ids and senders:**
+  - The server makes an id for every message, first and steered, and records the sender: the signed-in user on the web, `slack:<user id>` from Slack, `local` in local or token mode.
+  - Both are written to the conversation index and passed to the run with `--message-id` / `--sender`.
+  - With Memory on, the model sees `[message id: …]` before each message.
+- **Storing:** after `Launcher.finish`, a turn that had Memory on and ended well (C3: successful `result` plus an `answer`) has its candidates stored with `memory.ingest`. The event file is only read, never written.
+
+**Evidence**
+- `make check`: `All checks passed!`; `4830 passed, 3 skipped, 116 deselected, 4 xfailed`.
+- `uv run pytest tests/acceptance/test_memory_write.py -v`: `24 passed in 14.31s`.
+- `git diff main -- tests/acceptance | grep '^[-+]' | grep -v '^[-+][-+]'` shows only these deleted lines (nothing under `tests/fixtures`):
+  ```
+  -TICKET_178 = pytest.mark.xfail(
+  -    strict=True, raises=AssertionError, reason="ticket 178: writing Memory is not built yet"
+  -)
+  -pytestmark = TICKET_178
+  -
+  ```
+- **Real run (step 3, no model):** `uv run python runs/178/real_server.py runs/178/real` starts `data-agent mcp-server --config … --duckdb …` over stdio with `DATA_AGENT_MEMORY=1`, on a one-source config. Output:
+  ```
+  remember listed: True
+  query_database: [result id: query_1; give it to display_chart as query_id to chart it]
+  remember table query_1: isError=False: {"candidate": {"source": "shop", "kind": "table", ..., "queries": {"query_1": "shop"}}, ...
+  remember table query_9: isError=True: Error executing tool remember: query_9 is no query_database result of this run
+  remember definition 949a6b3b: isError=False: {"candidate": {... "evidence_refs": ["949a6b3b-..."], "queries": {}}, ...
+  ```
+- **No clean baseline:** the first full-suite run happened while I was already editing the same tree. The only clean baseline is the acceptance file before the change: 24 xfailed.
+
+**Edits beyond what the ticket's Authority lists (each needed to make the contract hold)**
+1. **`cli.py`, `mcp-server` branch:** passes `source_name=name` to `build_server`. A one-source server keys its database as `""`, so without this every `remember` call in a one-source deployment would fail on the source name. I checked the real path: `Task.data_source` is the source name (`cli.py:577`), and `server_config` points that source's path at the run's file, so the server finds the same name.
+2. **`sandbox.py`:** besides the read method `source_of`, `QueryResults.add` now takes an optional `source` so it can record where each result came from.
+3. **`conversations.py`:** the conversation row returned by the API keeps steers as `{id, text}`, because `tests/acceptance/test_chat_api.py:371` pins that shape. The index keeps `{id, text, sender}` (contract 8).
+4. **`tests/test_web_shutdown.py:262`:** this unit test pinned the steer stdin line to `{id, text}`. Contract 8 requires `sender` on that line, so the test now expects `"sender": "local"`.
+
+**Reviews**
+- **`da-review main`:** one P2. `replaces=0/-1/2**63` passed the tool and was only rejected at ingest. Fixed with a test written to fail first (`2f1ac02`).
+- **`eng:code-review main`, Standards:** no hard violations.
+  - Fixed: the duplicated event-file reader in the launcher now uses `runs.read_from`, and the source-naming expression is simpler (`5fe91d0`).
+  - Not fixed: the rules in `check_remember` repeat `settings.memory.check_candidate`. The inputs differ (live query results in the server vs. events at ingest), and Authority forbids editing `settings/`.
+  - Not fixed: the prompt and the tool description repeat the same rules. M4 requires the rules in both places.
+  - Not fixed: the remaining smells (data clumps, the `--memory-dir` flag check, `QueryResults.source_of`) are judgement calls. Each fix would add a type or indirection for one caller.
+- **`eng:code-review main`, Spec:** no blocking defects.
+  - The `cli.py` edit outside Authority is item 1 above.
+  - `ended_well` also requires `result` to be the last event. That matches how `runs.has_result` already reads it, so I left it.
+  - Following the advisor's check, I also changed both texts to say evidence must be this turn's ids, and added a test for the sender on the Slack button-press path (`7a970f8`).
+
+**Known limitations, for later tickets**
+- **`replaces`:** snapshot lines (`- [kind] text`) carry no memory id, so the model has no way to know which id to pass. The prompt doesn't offer `replaces`, but the tool description still does. Rendering ids into the snapshot would belong to 176/177.
+- **IM without a config:** the unscoped `ConversationsLike.send` cannot carry a sender (the spec forbids changing it), so those turns are recorded as `local`. Memory is off in that mode anyway.
+- **API widening:** the conversation row now also shows each turn's `message_id` and `sender`.
+- **Fake ids:** the tool only checks a message id's shape; a made-up UUID is accepted by the tool and rejected at ingest.
