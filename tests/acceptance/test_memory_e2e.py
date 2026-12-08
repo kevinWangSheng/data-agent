@@ -323,7 +323,9 @@ def test_a_cancelled_run_stores_nothing(server: Server) -> None:
         raise AssertionError(f"no turn ended cancelled: {missed}")
     assert any(e["type"] == "memory_proposal" for e in events(server, run_id))
     time.sleep(2)
-    assert proposals(server, run_id) == []
+    # The route lists a candidate that was never stored as `unsaved` with no `id` (M9, C15).
+    stored = [p for p in proposals(server, run_id) if p["status"] != "unsaved" or p["id"]]
+    assert stored == [], stored
 
 
 @TICKET_181
