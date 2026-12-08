@@ -1,10 +1,10 @@
 # 174 — Memory：验收测试（开关与评测强制关、存储与批准、读取接线、写入、网页接口、真实模型端到端）
 
-Status: ready-for-agent
+Status: in-review
 Blocked by: —
 Spec: ../spec.md（Testing Decisions"验收测试接缝""174 提议、人审的契约"）；决定：`docs/adr/0013-memory.md`、`../decisions.md` M1–M30
-Claimed by: —
-Branch: —
+Claimed by: claude-opus-5-5 (worktree 174-memory-acceptance-tests)
+Branch: worktree-174-memory-acceptance-tests
 
 ## Goal
 
@@ -117,10 +117,120 @@ spec"验收测试接缝"的每一组都有验收测试，写在约定的接缝�
 
 ## Ledger
 
-- Attempts: 0
-- Review rounds: 0
+- Attempts: 1
+- Review rounds: 2（c03fb90、106c2e3 未经工单内审查，交 PR 审查）
 - Model spend: $0 (data-agent model calls only, read from run event files; Claude Code / Codex subscription usage is not recorded)
-- Outcome: — (accepted | returned)
-- Human review minutes: — (filled by the human at merge, optional)
+- Outcome: —
+- Human review minutes: —（人 2026-12-08 定 174 合并不等人审）
 
 ## Comments
+
+### 2026-12-08 工单 agent 最终回复（主会话抄入）
+
+**Real run (step 3).** This ticket only adds tests; there is no product behaviour to run.
+- Final `make check` (`runs/make-check.txt`, on `c03fb90`):
+  - ruff: "All checks passed!"; basedpyright: "0 errors, 0 warnings, 0 notes".
+  - pytest: `4652 passed, 3 skipped, 116 deselected, 91 xfailed, 1 warning in 824.95s`.
+  - web tests: `Test Files 38 passed (38)`, `Tests 511 passed (511)`; exit 0.
+  - The 3 skipped tests are not memory tests.
+  - `106c2e3` changes only a docstring; ruff, format and the memory tests were re-run on it.
+- Memory tests, `-v` list in `runs/memory-v.txt`: `7 passed, 4 deselected, 91 xfailed`. The 4 deselected are the e2e tests (`integration` marker). There are no skips and no unexpected passes (XPASS).
+- `git diff main...HEAD --name-status`: 17 new files, none modified. `git diff main...HEAD -- src evals` is empty. Local main has since moved ahead by one commit (`af39a34`, decisions.md); it is not part of this branch.
+
+**`--runxfail` reasons per marker** (clean source, `runs/runxfail-reasons.txt`). Every failure is an AssertionError saying the feature is missing.
+
+| Marker | Tests | Reasons |
+|---|---|---|
+| TICKET_175 | 21 | `CLAUDE_CODE_DISABLE_AUTO_MEMORY=None, not 1` (6); `data-agent run has no --memory-off yet` (4) / `--memory-dir yet` (2); `build_options takes no 'memory_dir'` (1); config loader refuses `memory: unknown section` (1); the 8 start-up controls fail because `data-agent web` exits 2 on `memory: unknown section` |
+| TICKET_176 | 33 | `no module data_agent.settings.memory yet` (the concurrency test reports the same error from each worker) |
+| TICKET_177 | 9 | config loader refuses `memory: unknown section` (9) |
+| TICKET_178 | 24 | `memory: unknown section` (11); `assert 'remember' in {tools}` (10); events `['tool_start', 'tool_end']` with no `memory_proposal` (4); `build_options takes no 'memory_dir'` (1) |
+| TICKET_179 | 4 | `memory: unknown section` (4) |
+| TICKET_181 | — | none: the e2e was never run |
+| Guards (unmarked) | 7 | pass today |
+
+**Reference implementations** (throwaway files under `runs/`, never committed; `src/` and `evals/` restored to HEAD afterwards, worktree clean):
+- These groups pass unmarked on the final tests:
+  - 175 + 176 + 179: 58 passed;
+  - the 178 storage tests: 6 passed;
+  - the new real-path steer test, with a throwaway 178 steering piece.
+- Not shown green on any reference: the cloud-mode sender test (it only reaches `--sender not in the arguments`), and the 177/178 pieces no reference implements:
+  - the remember tool;
+  - message ids;
+  - the platform and run-start location checks.
+
+**Reverse checks.** Each mutation of a reference makes at least one test fail:
+- **176:**
+  - `non_atomic` → concurrency test (5/5 runs pass on the reference, 5/5 fail with the mutation);
+  - `no_capacity` → capacity by bytes and by lines;
+  - `chars_not_bytes` → capacity by bytes;
+  - `no_orphan_check` → orphan test;
+  - `render_ignores_sources` → snapshot test;
+  - `ingest_ignores_is_error` → the new "query whose call is an error" case.
+- **175:**
+  - `eval_no_off_variable` → the evaluation and switch tests;
+  - `dab_no_version_memory` → the DAB case;
+  - `web_allows_local` → the local-sandbox refusal;
+  - `run_allows_local` → the `--memory-dir` refusal (caught by the stderr check);
+  - `c5_store_only` → the three runs-directory cases.
+- **177:** `snapshot_of_every_source` → the turn and Slack snapshot tests.
+- **178:** `ingest_any_result` → error, timeout, no-answer, died and cancelled.
+- **179:** `proposals_open_to_all` → the ordinary-person test.
+
+**Contracts 1–11** (full text in the `tests/acceptance/memory_support.py` docstring):
+1. Module `data_agent.settings.memory`: `normalized`, `ingest`, `approve`, `decline`, `edit`, `delete`, `proposals`, `memories`, `render`, `MemoryConflict`, `KINDS`.
+   - Quota of 3 per run. Each candidate is checked first, then for a duplicate, then against the quota, so only `pending` proposals count.
+   - Duplicates are matched on source + kind + normalized text, against pending proposals and active memories, in one transaction.
+   - Evidence is this run's message ids, or `query_N` from a successful `query_database` call on the same source.
+   - Capacity: 6 KB (UTF-8) or 40 lines per section; the snapshot is limited to 24 KB or 190 lines, dropping trailing sections.
+2. Tables `memory_proposals` and `memories`; `SCHEMA_VERSION = 5`.
+3. `[memory] enabled` is a deployment key, default false, not in `SETTINGS_KEYS`.
+4. Run flags `--memory-dir`, `--memory-dropped`, `--memory-off REASON`; `build_options(memory_dir=None)` decides the four on/off settings.
+   - The prompt section is recognised by its naming `mcp__data__remember`.
+   - `data-agent web` refuses to start in these cases:
+     - local sandbox, naming `sandbox.backend`;
+     - store inside a source's docs, a `[skills].dirs` or a `[plugins].dirs` directory, naming `server.db_path`;
+     - runs directory in one of those, naming `runs_dir` or `--runs-dir`.
+5. `version.memory = {enabled, reason, dropped}`, with reasons in `REASONS`.
+6. `memory_proposal` = `{tool_use_id, candidate}`, written right after a successful remember call.
+7. `remember` returns `{candidate, message: RECEIVED}`.
+8. Message ids are UUIDs made by the server, passed with `--message-id` and `--sender`.
+   - A steer is sent as `{id, text, sender}`, and `steer_delivered` carries `sender`.
+   - Senders are `slack:<id>` or `local`.
+   - With Memory on, the model sees `[message id: <id>]` before each message.
+9. `normalized` = NFKC, casefold, collapsed whitespace, strip, trailing `.`/`。` removed.
+10. Source order is the order of `[sources.*]` in the config.
+11. Routes `/api/memory`, `/api/memory/proposals` (with `evidence`, `approve`, `decline`), PUT and DELETE `/api/memory/{id}`: admin-only, 403 for others, 409 on conflict. `/api/runs/{id}/memory` goes through `check_run`.
+
+**Reviews.** Codex's first run was interrupted, so I re-ran it.
+- **Round 1, on `8cbe4e4`.** Codex raised 4 findings and `eng:code-review` raised Standards 1 + Spec 9. Fixed in `b8c7b7c`:
+  - removed four unused helpers;
+  - the steer test waits until the run has taken the steer;
+  - a steer is driven through the real `SteeredTurn` path;
+  - a cloud-mode sender test;
+  - the docs-dir refusal also covers skills and plugins directories;
+  - an admin sees every source's memories;
+  - the e2e allows a clarification before approval, retries the cancel, and asserts instead of bare unpacking;
+  - the mount guard checks each mount instead of the exact list.
+- **Round 2, on `b8c7b7c`.** Codex raised 1 finding and `eng:code-review` raised Spec 6 + Standards 5. Fixed in `c03fb90`:
+  - a cancel attempt counts only if the turn ended `cancelled`;
+  - the runs-directory half of the location refusal;
+  - each concurrency worker has its own call ids;
+  - a failed query whose text names a result id is no evidence;
+  - the quota order is written into contract 1;
+  - removed the unrelated `autoCompactEnabled` assertion;
+  - a steer that never arrives fails as an assertion.
+
+**Not fixed, with reasons:**
+- **Fixed sleeps before "nothing stored".** No contract defines when storing finishes, and each negative test has a success control in the same test that stores within that wait.
+- **`len(rows) == 12` kept.** Contract 1 stores every candidate as one proposal, and the call ids are now distinct.
+- **Evidence view content, the M14 audit text, the "未保存" status.** Not in contracts 1–11; they belong in 179's own unit tests.
+- **Evaluations share the `no_snapshot` reason with single runs.** Contract 5 is my choice. ⚑ For the human to confirm.
+- **Recording `dropped` and the off reasons is marked TICKET_175.** 175 says `version` records the off reason, and 177's Authority calls the run side "175 留的接口" (the interface 175 leaves). The wording is ambiguous. ⚑ For the alignment session.
+- **Workspace location for the store and snapshots.** Checked per run (C10, ticket 177).
+- **The single-run planted-memory test has no positive control.** One would need a model call.
+- **`query_N` strictness.** As C9 states it.
+- **The `later` turn still requires an answer.** After approval an answer is the behaviour under test.
+- **The duplicated cloud setup and `memory_support.py` size (about 1,770 lines).** Kept local and in line with `settings_support.py`.
+
+主会话：两条 ⚑ 按 dont-block 规则处理，记入 decisions.md——评测入口与单次运行共用 `no_snapshot` 原因照契约 5 接受；`dropped` 和关闭原因的记录归 `TICKET_175`（run 侧 `--memory-dropped`/`--memory-off` 由 175 做，177 只在 launcher 里传）。
