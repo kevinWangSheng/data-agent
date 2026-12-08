@@ -15,7 +15,8 @@ then fails today on an assertion, never on an `ImportError`, `AttributeError` or
 config file holding `[memory]` is loaded through `load_config`, which turns today's refusal of
 the key into an assertion that names it. A command line taking a flag that does not exist yet is
 checked with `assert_flag` first, so an exit 2 for an unknown flag is never read as a refusal.
-The stand-ins never assert: one used wrongly raises `RuntimeError`.
+The stand-ins never assert: one used wrongly raises `RuntimeError`. A wait on the behaviour
+under test (`wait_until(..., behaviour=True)`) times out with an `AssertionError`.
 
 Placeholders: every token, key and secret here is built from parts, so no scanner takes it for a
 real one; hosts are `.example` names. No test here calls a model, the network or Slack.
@@ -1124,11 +1125,17 @@ class App:
         )
 
 
-def wait_until(check: Callable[[], bool], timeout: float, what: str) -> None:
+def wait_until(
+    check: Callable[[], bool], timeout: float, what: str, *, behaviour: bool = False
+) -> None:
+    """`behaviour`: `check` waits on the product behaviour under test (such as a proposal being
+    stored), so a timeout is that behaviour failing and raises `AssertionError`; otherwise it waits
+    on the test's own setup, and a timeout raises `RuntimeError`."""
     deadline = time.monotonic() + timeout
     while not check():
         if time.monotonic() > deadline:
-            raise RuntimeError(f"timed out waiting for {what}")
+            message = f"timed out waiting for {what}"
+            raise AssertionError(message) if behaviour else RuntimeError(message)
         time.sleep(0.05)
 
 

@@ -510,7 +510,12 @@ def test_a_run_that_ended_well_has_its_candidate_stored_pending(tmp_path: Path) 
         _, run_id = app.turn(f"{TEXT} What was revenue?")
         app.recorder.wait()
         app.wait_done()
-        wait_until(lambda: bool(run_proposals(app.store, run_id)), 30, "the proposal to be stored")
+        wait_until(
+            lambda: bool(run_proposals(app.store, run_id)),
+            30,
+            "the proposal to be stored",
+            behaviour=True,
+        )
         [row] = run_proposals(app.store, run_id)
         written = (app.run_dir(run_id) / "fake-written.bin").read_bytes()
         assert event_file(app, run_id).read_bytes() == written
@@ -541,7 +546,12 @@ def test_a_run_that_did_not_end_well_has_nothing_stored(tmp_path: Path, script: 
         _, run_id = app.turn(f"{TEXT} What was revenue?")
         app.recorder.wait()
         app.wait_done()
-        wait_until(lambda: bool(run_proposals(app.store, run_id)), 30, "the control's proposal")
+        wait_until(
+            lambda: bool(run_proposals(app.store, run_id)),
+            30,
+            "the control's proposal",
+            behaviour=True,
+        )
 
 
 def test_a_cancelled_run_has_nothing_stored(tmp_path: Path) -> None:
@@ -567,4 +577,9 @@ def test_a_cancelled_run_has_nothing_stored(tmp_path: Path) -> None:
         _, run_id = app.turn(f"{TEXT} What was revenue?")
         app.recorder.wait()
         app.wait_done()
-        wait_until(lambda: bool(run_proposals(app.store, run_id)), 30, "the control's proposal")
+        wait_until(
+            lambda: bool(run_proposals(app.store, run_id)),
+            30,
+            "the control's proposal",
+            behaviour=True,
+        )
