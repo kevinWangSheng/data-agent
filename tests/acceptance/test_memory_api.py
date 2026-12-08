@@ -58,11 +58,6 @@ from memory_support import (
     user_run,
 )
 
-TICKET_179 = pytest.mark.xfail(
-    strict=True, raises=AssertionError, reason="ticket 179: the memory routes are not built yet"
-)
-pytestmark = TICKET_179
-
 SOURCES = ["shop", "crm"]
 TABLES = ("memory_proposals", "memories")
 SHOP_TEXT = "Revenue means order amount net of refunds."
