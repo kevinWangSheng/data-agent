@@ -402,7 +402,7 @@ def data_server(
     if memory_on():
         # A server of one database keys it "" (`build_server`); its data source's name is
         # `source_name`, the name the run's events and the server's store use.
-        names = {key: key or (source_name or key) for key in databases}
+        names = {key: source_name if key == "" and source_name else key for key in databases}
         register_remember_tool(server, names, results)
     if config.context:
         contexts: dict[str, ContextDatabase] = {}

@@ -20,7 +20,6 @@ event stream read.
 
 import argparse
 import contextlib
-import json
 import logging
 import os
 import queue
@@ -34,7 +33,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import IO, Any, NoReturn, cast
+from typing import IO, Any, NoReturn
 
 from data_agent.config import (
     STORE_SOURCES,
@@ -51,7 +50,7 @@ from data_agent.settings import memory
 from data_agent.settings.access import Identity
 from data_agent.settings.resolve import Pinned, Where, opened, resolve
 from data_agent.settings.store import SettingsError, Store
-from data_agent.web.runs import RunsDir, web_thread
+from data_agent.web.runs import RunsDir, read_from, web_thread
 from data_agent.web.sources import DataSource, check_layout, overlap, source_leaves
 from data_agent.workspace_guard import (
     is_credential,
@@ -556,7 +555,7 @@ class Launcher:
             return
         try:
             path = self.runs.event_file(running.run_id)
-            events = [] if path is None else read_events(path)
+            events = [] if path is None else read_from(path).events
             if not ended_well(events):
                 return
             memory.ingest(
@@ -587,19 +586,6 @@ def config_file(path: Path, leaves: dict[str, Any]) -> list[str]:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(toml_text(leaves), encoding="utf-8")
     return ["--config", str(path)]
-
-
-def read_events(path: Path) -> list[dict[str, Any]]:
-    """An event file's events, in order; a line cut short (a killed run's last) is left out."""
-    events: list[dict[str, Any]] = []
-    with path.open("rb") as file:
-        for line in file:
-            if not line.endswith(b"\n") or not line.strip():
-                continue
-            event = json.loads(line)
-            if isinstance(event, dict):
-                events.append(cast(dict[str, Any], event))
-    return events
 
 
 def ended_well(events: Sequence[Mapping[str, Any]]) -> bool:
