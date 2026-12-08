@@ -3,9 +3,9 @@
 // (./Conversation.tsx) puts its message box under it; the online site's recorded conversation
 // (../site/RecordedConversation.tsx) its replay controls in the header and no box.
 
-import { useLayoutEffect, useRef, type ReactNode, type RefObject } from 'react'
+import { Fragment, useLayoutEffect, useRef, type ReactNode, type RefObject } from 'react'
 
-import type { ConversationView } from '../chat-view/model'
+import type { ConversationView, TurnView } from '../chat-view/model'
 import { fmtCost } from '../format'
 import { Turn } from './Turn'
 
@@ -25,6 +25,7 @@ export function Transcript({
   notice,
   empty,
   footer,
+  afterTurn,
 }: {
   view: ConversationView
   title: string
@@ -45,6 +46,8 @@ export function Transcript({
   empty?: ReactNode
   /** Under the turns: the message box, or what stands in for it. */
   footer: ReactNode
+  /** Under each turn: the live conversation's memory proposals (./ProposalStatus.tsx). */
+  afterTurn?: (turn: TurnView) => ReactNode
 }) {
   const scroller = useRef<HTMLDivElement>(null)
   const size = view.turns.reduce((n, t) => n + t.run.steps.length + t.run.narration.length + t.steers.length + 1, 0)
@@ -77,7 +80,10 @@ export function Transcript({
       >
         <div className="mx-auto flex max-w-3xl flex-col gap-6">
           {view.turns.map((turn, i) => (
-            <Turn key={turn.runId} turn={turn} readOnly={readOnly} answerable={canAnswer?.(i) ?? false} onPick={onPick ?? (() => {})} runHref={runHref(turn.runId)} onGo={onGo} />
+            <Fragment key={turn.runId}>
+              <Turn turn={turn} readOnly={readOnly} answerable={canAnswer?.(i) ?? false} onPick={onPick ?? (() => {})} runHref={runHref(turn.runId)} onGo={onGo} />
+              {afterTurn?.(turn)}
+            </Fragment>
           ))}
           {view.turns.length === 0 && empty}
         </div>
