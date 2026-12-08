@@ -1,6 +1,6 @@
 # 176 — 设置库的记忆表与建议表：候选校验、入库（额度与去重原子）、批准事务、编辑 / 删除 / 拒绝、孤儿、容量、快照渲染
 
-Status: in-review
+Status: done
 Blocked by: 174
 Spec: ../spec.md（"写入"的 M5、M8、M11–M14，"读取"的 M15、M17、M19，"作用域与权限"的 M21；Testing Decisions"存储与批准"）；ADR-0013 决定 1、2
 Claimed by: claude-code (Opus 5.5)
@@ -182,3 +182,7 @@ CREATE INDEX memory_proposals_by_text ON memory_proposals (source, kind, norm);
 - **Whitespace:** stored text has outer whitespace stripped.
 - **Cf characters:** refusing them also refuses ZWJ/ZWNJ, which emoji and Persian or Indic text use. 178's `remember` argument check should match `text_problem`.
 - **Snapshot layout:** the section line count includes the `## source` header, sections are separated by a blank line, and there is no top title.
+
+### 2026-12-08 主会话
+
+- Codex GitHub app：无意见。首次合 main（含 175）后 CI 有 6 个 `TICKET_178` 测试以 RuntimeError 失败，原因在 174 的等待辅助，不是 176 的缺陷；退回 174 修复（PR #181）后再合 main，CI 绿，合入（PR #180）。
