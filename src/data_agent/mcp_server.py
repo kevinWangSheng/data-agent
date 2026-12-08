@@ -7,8 +7,10 @@ table line, and the row estimate from `db_facts`), and the row display cap in `f
 """
 
 import itertools
+import json
 import os
-from collections.abc import Mapping
+import re
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
@@ -75,6 +77,7 @@ from data_agent.sandbox import (
     execute_tool,
     tool_description,
 )
+from data_agent.settings import memory
 from data_agent.tool_annotations import CHAT_ENV, READ_ONLY, SANDBOX, TRIAL_WRITE, database_tools
 from data_agent.verifier_tools import register_verifier_tools
 
@@ -276,6 +279,7 @@ def build_server(
     own_schema: str | None = None,
     limits: SourceLimits | None = None,
     trial_writer: TrialWriter | None = None,
+    source_name: str | None = None,
 ) -> MCPServer:
     """The base tools are served in every config. A layer's tools are registered only when
     `config` turns that layer on, so a run with it off cannot see them; `verifier_tools=False`
@@ -290,7 +294,9 @@ def build_server(
     run's own scratch schema (ticket 140): it stays in the tools' view, and no other run's does
     (`context_tools.other_runs`). `limits` are the data source's (`[sources.<name>]`, ticket 144):
     its row cap and schema choice; None, the code's. With `trial_writer` (ticket 170) it serves
-    trial_write (`register_trial_write_tool`); without it the tools are as before."""
+    trial_write (`register_trial_write_tool`); without it the tools are as before.
+    `source_name` is the database's `[sources.<name>]`, the source the remember tool names
+    (ticket 178)."""
     dictionaries = {"": dictionary} if dictionary is not None else {}
     server, databases = data_server(
         {"": gateway},
@@ -302,6 +308,7 @@ def build_server(
         own_schema,
         {} if limits is None else {"": limits},
         {} if trial_writer is None else {"": trial_writer},
+        source_name=source_name,
     )
     if config.verifiers and verifier_tools:
         db = databases[""]
@@ -352,6 +359,7 @@ def data_server(
     own_schema: str | None = None,
     limits: Mapping[str, SourceLimits] | None = None,
     trial_writers: Mapping[str, TrialWriter] | None = None,
+    source_name: str | None = None,
 ) -> tuple[MCPServer, dict[str, Database]]:
     """The base tools and, when `config` turns that layer on, the context tools, over `gateways`
     by name (`database_tools`); a database `dictionaries` has no dictionary for gets one built
@@ -362,7 +370,8 @@ def data_server(
     both tools. No other run's scratch schema is in any database's view; `own_schema` is. A
     database's `limits` (by name; the code's when it has none) give its row cap and the schemas
     its catalog, listing and dictionary see. trial_write is served when `trial_writers` (by
-    name) has a writer for any of them."""
+    name) has a writer for any of them. With Memory on (`memory_on`) it serves remember;
+    `source_name` names a lone database keyed "" for it."""
     server = MCPServer("data-agent")
     numbers = itertools.count(1)
     each = {name: (limits or {}).get(name, SourceLimits()) for name in gateways}
@@ -390,6 +399,11 @@ def data_server(
         register_trial_write_tool(server, databases, trial_writers)
     if os.environ.get(CHAT_ENV) == "1":
         register_clarification_tool(server)
+    if memory_on():
+        # A server of one database keys it "" (`build_server`); its data source's name is
+        # `source_name`, the name the run's events and the server's store use.
+        names = {key: key or (source_name or key) for key in databases}
+        register_remember_tool(server, names, results)
     if config.context:
         contexts: dict[str, ContextDatabase] = {}
         for name, db in databases.items():
@@ -408,6 +422,112 @@ def memory_on(environ: Mapping[str, str] | None = None) -> bool:
     `build_options` through the environment (`MEMORY_ENV`, `1` or blank), as the clarification
     tool's switch is. Off unless exactly `1`."""
     return (os.environ if environ is None else environ).get(MEMORY_ENV) == "1"
+
+
+# What a good `remember` call is told (ticket 174's contract 7, decisions.md M6).
+REMEMBER_RECEIVED = (
+    "Candidate received; the server checks and saves it after the run ends successfully. "
+    "It is not saved and not in effect now."
+)
+QUERY_REF = re.compile(r"query_\d+")
+MESSAGE_REF = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+REMEMBER_DESCRIPTION = f"""\
+Propose one fact or definition about a data source for the organisation's shared memory.
+
+The bar is high: most runs propose nothing. Propose only what will help later conversations on \
+this data source, never an answer to this question. Call it before your final answer, and still \
+give the complete final answer afterwards.
+
+- `source`: the data source (database name) it is about.
+- `kind`: `definition` (how a measure or term is defined) or `preference` (a usage convention \
+shared by everyone using this data source, not a personal taste): only what the user stated \
+plainly, citing their message id. When the data does not match a stated definition, say so in \
+the answer or ask; do not propose it. `table` (what a table holds) or `pitfall` (a trap in the \
+data): only what a successful query_database call of this run showed, citing its result id \
+(`query_N`) and naming the table, the condition and when it was checked.
+- `text`: one line of at most {memory.MAX_TEXT} characters.
+- `evidence_refs`: the message ids (`[message id: ...]` before each user message) and query \
+result ids (`query_N`) it rests on.
+- `replaces`: the id of an approved memory of the same source this one corrects, when data \
+disproved it.
+
+When the user's words do not say which data source they mean, propose nothing. Nothing is saved \
+now: the server checks the candidate when the run ends successfully, and an admin approves it \
+before it takes effect."""
+
+
+def check_remember(
+    sources: Mapping[str, str],
+    results: QueryResults | None,
+    source: str,
+    kind: str,
+    text: str,
+    evidence_refs: Sequence[str],
+) -> dict[str, str]:
+    """A `remember` call's arguments checked as the server will check them after the run
+    (`settings.memory.check_candidate`, M5), so a wrong one fails now; returns each cited
+    `query_N` with the data source it was read from. Only query_database's results count
+    (decisions.md C9): an id printed by any other tool resolves to nothing. `sources` maps
+    each database's key in this server to its data source's name."""
+    names = list(sources.values())
+    if source not in names:
+        raise ToolError(f"source {source!r} is not a data source of this run: {', '.join(names)}")
+    if kind not in memory.KINDS:
+        raise ToolError(f"kind must be one of {', '.join(memory.KINDS)}, got {kind!r}")
+    problem = memory.text_problem(text)
+    if problem is not None:
+        raise ToolError(problem)
+    if not evidence_refs:
+        raise ToolError("evidence_refs is empty: cite a message id or a query result id")
+    queries: dict[str, str] = {}
+    messages = 0
+    for ref in evidence_refs:
+        if QUERY_REF.fullmatch(ref):
+            key = None if results is None else results.source_of(ref)
+            read_from = None if key is None else sources.get(key)
+            if read_from is None:
+                raise ToolError(f"{ref} is no query_database result of this run")
+            if read_from != source:
+                raise ToolError(f"{ref} was read from {read_from}, not {source}")
+            queries[ref] = read_from
+        elif MESSAGE_REF.fullmatch(ref):
+            messages += 1
+        else:
+            raise ToolError(
+                f"{ref!r} is neither a message id nor a query result id (query_N) of this run"
+            )
+    if kind in memory.FACT_KINDS and not queries:
+        raise ToolError(f"a {kind} must cite a query_database result (query_N) of {source}")
+    if kind in memory.STATED_KINDS and not messages:
+        raise ToolError(f"a {kind} must cite the id of the user's message stating it")
+    return queries
+
+
+def register_remember_tool(
+    server: MCPServer, sources: Mapping[str, str], results: QueryResults | None
+) -> None:
+    """remember (ticket 178, decisions.md M5-M6): checks a candidate and hands it back as JSON;
+    it writes nothing. The run records it (`memory_proposal`) and the server stores it after a
+    run that ended well. `sources`: each database's key to its data source's name."""
+
+    @server.tool(name="remember", annotations=READ_ONLY, description=REMEMBER_DESCRIPTION)
+    def remember(
+        source: str,
+        kind: str,
+        text: str,
+        evidence_refs: list[str],
+        replaces: int | None = None,
+    ) -> str:
+        queries = check_remember(sources, results, source, kind, text, evidence_refs)
+        candidate = {
+            "source": source,
+            "kind": kind,
+            "text": text,
+            "evidence_refs": list(evidence_refs),
+            "replaces": replaces,
+            "queries": queries,
+        }
+        return json.dumps({"candidate": candidate, "message": REMEMBER_RECEIVED})
 
 
 def register_clarification_tool(server: MCPServer) -> None:
@@ -571,6 +691,8 @@ def register_base_tools(
     there and its text ends with the result's id, for sandbox_exec's `data_files` and
     display_chart's `query_id`."""
     tool = database_tools(server, databases)
+    # Each database's name, for the source a kept result was read from (`QueryResults.source_of`).
+    names = {id(db): name for name, db in databases.items()}
     # classify_text's label tables by name, with the database's store that holds them.
     label_tables: dict[str, tuple[LabelTables, QueryResult]] = {}
 
@@ -596,7 +718,7 @@ def register_base_tools(
         text = format_rows(result) + capped_note(result, asked, db.max_rows)
         if results is None:
             return text
-        return f"{text}\n{results.note(results.add(result))}"
+        return f"{text}\n{results.note(results.add(result, names[id(db)]))}"
 
     @tool(annotations=READ_ONLY)
     def list_tables(

@@ -1203,6 +1203,16 @@ def main(argv: list[str] | None = None) -> None:
         metavar="SESSION_ID",
         help="the previous turn's session to go on with (needs --chat)",
     )
+    # Ticket 178 (ticket 174's contract 8): the server's id of the turn's message and who sent it.
+    run_cmd.add_argument(
+        "--message-id",
+        metavar="ID",
+        help="the id the server gave the turn's message (needs --chat)",
+    )
+    run_cmd.add_argument(
+        "--sender",
+        help="who sent the turn's message: a user id (slack:U...) or local (needs --chat)",
+    )
     run_cmd.add_argument(
         "--sandbox",
         choices=BACKENDS,
@@ -1405,6 +1415,7 @@ def main(argv: list[str] | None = None) -> None:
             own_schema=own_schema(args),
             limits=limits,
             trial_writer=trial,
+            source_name=name,
         ).run("stdio")
         return
 
@@ -1577,6 +1588,8 @@ def run_task(
                 memory_dir=args.memory_dir,
                 memory_off=args.memory_off,
                 memory_dropped=args.memory_dropped,
+                message_id=args.message_id,
+                sender=args.sender,
             )
         )
     except ConfigError as exc:
@@ -1639,7 +1652,7 @@ def conversation_turn(
     """The conversation turn `--chat` asks for, None for a single run. A conversation only
     queries (spec decision 3): the verifiers, which check dbt work, never run in one."""
     if not args.chat:
-        for name in ("conversation_dir", "turn", "resume"):
+        for name in ("conversation_dir", "turn", "resume", "message_id", "sender"):
             if getattr(args, name) is not None:
                 parser.error(f"--{name.replace('_', '-')} needs --chat")
         return None

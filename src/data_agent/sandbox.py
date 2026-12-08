@@ -590,11 +590,20 @@ class QueryResults:
         self.numbers = itertools.count(1)
         self.data_files = data_files
         self.charts = charts
+        # The data source each result was read from, when query_database names it (ticket 178).
+        self.sources: dict[str, str] = {}
 
-    def add(self, result: QueryResult) -> str:
+    def add(self, result: QueryResult, source: str | None = None) -> str:
         result_id = f"query_{next(self.numbers)}"
         self.results[result_id] = result
+        if source is not None:
+            self.sources[result_id] = source
         return result_id
+
+    def source_of(self, result_id: str) -> str | None:
+        """The data source query_database read result `result_id` from; None for no such result
+        (Memory's query evidence, decisions.md C9)."""
+        return self.sources.get(result_id)
 
     def note(self, result_id: str) -> str:
         """The line query_database adds to a result's text."""

@@ -262,6 +262,8 @@ def test_a_conversation_turn_is_steered_through_stdin_and_stopped_with_the_serve
     assert json.loads((workspace / "steered").read_text()) == {
         "id": steer["id"],
         "text": "Only 2024.",
+        # Ticket 178 (ticket 174's contract 8): the steer's sender, `local` in local mode.
+        "sender": "local",
     }
 
     chat_server.process.send_signal(signal.SIGTERM)
