@@ -28,12 +28,14 @@ from data_agent.agent import (
     EFFORTS,
     LOCAL_SANDBOX_REFUSAL,
     MEMORY_OFF_REASONS,
+    SKILLS_DIR,
     ConfigError,
     ConversationTurn,
     ModelSettings,
     Outcome,
     Task,
     dictionary_cache_dir,
+    linked_skill_dirs,
     run,
     source_gateway,
     stdin_lines,
@@ -674,19 +676,39 @@ def check_memory(parser: argparse.ArgumentParser, config: EffectiveConfig, runs_
 
 def agent_read_dirs(config: EffectiveConfig) -> list[tuple[str, Path]]:
     """The directories a run's agent reads, by what they are: each source's docs (a docker
-    sandbox mounts them), the `[skills].dirs` and the `[plugins].dirs` (copied into the sandbox,
-    or read with the Skill tool). Resolved; a git value not pulled yet is left out."""
+    sandbox mounts them), the built-in Skill directory, the `[skills].dirs` and the
+    `[plugins].dirs` (copied into the sandbox, or read with the Skill tool), and the Skill
+    directories these link to outside themselves (`linked_skill_dirs`). Resolved; a git value
+    not pulled yet is left out, each on its own (`serve_web` checks again once they are)."""
     found: list[tuple[str, Path]] = []
     for name in config.names("sources"):
-        key = Key(("sources", name, "docs"))
-        docs = config.value(key)
-        if docs is not None and key not in config.git:
+        docs = config.value(Key(("sources", name, "docs")))
+        if docs is not None and not is_git_value(docs):
             found.append((f"sources.{name}.docs", Path(docs).resolve()))
+    found.append(("the built-in Skill directory", SKILLS_DIR.resolve()))
     for key in ("skills.dirs", "plugins.dirs"):
-        if key in config.git:
+        found += [
+            (key, Path(item).resolve())
+            for item in config.value(key) or ()
+            if not is_git_value(item)
+        ]
+    linked: list[tuple[str, Path]] = []
+    for what, directory in found:
+        if what.endswith(".docs") or not directory.is_dir():
             continue
-        found += [(key, Path(path).resolve()) for path in config.value(key) or ()]
-    return found
+        if what == "plugins.dirs":
+            try:
+                targets = [real for real, _ in linked_skill_dirs(directory)]
+            except (OSError, ValueError, ConfigError):
+                targets = []
+        else:
+            targets = [
+                child.resolve()
+                for child in directory.iterdir()
+                if child.is_dir() and not child.resolve().is_relative_to(directory)
+            ]
+        linked += [(f"a Skill directory {what} links to", target) for target in targets]
+    return found + linked
 
 
 def server_overrides(args: argparse.Namespace) -> dict[str, Any]:
@@ -1649,6 +1671,8 @@ def serve_web(
         git = git_sources(config, server_root(runs_dir.resolve()), server=True)
         git_log_to_stderr()
         config = pull_git(parser, config, git)
+        # Again with the git values' local paths, which the first check left out.
+        check_memory(parser, config, runs_dir)
         # What an earlier server left.
         git.prune()
         every = config.value("server.refresh")

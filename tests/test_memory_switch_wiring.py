@@ -326,3 +326,50 @@ def test_the_server_refuses_memory_with_the_store_in_a_runs_workspace(
     )
     assert (code, started) == (2, False), err
     assert "server.db_path" in err and "workspace" in err
+
+
+def test_the_server_checks_the_local_skill_dirs_listed_beside_a_git_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A git entry in `[skills].dirs` leaves the list's local entries checked (da-review)."""
+    folder = tmp_path / "skills"
+    folder.mkdir()
+    store = folder / "settings.sqlite"
+    text = (
+        f'[skills]\ndirs = ["{folder}", "git+https://git.example/acme/skills.git#skills"]\n\n'
+        f'[server]\ndb_path = "{store}"\n\n'
+    )
+    code, err, started = serve(tmp_path, monkeypatch, capsys, ON + text)
+    assert (code, started) == (2, False), err
+    assert "server.db_path" in err and "skills.dirs" in err
+    assert not store.exists()
+
+
+def test_the_server_refuses_memory_with_the_store_in_the_built_in_skill_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    store = agent.SKILLS_DIR / "sql-workflow" / "t175-never-made.sqlite"
+    code, err, started = serve(
+        tmp_path, monkeypatch, capsys, ON + f'[server]\ndb_path = "{store}"\n\n'
+    )
+    assert (code, started) == (2, False), err
+    assert "server.db_path" in err and "built-in Skill directory" in err
+    assert not store.exists()
+
+
+@pytest.mark.parametrize("place", ["skills", "plugins"])
+def test_the_server_refuses_memory_with_the_store_in_a_skill_directory_linked_to(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], place: str
+) -> None:
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "SKILL.md").write_text("---\nname: outside\ndescription: x\n---\n")
+    folder = tmp_path / place
+    links = folder / "skills" if place == "plugins" else folder
+    links.mkdir(parents=True)
+    (links / "outside").symlink_to(outside)
+    store = outside / "settings.sqlite"
+    text = place_text(place, folder) + f'[server]\ndb_path = "{store}"\n\n'
+    code, err, started = serve(tmp_path, monkeypatch, capsys, ON + text)
+    assert (code, started) == (2, False), err
+    assert "server.db_path" in err and "links to" in err
