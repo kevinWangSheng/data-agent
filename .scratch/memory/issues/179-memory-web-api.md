@@ -1,10 +1,10 @@
 # 179 — Memory 网页后端接口：生效记忆的查看（按授权连接）、审批（组织管理员）、单次运行的提议状态
 
-Status: ready-for-agent
+Status: done
 Blocked by: 176、177
 Spec: ../spec.md（"作用域与权限"M21、M22；"写入"M9、M11–M14；Testing Decisions"网页接口"）；ADR-0013 决定 2
-Claimed by: —
-Branch: —
+Claimed by: claude (Opus 5.5)
+Branch: worktree-179-memory-web-api
 
 ## Goal
 
@@ -73,10 +73,58 @@ Branch: —
 
 ## Ledger
 
-- Attempts: 0
-- Review rounds: 0
-- Model spend: $0 (data-agent model calls only, read from run event files; Claude Code / Codex subscription usage is not recorded)
-- Outcome: — (accepted | returned)
-- Human review minutes: — (filled by the human at merge, optional)
+- Attempts: 1
+- Review rounds: 2
+- Model spend: $0
+- Outcome: —
 
 ## Comments
+
+### 2026-12-08 工单 agent 最终回复（主会话抄入）
+
+**Evidence (final HEAD `6a6939a`)**
+- `make check`: `All checks passed!` · `642 files already formatted` · `0 errors, 0 warnings, 0 notes` · `4798 passed, 3 skipped, 116 deselected, 24 xfailed` · web `Tests 511 passed (511)` · `exit=0`
+- `uv run pytest tests/acceptance/test_memory_api.py -v`: 4 PASSED (`test_an_ordinary_person_sees_only_their_sources_memories_and_nothing_else`, `test_an_org_admin_lists_approves_declines_edits_and_deletes`, `test_a_change_that_conflicts_is_409_and_changes_nothing`, `test_a_run_s_proposal_status_is_shown_to_whoever_sees_the_run`)
+- `git diff main -- tests/acceptance | grep '^[-+]' | grep -v '^[-+][-+]'`: only the removal of `TICKET_179 = pytest.mark.xfail(...)` (3 lines) and `pytestmark = TICKET_179`.
+- Real run, no model ($0): `data-agent web --config /tmp/mem179/config.toml --runs-dir /tmp/mem179/runs2 --port 8779` in local mode; one pending proposal and its run file written through `memory.ingest`.
+  - `GET /api/memory/proposals` → 200, one row: `status: pending`, `started_by: local`, `senders: ["local"]`
+  - `GET /api/memory/proposals/1/evidence` → 200, `{"ref":"m-1","kind":"message","text":"Revenue means order amount net of refunds.","sender":"local"}`
+  - `POST /api/memory/proposals/1/approve` → 200, `{"id":1,...,"status":"active","created_by":"local"}`
+  - `GET /api/memory` → 200, memory 1 active
+  - `POST /api/memory/proposals/1/approve` again → **409** `{"detail":"proposal 1 is approved, not pending"}`
+  - `PUT /api/memory/1 {"text":"Revenue is net of refunds."}` → 200, memory 2 `replaces: 1`; a second `PUT /api/memory/1` → **409** `{"detail":"memory 1 is replaced, not active"}`
+  - `GET /api/runs/20261208T100000Z-real0001/memory` → 200, `status: approved`, `decided_by: local`
+- Unit tests in `tests/test_web_memory.py` (13). They cover:
+  - an ordinary person's 403s, including unknown ids, with the tables unchanged;
+  - the view leaving out pending proposals, evidence and other connections;
+  - the three kinds of 409 (no longer pending, replaced memory no longer active, past capacity);
+  - 404 and 422;
+  - `local` recording;
+  - the evidence view, including a missing or unparseable event file;
+  - the run route: 403 for someone who can't see the run, `unsaved`, and an unparseable file;
+  - refused settings showing no memories.
+
+**Reviews**
+- `da-review main`, round 1 (`653649d`): no actionable defects.
+- `eng:code-review main`, round 1:
+  - Fixed: an ordinary person was getting full memory rows; they now get only `id/source/kind/text` (M22).
+  - Fixed: a corrupt event file came back as 422; it is now handled.
+  - Fixed: the error-mapping helper had an `Any` return and the misleading name `changing`; it is now typed and renamed `store_call`.
+  - Fixed: the test file's copied `QUERY_TOOL` constant; it now imports `memory.QUERY_TOOL`.
+  - Fixed: `[]` could not tell "never proposed" from "voided"; voided candidates now show as `unsaved`.
+  - Not fixed: `evidence_of` repeats the event parsing in `memory.run_facts`, and the proposal routes filter all proposals in the web layer rather than with a filtered store query. Fixing either means editing `src/data_agent/settings/memory.py`, which this ticket's Authority forbids. It belongs in a later 176-area ticket.
+  - Not fixed: `store_of` and `admin` repeat the shape of `add_settings`' `scope_of` and `by`. They are small, and the two record different writers on purpose (`local` per M14, versus `local:web` / `admin:token` for settings).
+- `da-review main`, round 2 (`6a6939a`): no actionable defects. `eng:code-review` was not re-run on the fix commits.
+
+**Open point for the alignment session (C7 vs M22)**
+- When the policy refuses a person's settings, `/api/options` falls back to every source. `GET /api/memory` shows that person no memories instead.
+- I went with M22 ("只能看到自己有权使用的连接"), since a refused person can use no connection. A test covers it.
+- This differs from the "same rule as `/api/options`" wording in C7, so it should be recorded in decisions.md or overturned.
+
+**Notes for ticket 180**
+- `local` in `started_by`, `senders`, `created_by` or `decided_by` should display as "本地 / 令牌".
+- Ordinary people's memory rows are `id/source/kind/text` only.
+- `/api/memory/proposals` returns pending proposals only.
+- `DELETE` returns 204.
+- Run route: an `unsaved` row has `id: null` (proposal fields from the candidate). A run that hasn't been ingested yet also shows its candidates as `unsaved`.
+- 404 is an unknown id; 422 is a bad text.

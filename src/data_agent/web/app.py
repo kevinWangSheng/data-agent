@@ -4,11 +4,12 @@ Signature fixed by ticket 73 (the acceptance tests in tests/acceptance/test_web_
 app through it); tickets 77 and 78 implement it.
 """
 
+import dataclasses
 import hmac
 import json
 import logging
 import tomllib
-from collections.abc import AsyncIterator, Mapping, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from functools import partial
 from pathlib import Path
@@ -48,6 +49,7 @@ from data_agent.config import (
     toml_key,
 )
 from data_agent.git_sources import GitSources
+from data_agent.settings import memory
 from data_agent.settings.access import ADMIN, Access, Identity, slack_person, slack_workspace
 from data_agent.settings.login import (
     CALLBACK_PATH,
@@ -644,6 +646,250 @@ def add_settings(
         return await layer(scope, person, base)
 
 
+# --- Memory's routes (ticket 179; contract 11 of ticket 174, .scratch/memory decisions.md M9,
+# M11-M14, M21, M22, M29, C7) ---------------------------------------------------------------------
+
+# Who a memory change is recorded as when no one person asks (the admin token, local mode): the
+# name the runs record as their sender there too (M14, shown as "本地 / 令牌").
+MEMORY_LOCAL = "local"
+# How much of a cited query's result the evidence view shows.
+EXCERPT_CHARS = 2000
+# What an ordinary person gets of an active memory (M22): its text, not who made it.
+SHOWN = ("id", "source", "kind", "text")
+# What an unsaved candidate shows of what its `remember` call gave.
+UNSAVED_FIELDS = ("source", "kind", "text", "evidence_refs", "replaces")
+
+
+class MemoryEdit(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    text: str
+
+
+def row_of(row: memory.Proposal | memory.Memory) -> dict[str, Any]:
+    return dataclasses.asdict(row)
+
+
+def evidence_of(events: Sequence[Mapping[str, Any]], refs: Sequence[str]) -> list[dict[str, Any]]:
+    """What each of a proposal's `refs` is in its run's `events`: a message (its text and
+    sender), or a `query_N` (its SQL, data source and the start of its result, C9: approvers
+    check a fact there); `{"ref", "kind": None}` for one the events do not hold."""
+    messages: dict[str, dict[str, Any]] = {}
+    sql: dict[str, Mapping[str, Any]] = {}
+    queries: dict[str, dict[str, Any]] = {}
+    for event in events:
+        kind = event.get("type")
+        if kind == "task" and isinstance(event.get("message_id"), str):
+            messages[event["message_id"]] = {
+                "text": event.get("task"),
+                "sender": event.get("sender"),
+            }
+        elif kind == "steer_delivered" and isinstance(event.get("id"), str):
+            messages[event["id"]] = {"text": event.get("text"), "sender": event.get("sender")}
+        elif kind == "sql" and isinstance(event.get("tool_use_id"), str):
+            sql[event["tool_use_id"]] = event
+        elif (
+            kind == "tool_end"
+            and event.get("tool") == memory.QUERY_TOOL
+            and not event.get("is_error")
+        ):
+            text = memory.text_of(event.get("content"))
+            # As the store reads it (`memory.run_facts`): only the result's last line names its id.
+            for result_id in memory.RESULT_ID.findall(text.rstrip().rsplit("\n", 1)[-1]):
+                call = sql.get(str(event.get("tool_use_id")), {})
+                queries[result_id] = {
+                    "sql": call.get("sql"),
+                    "source": call.get("database"),
+                    "result": text[:EXCERPT_CHARS],
+                }
+    shown: list[dict[str, Any]] = []
+    for ref in refs:
+        if ref in messages:
+            shown.append({"ref": ref, "kind": "message", **messages[ref]})
+        elif ref in queries:
+            shown.append({"ref": ref, "kind": "query", **queries[ref]})
+        else:
+            shown.append({"ref": ref, "kind": None})
+    return shown
+
+
+def events_of(runs: RunsDir, run_id: str) -> list[dict[str, Any]]:
+    """The run's events; none when it has no event file, or one that does not parse (what is
+    shown of it is then what the store holds)."""
+    try:
+        chunk = runs.read(run_id) if runs.run_dir(run_id) is not None else None
+    except ValueError:
+        log.warning("run %s: its event file does not parse", run_id)
+        return []
+    return chunk.events if chunk is not None else []
+
+
+def run_status(
+    run_id: str, stored: Sequence[memory.Proposal], events: Sequence[Mapping[str, Any]]
+) -> list[dict[str, Any]]:
+    """A run's candidates (M9): each `memory_proposal` of its events, in order, as its stored
+    proposal (the same `remember` call), else `unsaved` (no `id`); then any stored proposal its
+    events do not name."""
+    by_call = {row.tool_use_id: row for row in stored if row.tool_use_id is not None}
+    shown: list[dict[str, Any]] = []
+    named: set[int] = set()
+    for event in events:
+        call = event.get("tool_use_id")
+        if event.get("type") != "memory_proposal" or not isinstance(call, str):
+            continue
+        row = by_call.get(call)
+        if row is not None:
+            if row.id not in named:
+                named.add(row.id)
+                shown.append(row_of(row))
+            continue
+        candidate = memory.mapping_of(event.get("candidate"))
+        shown.append(
+            {
+                "id": None,
+                "run_id": run_id,
+                "tool_use_id": call,
+                **{name: candidate.get(name) for name in UNSAVED_FIELDS},
+                "status": "unsaved",
+                "reason": None,
+            }
+        )
+    shown += [row_of(row) for row in stored if row.id not in named]
+    return shown
+
+
+def add_memory(
+    app: FastAPI,
+    store: Store | None,
+    access: Access,
+    launcher: Launcher,
+    runs: RunsDir,
+    check_run: Callable[[Request, str], Awaitable[None]],
+) -> None:
+    """Memory's routes (contract 11), its store 176's (`data_agent.settings.memory`):
+
+    - `GET /api/memory`: the active memories of the sources the person's `chat.sources` opens
+      (C7, as `/api/options` lists them; settings the policy refuses open none), each its id,
+      source, kind and text (M22); an org admin's every source's, whole rows.
+    - `GET /api/memory/proposals` (the pending ones, with `previously` and the audit's
+      `started_by` and `senders`), `GET /api/memory/proposals/{id}/evidence`, `POST
+      /api/memory/proposals/{id}/approve` and `/decline`, `PUT /api/memory/{id}` `{"text"}`,
+      `DELETE /api/memory/{id}`: org admins only (`Access.is_org_admin`; the admin token and local
+      mode are one), 403 to anyone else before any id is looked up (M22). A `MemoryConflict`
+      is 409 with its reason, an id of nothing 404, a text no memory may hold 422. Done by the
+      admin token or in local mode, a change is recorded as `local` (M14).
+    - `GET /api/runs/{run_id}/memory`: the run's proposals, each with its status (M9), to
+      whoever may see the run (`check_run`), not filtered (M22, M29): each candidate of its
+      events (`memory_proposal`) in the run's order, as stored (`pending`, `duplicate`,
+      `rejected` with its reason, or decided since), else `unsaved` (a failed run's, voided,
+      M9; or one not ingested yet).
+
+    No store (`create_app` given none): 404, but a run's proposals are none."""
+
+    def store_of() -> Store:
+        if store is None:
+            raise HTTPException(404, "this server keeps no settings store")
+        return store
+
+    def admin(request: Request) -> tuple[Store, str]:
+        """The store and who acts; 403 for anyone but an org admin."""
+        person = identity(request)
+        if not access.is_org_admin(person):
+            raise HTTPException(403, "only an organisation admin reviews and changes Memory")
+        return store_of(), person.user if person.user is not None else MEMORY_LOCAL
+
+    async def store_call[T](call: Callable[[], T]) -> T:
+        """`call` run off the event loop, the store's refusals as HTTP errors."""
+        try:
+            return await to_thread.run_sync(call)
+        except memory.MemoryNotFound as exc:
+            raise HTTPException(404, str(exc)) from None
+        except memory.MemoryConflict as exc:
+            raise HTTPException(409, str(exc)) from None
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from None
+
+    def deployed() -> list[str]:
+        """The deployment's sources as they are now (a git refresh replaces them whole, M19)."""
+        return list(launcher.sources)
+
+    @app.get("/api/memory")
+    async def active_memories(request: Request) -> dict[str, Any]:
+        person = identity(request)
+        base = store_of()
+        rows = await to_thread.run_sync(memory.memories, base)
+        if not access.is_org_admin(person):
+            try:
+                settings = await to_thread.run_sync(launcher.settings, where_of(person))
+            except Refused:
+                rows = []
+            else:
+                opened = set(launcher.open_sources(settings))
+                rows = [row for row in rows if row.source in opened]
+        if access.is_org_admin(person):
+            return {"memories": [row_of(row) for row in rows]}
+        # Their text only (M22), not who approved or edited them.
+        return {"memories": [{name: getattr(row, name) for name in SHOWN} for row in rows]}
+
+    @app.get("/api/memory/proposals")
+    async def pending_proposals(request: Request) -> dict[str, Any]:
+        base, _ = admin(request)
+        rows = await to_thread.run_sync(memory.proposals, base)
+        return {"proposals": [row_of(row) for row in rows if row.status == "pending"]}
+
+    @app.get("/api/memory/proposals/{proposal_id}/evidence")
+    async def proposal_evidence(proposal_id: str, request: Request) -> dict[str, Any]:
+        base, _ = admin(request)
+
+        def look() -> dict[str, Any]:
+            with base.reading() as con:
+                proposal = memory.get_proposal(con, proposal_id)
+            return {
+                "proposal": row_of(proposal),
+                "evidence": evidence_of(events_of(runs, proposal.run_id), proposal.evidence_refs),
+            }
+
+        return await store_call(look)
+
+    @app.post("/api/memory/proposals/{proposal_id}/approve")
+    async def approve_proposal(proposal_id: str, request: Request) -> dict[str, Any]:
+        base, by = admin(request)
+        sources = deployed()
+        made = await store_call(partial(memory.approve, base, proposal_id, by=by, sources=sources))
+        return row_of(made)
+
+    @app.post("/api/memory/proposals/{proposal_id}/decline")
+    async def decline_proposal(proposal_id: str, request: Request) -> dict[str, Any]:
+        base, by = admin(request)
+        return row_of(await store_call(partial(memory.decline, base, proposal_id, by=by)))
+
+    @app.put("/api/memory/{memory_id}")
+    async def edit_memory(memory_id: str, body: MemoryEdit, request: Request) -> dict[str, Any]:
+        base, by = admin(request)
+        sources = deployed()
+        made = await store_call(
+            partial(memory.edit, base, memory_id, body.text, by=by, sources=sources)
+        )
+        return row_of(made)
+
+    @app.delete("/api/memory/{memory_id}", status_code=204)
+    async def delete_memory(memory_id: str, request: Request) -> Response:
+        base, by = admin(request)
+        await store_call(partial(memory.delete, base, memory_id, by=by))
+        return Response(status_code=204)
+
+    @app.get("/api/runs/{run_id}/memory")
+    async def run_proposals(run_id: str, request: Request) -> dict[str, Any]:
+        if runs.run_dir(run_id) is None:
+            raise HTTPException(404, f"no run {run_id}")
+        await check_run(request, run_id)
+        rows = [] if store is None else await to_thread.run_sync(memory.proposals, store)
+        events = await to_thread.run_sync(events_of, runs, run_id)
+        return {
+            "proposals": run_status(run_id, [row for row in rows if row.run_id == run_id], events)
+        }
+
+
 def create_app(
     runs_dir: Path,
     data_sources: Sequence[DataSource],
@@ -929,6 +1175,7 @@ def create_app(
         data_sources,
         LOCAL_WRITER if admin_token is None else ADMIN_WRITER,
     )
+    add_memory(app, store, access, launcher, runs, check_run)
 
     @app.get(METHODS_PATH, include_in_schema=False)
     def sign_in_methods() -> dict[str, bool]:

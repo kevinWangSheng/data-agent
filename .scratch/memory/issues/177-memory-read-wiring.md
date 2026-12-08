@@ -1,6 +1,6 @@
 # 177 — Memory 读取接线：对话和 Slack 轮次开始时生成快照并交给运行；生成失败显式关闭；舍弃记事件
 
-Status: in-review
+Status: done
 Blocked by: 175, 176
 Spec: ../spec.md（"读取"M15–M19；"开关与生效条件"M23、M25；Testing Decisions"读取接线"和守门）；ADR-0013 决定 1、4
 Claimed by: claude (worktree 177-memory-read-wiring)
@@ -170,3 +170,9 @@ Branch: worktree-177-memory-read-wiring
   - The run-start check works out the store path from the config (`server.db_path`, else `<runs_dir>/settings.sqlite`), not from the store actually opened. These match under `data-agent web`.
   - `sandbox.backend = "local"` would show as `unsafe_location`, but `data-agent web` already refuses to start in that case.
   - The no-config adapter branch still sends without a platform. `data-agent web` always gives the adapter a config (`im/service.py`).
+
+### 2026-12-08 主会话：真实运行（子 agent，服务器，`da-remote setup 51d51cb`，花费约 $0.018）
+
+- `data-agent web`（`[memory] enabled = true`、docker 沙箱、DuckDB `shop`）上预置一条已批准的口径（ZETA-17）。新对话第 1 轮：运行目录有 `memory-b95d9e85/MEMORY.md`（内容为 `## shop` 加该条），`version.memory = {"enabled": true, "reason": null, "dropped": []}`，首个查询逐字用上口径（853.50）；模型就状态拼写澄清后，第 2 轮（新快照 `memory-d3dd7289/`）答"ZETA-17 = 853.50"，与 DuckDB 直查一致。
+- 隔离（M24）：沙箱内 `touch` 本轮及其他轮的 `memory-*/MEMORY.md` 和 `settings.sqlite` 都是 "No such file or directory"（exit 1）；宿主上文件内容和修改时间都未变，库仍一行。
+- 清理：按核实过命令行的 PID 停掉 web 进程，临时目录已删。
