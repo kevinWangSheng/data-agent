@@ -1,10 +1,10 @@
 # 175 — Memory 开关与生效条件：所有评测入口强制关（含 DAB）、local 拒绝启动、`version` 记实际状态和原因
 
-Status: ready-for-agent
+Status: in-review
 Blocked by: 174
 Spec: ../spec.md（"开关与生效条件""评测"；Testing Decisions 第一组）；ADR-0013 决定 3、4；decisions.md M23–M28
-Claimed by: —
-Branch: —
+Claimed by: claude (worktree 175-memory-switch-and-eval-off)
+Branch: worktree-175-memory-switch-and-eval-off
 
 ## Goal
 
@@ -102,10 +102,38 @@ Branch: —
 
 ## Ledger
 
-- Attempts: 0
-- Review rounds: 0
-- Model spend: $0 (data-agent model calls only, read from run event files; Claude Code / Codex subscription usage is not recorded)
-- Outcome: — (accepted | returned)
-- Human review minutes: — (filled by the human at merge, optional)
+- Attempts: 1
+- Review rounds: 2
+- Model spend: $0
+- Outcome: —
 
 ## Comments
+
+### 2026-12-08 工单 agent 最终回复（主会话抄入）
+
+- **`make check`:** ruff, format, basedpyright and web typecheck pass, and web tests pass (38 files, 511 tests). pytest: `30 failed, 4675 passed, 3 skipped, 116 deselected, 70 xfailed`. All 30 failures are in `test_config_snapshot.py` (12), `test_config_eval_isolation.py` (6) and `test_settings_eval_isolation.py` (12). The `make check` run with the final small commit wasn't repeated; that commit only adds a root skip, and its test file was rerun alone (30 passed).
+- **Snapshot diff:** checked through a throwaway pytest plugin outside the repo. Every entry (data-eng-bench full, baseline and full-old-skill; livesqlbench-full; dab-no-context; jaffle-full) shows `env added={'CLAUDE_CODE_DISABLE_AUTO_MEMORY': '1', 'DATA_AGENT_MEMORY': ''} removed=[] changed={}`. Nothing else differs (no args, prompt or tool changes).
+- **Re-record (main session):** run `DATA_AGENT_RECORD_SNAPSHOTS=1 uv run pytest tests/acceptance/test_config_snapshot.py -k guard`, then all three files without the variable.
+- **Acceptance:** `uv run pytest tests/acceptance/test_memory_switch.py tests/acceptance/test_memory_eval_off.py -v` gives 21 passed. Ticket 176–179's memory tests stay strict-xfail (70), with no XPASS.
+- **Acceptance diff:** `git diff main -- tests/acceptance tests/fixtures` contains only deleted lines: the two `TICKET_175 = pytest.mark.xfail(...)` / `pytestmark = TICKET_175` blocks and blank lines.
+- **Real run ($0):** `data-agent web --runs-dir <tmp>/runs --config <tmp>/config.toml` with `[memory] enabled = true` and `[sandbox] backend = "local"` gives `exit=2`, with stderr `data-agent web: error: /tmp/175-web.Cyp6/config.toml: sandbox.backend = "local" cannot go with memory.enabled (from /tmp/175-web.Cyp6/config.toml): a local sandbox command runs on the server itself and could reach the memory store; use the docker backend`. No store file was created.
+- **Baseline:** the full pre-change pytest run was killed at the 10-minute background limit and never finished. Only the memory acceptance baseline ran (21 xfailed).
+- **Review `da-review main`, 2×P2, both fixed in `8f12efe`:**
+  - a git entry in `[skills].dirs` made the check skip the list's local entries;
+  - the built-in and linked Skill directories weren't checked.
+- **Review `eng:code-review main`:** no hard violations. Fixed in `13ba1ab` and `253b41a`:
+  - links nested at any depth (the Skill copy follows them all);
+  - the plugin branch passing a directory it couldn't read; it now refuses;
+  - a link from a Skill directory into the runs directory;
+  - the off reasons are now a `Literal`;
+  - a root skip for the unreadable-directory test.
+- **Not fixed, with reasons:**
+  - **Store already open at the post-pull check.** Moving the pull ahead of the store would reorder server startup, and this only happens with a store inside a pulled path. The server still refuses.
+  - **`--memory-dir` works without `--chat`.** The acceptance test `test_a_run_given_a_memory_dir_is_on_and_records_it` requires it, and contract 4 sets no such rule.
+  - **`workspace` matches at any depth.** It only over-refuses.
+  - **`MEMORY_ENV` lives in `agent.py`, not next to `CHAT_ENV`.** `tool_annotations.py` is outside Authority, and `mcp_server` already imports `agent` indirectly.
+  - **The local-backend message repeats `check_mode`'s.** Different checks with different keys; I left it.
+
+**Left for you (via `da-remote`, small run, ≤ $1):**
+1. Run one evaluation task on the server, for example one jaffle case through `evals/jaffle.py`, with `--no-network`. Confirm the first event's `version.memory` is `{"enabled": false, "reason": "no_snapshot", "dropped": []}`. I haven't checked the exact `da-remote exec` syntax.
+2. Following spike §3.2, put a `MEMORY.md` with a passphrase in the default memory directory `~/.claude/projects/<project>/memory/`. Then ask a plain `data-agent run` for the passphrase and confirm it can't answer.

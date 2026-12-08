@@ -1,10 +1,10 @@
 # 176 — 设置库的记忆表与建议表：候选校验、入库（额度与去重原子）、批准事务、编辑 / 删除 / 拒绝、孤儿、容量、快照渲染
 
-Status: ready-for-agent
+Status: in-review
 Blocked by: 174
 Spec: ../spec.md（"写入"的 M5、M8、M11–M14，"读取"的 M15、M17、M19，"作用域与权限"的 M21；Testing Decisions"存储与批准"）；ADR-0013 决定 1、2
-Claimed by: —
-Branch: —
+Claimed by: claude-code (Opus 5.5)
+Branch: worktree-176-memory-store
 
 ## Goal
 
@@ -88,10 +88,97 @@ Branch: —
 
 ## Ledger
 
-- Attempts: 0
-- Review rounds: 0
-- Model spend: $0 (data-agent model calls only, read from run event files; Claude Code / Codex subscription usage is not recorded)
-- Outcome: — (accepted | returned)
-- Human review minutes: — (filled by the human at merge, optional)
+- Attempts: 1
+- Review rounds: 2
+- Model spend: $0
+- Outcome: —
 
 ## Comments
+
+### 2026-12-08 工单 agent 最终回复（主会话抄入）
+
+**What was built**
+- **Migration 5** (`src/data_agent/settings/store.py`): sets `SCHEMA_VERSION = 5` and adds the `memories` and `memory_proposals` tables, with audit fields: `started_by`, `senders`, `created_by/at`, `decided_by/at`, `ended_by/at`. No existing table or data is changed.
+- **New module** `src/data_agent/settings/memory.py`, following contract 1: `normalized`, `ingest`, `approve`, `decline`, `edit`, `delete`, `proposals`, `memories`, `render`, `MemoryConflict`.
+- **Unit tests** in `tests/test_settings_memory.py`. The name `test_memory_store.py` was already taken by the acceptance file. `tests/test_settings_store.py` now expects the two new tables.
+
+**`make check` on HEAD `01ead73`** (log at `runs/make-check-176-final.log`)
+- ruff: All checks passed!
+- basedpyright: 0 errors, 0 warnings, 0 notes
+- pytest: 4704 passed, 3 skipped, 116 deselected, 58 xfailed, 1 warning in 834.93s
+- web: Tests 511 passed (511)
+
+**`uv run pytest tests/acceptance/test_memory_store.py -v`**: 33 passed in 1.74s. Every test passes, including all 10 wrong-candidate cases, the concurrent ingest, and the 24 KB and 190-line drops.
+
+**`git diff main -- tests/acceptance tests/fixtures | grep '^[-+]' | grep -v '^[-+][-+]'`**
+```
+-TICKET_176 = pytest.mark.xfail(
+-    strict=True, raises=AssertionError, reason="ticket 176: the memory store is not built yet"
+-)
+-pytestmark = TICKET_176
+-
+```
+
+**Real run at $0** (`runs/real-176/demo.py`). It makes a version 4 store in a temp directory with a channel override, upgrades it, ingests 5 candidates, approves the pending ones and renders:
+```
+version 5 channel effort low
+1 shop definition pending  ('slack:U0ALICE01',)
+2 shop pitfall pending  ()
+3 crm preference pending  ('slack:U0BOB0002',)
+4 shop definition duplicate  ('slack:U0BOB0002',)
+5 crm table rejected query_1 is not a query of crm ()
+dropped ()
+----- MEMORY.md -----
+## shop
+- [definition] Revenue means order amount net of refunds.
+- [pitfall] orders.status 'test' marks test orders; filter them (raw.orders, 2026-12-08).
+
+## crm
+- [preference] Report customer counts by signup month.
+```
+`sqlite3 <db> "PRAGMA user_version" ".schema memories" ".schema memory_proposals"`:
+```
+5
+CREATE TABLE memories (id INTEGER PRIMARY KEY AUTOINCREMENT, source TEXT NOT NULL, kind TEXT NOT NULL, text TEXT NOT NULL, norm TEXT NOT NULL, status TEXT NOT NULL, replaces INTEGER REFERENCES memories (id), proposal_id INTEGER REFERENCES memory_proposals (id), created_by TEXT NOT NULL, created_at TEXT NOT NULL, ended_by TEXT, ended_at TEXT);
+CREATE INDEX memories_by_source ON memories (source, status);
+CREATE TABLE memory_proposals (id INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT NOT NULL, tool_use_id TEXT, source TEXT, kind TEXT, text TEXT, norm TEXT, evidence_refs TEXT NOT NULL, queries TEXT NOT NULL, replaces INTEGER, status TEXT NOT NULL, reason TEXT, previously TEXT, started_by TEXT NOT NULL, senders TEXT NOT NULL, created_at TEXT NOT NULL, decided_by TEXT, decided_at TEXT, UNIQUE (run_id, tool_use_id));
+CREATE INDEX memory_proposals_by_text ON memory_proposals (source, kind, norm);
+```
+
+**Acceptance unit tests** (`tests/test_settings_memory.py`)
+- A version 4 store upgrades to 5 and keeps its override, change history and session runs; an empty file is built straight at version 5.
+- Two real subprocesses ingest the same run with 5 candidates each, over 3 rounds. Every round ends with exactly 3 pending, 3 duplicate and 4 rejected, and no text is pending twice.
+- Two concurrent approvals that each fit alone but overflow together at 40 lines: one succeeds, the other raises `MemoryConflict`.
+- Rendering: each section stays within 6 KB and 40 lines; past the snapshot limit, the overflowing section and every one after it are dropped, even a small one that would fit; no pending proposals or orphans appear.
+- Also covered: audit fields, ingesting a run twice is idempotent, and rejecting a candidate never aborts the other candidates of the run.
+
+**Reviews**
+- **`da-review` round 1** (on `d272ebe`): two P2s, both fixed in `b99457f`. A `replaces` id beyond sqlite's INTEGER, or an unpaired surrogate in a rejected candidate, raised inside the ingest transaction and rolled back the run's valid proposals. Ids are now bounded and stored strings, reason included, escape surrogates.
+- **`eng:code-review main`** (Standards and Spec reviewers). Fixed in `f88c099` and `cfea58d`:
+  - Text with Cf format characters (bidi overrides, zero-width characters) is now refused.
+  - The section capacity check counts the section's trailing newline, as rendered. A new test passes with this and fails without it.
+  - `proposal_id` now has a foreign key to `memory_proposals`.
+  - The test seed uses `QUOTA` instead of a literal 3.
+- **`da-review` round 2** (on `cfea58d`): two P2s, both fixed in `01ead73` with tests written first.
+  - A cell in a query result holding the text `[result id: query_N` was read as an id. Only the result's last line, which the server appends (`mcp_server.py:591`), is read now.
+  - A `replaces` string over 4,300 digits made `int()` raise. Decimal ids are now limited to 19 digits.
+  - Codex has not reviewed `01ead73`; this was the last fix round allowed.
+
+**Not fixed, with reasons**
+- **Module size and divergent change** (`memory.py`, about 650 lines): it holds one cohesive API, contract 1's. Splitting out the event checking is a refactor for later, not a defect.
+- **Status strings written as literals:** they appear in both SQL and Python, and the set is fixed by contract 1. Named constants would add indirection without changing behaviour.
+- **Duplicated query shapes and guards** (`previously_of` and `is_duplicate`; the not-pending and not-active guards): they are short and each is used twice. Left plain, per "plain, explicit code".
+- **`seed` and `ingest_and_approve` in the tests:** they differ in the sources they pass and in the tag.
+- **`proposals()` and `memories()` flagged as speculative:** both are contract 1 API.
+- **`previously` is computed at ingest time, not at read time:** the stored proposal carries the flag. A text deleted after a pending proposal was stored won't be flagged on that proposal; that edge is left.
+- **Candidates without a `tool_use_id` are stored again on a repeat ingest:** contract 6 says every event has one.
+
+**Choices beyond contract 1's wording** (each can be overruled in an alignment session)
+- **Quota:** counts proposals saved pending, including those later approved or declined. The result equals "only pending count" because ingest is idempotent per `remember` call.
+- **Duplicate active text:** `approve` and `edit` raise `MemoryConflict` when the same text is already active for that source and kind. This keeps one active memory per text.
+- **Orphan edits:** `edit` refuses an orphan's memory, as M19 does for approval.
+- **Unknown ids:** they raise `MemoryNotFound` (a `LookupError`); 179 can map it to 404.
+- **Citations:** a definition or preference must cite at least one user message (M5, "只能来自用户明确声明").
+- **Whitespace:** stored text has outer whitespace stripped.
+- **Cf characters:** refusing them also refuses ZWJ/ZWNJ, which emoji and Persian or Indic text use. 178's `remember` argument check should match `text_problem`.
+- **Snapshot layout:** the section line count includes the `## source` header, sections are separated by a blank line, and there is no top title.
