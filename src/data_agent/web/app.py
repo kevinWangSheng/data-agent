@@ -654,6 +654,8 @@ def add_settings(
 MEMORY_LOCAL = "local"
 # How much of a cited query's result the evidence view shows.
 EXCERPT_CHARS = 2000
+# What an ordinary person gets of an active memory (M22): its text, not who made it.
+SHOWN = ("id", "source", "kind", "text")
 
 
 class MemoryEdit(BaseModel):
@@ -720,8 +722,8 @@ def add_memory(
     """Memory's routes (contract 11), its store 176's (`data_agent.settings.memory`):
 
     - `GET /api/memory`: the active memories of the sources the person's `chat.sources` opens
-      (C7, as `/api/options` lists them; settings the policy refuses open none); an org admin's
-      every source's.
+      (C7, as `/api/options` lists them; settings the policy refuses open none), each its id,
+      source, kind and text (M22); an org admin's every source's, whole rows.
     - `GET /api/memory/proposals` (the pending ones, with `previously` and the audit's
       `started_by` and `senders`), `GET /api/memory/proposals/{id}/evidence`, `POST
       /api/memory/proposals/{id}/approve` and `/decline`, `PUT /api/memory/{id}` `{"text"}`,
@@ -747,7 +749,8 @@ def add_memory(
             raise HTTPException(403, "only an organisation admin reviews and changes Memory")
         return store_of(), person.user if person.user is not None else MEMORY_LOCAL
 
-    async def changing(call: Callable[[], Any]) -> Any:
+    async def store_call[T](call: Callable[[], T]) -> T:
+        """`call` run off the event loop, the store's refusals as HTTP errors."""
         try:
             return await to_thread.run_sync(call)
         except memory.MemoryNotFound as exc:
@@ -774,7 +777,10 @@ def add_memory(
             else:
                 opened = set(launcher.open_sources(settings))
                 rows = [row for row in rows if row.source in opened]
-        return {"memories": [row_of(row) for row in rows]}
+        if access.is_org_admin(person):
+            return {"memories": [row_of(row) for row in rows]}
+        # Their text only (M22), not who approved or edited them.
+        return {"memories": [{name: getattr(row, name) for name in SHOWN} for row in rows]}
 
     @app.get("/api/memory/proposals")
     async def pending_proposals(request: Request) -> dict[str, Any]:
@@ -789,32 +795,38 @@ def add_memory(
         def look() -> dict[str, Any]:
             with base.reading() as con:
                 proposal = memory.get_proposal(con, proposal_id)
-            chunk = runs.read(proposal.run_id) if runs.run_dir(proposal.run_id) else None
+            try:
+                chunk = runs.read(proposal.run_id) if runs.run_dir(proposal.run_id) else None
+            except ValueError:
+                # An event file that does not parse holds no evidence the view can show; its
+                # refs are still named.
+                log.warning("run %s: its event file does not parse", proposal.run_id)
+                chunk = None
             events = chunk.events if chunk is not None else []
             return {
                 "proposal": row_of(proposal),
                 "evidence": evidence_of(events, proposal.evidence_refs),
             }
 
-        return await changing(look)
+        return await store_call(look)
 
     @app.post("/api/memory/proposals/{proposal_id}/approve")
     async def approve_proposal(proposal_id: str, request: Request) -> dict[str, Any]:
         base, by = admin(request)
         sources = deployed()
-        made = await changing(partial(memory.approve, base, proposal_id, by=by, sources=sources))
+        made = await store_call(partial(memory.approve, base, proposal_id, by=by, sources=sources))
         return row_of(made)
 
     @app.post("/api/memory/proposals/{proposal_id}/decline")
     async def decline_proposal(proposal_id: str, request: Request) -> dict[str, Any]:
         base, by = admin(request)
-        return row_of(await changing(partial(memory.decline, base, proposal_id, by=by)))
+        return row_of(await store_call(partial(memory.decline, base, proposal_id, by=by)))
 
     @app.put("/api/memory/{memory_id}")
     async def edit_memory(memory_id: str, body: MemoryEdit, request: Request) -> dict[str, Any]:
         base, by = admin(request)
         sources = deployed()
-        made = await changing(
+        made = await store_call(
             partial(memory.edit, base, memory_id, body.text, by=by, sources=sources)
         )
         return row_of(made)
@@ -822,7 +834,7 @@ def add_memory(
     @app.delete("/api/memory/{memory_id}", status_code=204)
     async def delete_memory(memory_id: str, request: Request) -> Response:
         base, by = admin(request)
-        await changing(partial(memory.delete, base, memory_id, by=by))
+        await store_call(partial(memory.delete, base, memory_id, by=by))
         return Response(status_code=204)
 
     @app.get("/api/runs/{run_id}/memory")

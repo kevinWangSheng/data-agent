@@ -29,7 +29,7 @@ TEAM = "T1"
 WORKSPACE = slack_workspace(TEAM)
 ALICE, BOB, ROOT = "U0ALICE", "U0BOB", "U0ROOT"
 SOURCES = ["shop", "crm"]
-QUERY_TOOL = "mcp__data__query_database"
+QUERY_TOOL = memory.QUERY_TOOL
 SHOP_TEXT = "Revenue means order amount net of refunds."
 CRM_TEXT = "Customer ids are case sensitive."
 PENDING_TEXT = "Weeks start on Monday."
@@ -186,6 +186,8 @@ def test_an_ordinary_person_changes_nothing_and_sees_only_their_sources(world: W
     assert [(m["source"], m["text"]) for m in seen.json()["memories"]] == [("shop", SHOP_TEXT)]
     for leak in (CRM_TEXT, PENDING_TEXT, "msg-p-0", "evidence_refs", "senders"):
         assert leak not in seen.text
+    # The text, not who approved it (M22: an ordinary person sees the memories' text).
+    assert [sorted(m) for m in seen.json()["memories"]] == [["id", "kind", "source", "text"]]
 
 
 def test_settings_that_open_no_source_show_no_memory(world: World) -> None:
@@ -323,6 +325,18 @@ def test_evidence_of_a_run_whose_events_are_gone_names_the_refs(world: World) ->
     shown = world.client(person(ROOT)).get(f"/api/memory/proposals/{pending.id}/evidence")
     assert shown.status_code == 200
     assert shown.json()["evidence"] == [{"ref": "msg-p-0", "kind": None}]
+
+
+def test_evidence_of_a_run_whose_event_file_does_not_parse_names_the_refs(world: World) -> None:
+    run_id = "20261208T090000Z-torn0001"
+    events = run_events([PENDING_TEXT], "shop", "t")
+    world.write_run(run_id, events, ALICE)
+    with (world.runs_dir / run_id / "run.jsonl").open("a") as file:
+        file.write("{not json\n")
+    [row] = world.ingest(run_id, events)
+    shown = world.client(person(ROOT)).get(f"/api/memory/proposals/{row.id}/evidence")
+    assert shown.status_code == 200, shown.text
+    assert shown.json()["evidence"] == [{"ref": "msg-t-0", "kind": None}]
 
 
 def test_a_run_s_proposals_follow_who_may_see_the_run(world: World) -> None:
