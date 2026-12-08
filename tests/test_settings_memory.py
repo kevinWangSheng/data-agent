@@ -384,3 +384,26 @@ def test_a_candidate_sqlite_cannot_bind_is_rejected_and_the_rest_kept(
     assert [r.status for r in rows] == ["pending", "rejected"], rows
     assert rows[1].reason
     assert len(memory.proposals(store)) == 2
+
+
+def test_a_section_s_bytes_count_its_line_ending_as_rendered(tmp_path: Path) -> None:
+    store = store_of(tmp_path)
+    texts = [f"{n:03d}" + "x" * 197 for n in range(28)]
+    seed(store, "shop", texts)
+    entries = [("definition", t) for t in texts]
+    # The longest last text whose section, as the snapshot writes it (a newline after every
+    # line), is exactly 6 KB.
+    room = memory.SECTION_BYTES - len(memory.section("shop", entries).encode()) - 1
+    longest = room - len("\n- [definition] ")
+    assert 0 < longest <= memory.MAX_TEXT
+    last = "y" * longest
+    assert len((memory.section("shop", [*entries, ("definition", last)]) + "\n").encode()) == (
+        memory.SECTION_BYTES
+    )
+    [over] = ingest(store, "over", run_events([last + "y"], tag="over"))
+    with pytest.raises(memory.MemoryConflict):
+        memory.approve(store, over.id, by=BY, sources=SOURCES)
+    [fits] = ingest(store, "fits", run_events([last], tag="fits"))
+    assert memory.approve(store, fits.id, by=BY, sources=SOURCES).text == last
+    shop = memory.render(store, ["shop"]).text
+    assert len(shop.encode()) == memory.SECTION_BYTES
