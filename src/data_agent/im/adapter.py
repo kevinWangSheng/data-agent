@@ -516,9 +516,14 @@ class Adapter:
                     pinned=settings.pinned,
                     platform=self.platform.name,
                 )
+            elif self.config is not None:
+                # A thread with no settings (a press the adapter has none for): the platform
+                # still decides Memory (C6).
+                scoped = cast(ScopedConversations, self.conversations)
+                sent = await asyncio.to_thread(
+                    scoped.send, conversation, text, platform=self.platform.name
+                )
             else:
-                # Only without a config, which `data-agent web` always gives (im/service.py): a
-                # press's thread has settings, kept when its question was asked.
                 sent = await asyncio.to_thread(self.conversations.send, conversation, text)
         except Refused as exc:
             await self.reply(chat, thread, exc.detail)

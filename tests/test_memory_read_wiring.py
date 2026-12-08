@@ -15,8 +15,9 @@ from typing import Any
 import pytest
 
 from data_agent import cli
-from data_agent.agent import memory_record
 from data_agent.config import load_effective_config
+from data_agent.im.adapter import Adapter
+from data_agent.im.platform import Capabilities, Limits
 from data_agent.settings import memory
 from data_agent.settings.store import Store, open_store
 from data_agent.web import launcher as launcher_module
@@ -193,9 +194,9 @@ def test_with_no_memory_yet_the_turn_still_has_memory_on_with_an_empty_snapshot(
     assert (Path(flag(args, "--memory-dir") or "") / MEMORY_FILE).read_text() == ""
 
 
-def test_an_unreadable_store_turns_memory_off_with_its_reason_and_the_run_records_it(
-    tmp_path: Path,
-) -> None:
+def test_an_unreadable_store_turns_memory_off_with_its_reason(tmp_path: Path) -> None:
+    """The run records the reason in its `version` event: the acceptance test replays such a
+    turn's arguments through `data-agent run`."""
     with turns(tmp_path) as t:
         seed(t.store, "shop", SHOP_TEXT, ["shop", "crm"])
         # The memory table gone: rendering fails as a damaged store does.
@@ -206,13 +207,6 @@ def test_an_unreadable_store_turns_memory_off_with_its_reason_and_the_run_record
     assert flag(args, "--memory-off") == "snapshot_failed"
     assert snapshot_files(t.runs_dir) == []
     assert not [p for p in (t.runs_dir).rglob("memory-*")]
-    # The run's `version` event records the reason it is given (contract 5; the acceptance test
-    # replays a turn's arguments through `data-agent run`).
-    assert memory_record(None, "snapshot_failed") == {
-        "enabled": False,
-        "reason": "snapshot_failed",
-        "dropped": [],
-    }
 
 
 def test_a_failed_write_leaves_no_snapshot_directory(
@@ -280,7 +274,7 @@ def test_a_snapshot_directory_inside_a_skills_directory_turns_memory_off(tmp_pat
 
 @pytest.mark.parametrize("name", ["crm", "-archive"])
 def test_a_dropped_source_s_name_reaches_the_run_s_parser_as_one_value(
-    tmp_path: Path, name: str, capsys: pytest.CaptureFixture[str]
+    name: str, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """A source name may start with `-` (Codex review): it must not read as an option."""
     tokens = launcher_module.dropped_arg(name)
@@ -291,3 +285,60 @@ def test_a_dropped_source_s_name_reaches_the_run_s_parser_as_one_value(
     err = capsys.readouterr().err
     assert "expected one argument" not in err, err
     assert "required: --workspace" in err or "--memory-dropped goes with" in err, err
+
+
+class RecordingConversations:
+    """A scoped `send` that records its keyword arguments and starts a turn."""
+
+    def __init__(self, runs: RunsDir) -> None:
+        self.runs = runs
+        self.sent: list[dict[str, Any]] = []
+
+    def create(self) -> str:
+        return "conv1"
+
+    def send(self, conversation: str, text: str, **kwargs: Any) -> dict[str, Any]:
+        self.sent.append(kwargs)
+        run_id = f"20261208T0900{len(self.sent):02d}Z-run{len(self.sent):02d}"
+        (self.runs.path / run_id).mkdir()
+        self.runs.write_record(run_id, {"id": run_id, "task": text, "status": "running"})
+        return {"kind": "turn", "turn": 1, "run_id": run_id}
+
+    def cancel(self, conversation: str) -> dict[str, Any]:
+        return {}
+
+
+class QuietPlatform:
+    def __init__(self, name: str) -> None:
+        self.name = name
+        self.capabilities = Capabilities(edit=False, buttons=False, typing=False)
+        self.limits = Limits(max_chars=3000, edit_interval=1.5)
+
+    async def start(self, on_message: Any, on_press: Any) -> None:
+        pass
+
+    async def stop(self) -> None:
+        pass
+
+    async def send(self, chat_id: str, thread_id: str | None, message: Any) -> str:
+        return "m1"
+
+    async def edit(self, chat_id: str, message_id: str, message: Any) -> None:
+        pass
+
+    async def typing(self, chat_id: str, thread_id: str | None) -> None:
+        pass
+
+
+async def test_a_telegram_turn_with_no_thread_settings_still_names_its_platform(
+    tmp_path: Path,
+) -> None:
+    """With a config, a turn whose thread the adapter has no settings for (a press) still tells
+    the conversations its platform, so Memory stays off there (C6; spec review)."""
+    runs = RunsDir(tmp_path)
+    conversations = RecordingConversations(runs)
+    config = load_effective_config([write_config(tmp_path, MEMORY_ON, None)], {}, {})
+    adapter = Adapter(QuietPlatform("telegram"), conversations, runs, ["42"], config=config)
+    key = ("telegram", "-100777", None)
+    assert await adapter.send_turn("conv1", "How many orders?", "-100777", None, key, None)
+    assert conversations.sent == [{"platform": "telegram"}]

@@ -279,7 +279,7 @@ class Launcher:
         return config_file(run_dir / CONFIG_DIR / f"{self.config.name()}.toml", leaves)
 
     def memory_args(
-        self, run_dir: Path, settings: EffectiveConfig, platform: str | None = None
+        self, run_dir: Path, settings: EffectiveConfig, platform: str | None
     ) -> list[str]:
         """What a conversation turn starting now in `run_dir` is told of Memory (contract 4 of
         ticket 174): `--memory-dir` with the snapshot of the active memories of the sources its
@@ -575,7 +575,8 @@ class LocationCheck(argparse.ArgumentParser):
 
 def location_problem(settings: EffectiveConfig, runs_dir: Path) -> str | None:
     """Why `settings` put the settings store or the runs directory (every Memory snapshot's) where
-    a run's agent reads (C5, C10); None when they do not."""
+    a run's agent reads (C5, C10); None when they do not. A check that cannot be made counts as
+    a failed one."""
     # Imported here: the command line imports this module.
     from data_agent.cli import check_memory
 
@@ -583,6 +584,9 @@ def location_problem(settings: EffectiveConfig, runs_dir: Path) -> str | None:
         check_memory(LocationCheck(), settings, runs_dir)
     except UnsafeLocation as exc:
         return str(exc)
+    # Fails closed: Memory stays off rather than the turn failing (C10).
+    except Exception as exc:
+        return f"the location check could not be made: {exc!r}"
     return None
 
 
