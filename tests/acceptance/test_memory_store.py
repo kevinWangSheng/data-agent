@@ -58,11 +58,6 @@ from memory_support import (
     user_run,
 )
 
-TICKET_176 = pytest.mark.xfail(
-    strict=True, raises=AssertionError, reason="ticket 176: the memory store is not built yet"
-)
-pytestmark = TICKET_176
-
 SOURCES = ["shop", "crm"]
 TABLES = ("memory_proposals", "memories")
 BY = platform_user(ROOT)
