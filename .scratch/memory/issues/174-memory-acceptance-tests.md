@@ -1,10 +1,10 @@
 # 174 — Memory：验收测试（开关与评测强制关、存储与批准、读取接线、写入、网页接口、真实模型端到端）
 
-Status: ready-for-agent
+Status: in-review
 Blocked by: —
 Spec: ../spec.md（Testing Decisions"验收测试接缝""174 提议、人审的契约"）；决定：`docs/adr/0013-memory.md`、`../decisions.md` M1–M30
-Claimed by: claude-opus-5-5 (worktree 174-memory-acceptance-tests)
-Branch: —（原 worktree-174-memory-acceptance-tests 已合入；退回修复用新分支）
+Claimed by: claude-opus-5-5 (worktree 174b-memory-xfail-fix)
+Branch: worktree-174b-memory-xfail-fix
 
 ## Goal
 
@@ -117,11 +117,9 @@ spec"验收测试接缝"的每一组都有验收测试，写在约定的接缝�
 
 ## Ledger
 
-- Attempts: 1
-- Review rounds: 2（c03fb90、106c2e3 未经工单内审查，交 PR 审查）
-- Model spend: $0 (data-agent model calls only, read from run event files; Claude Code / Codex subscription usage is not recorded)
-- Outcome: —
-- Human review minutes: —（人 2026-12-08 定 174 合并不等人审）
+- Attempts: 2 (this rework)
+- Review rounds: 1 (rework)
+- Model spend: $0 (no data-agent model calls)
 
 ## Comments
 
@@ -246,3 +244,50 @@ spec"验收测试接缝"的每一组都有验收测试，写在约定的接缝�
 - 新分支：从 origin/main 建（原分支已 squash 合入）。
 
 证据：在一个不推送的临时分支上合并 origin/main 和 `origin/worktree-176-memory-store`，修前、修后各跑 `uv run pytest tests/acceptance/test_memory_*.py -v`；修后 0 failed、0 XPASS，标 177/178/179 的测试都是 XFAIL，175/176 的全 PASSED。只在修复分支上提交 `tests/acceptance/memory_support.py`、`test_memory_*.py` 的改动。`make check` 通过。审查照工作流第 5 步。
+
+### 2026-12-08 工单 agent 最终回复（主会话抄入）
+
+### 2026-12-08 Ticket agent, rework round 1 (branch `worktree-174b-memory-xfail-fix`)
+
+**Reproduced and fixed.** I made a throwaway branch: `origin/main` (`8e1d391`) merged with `origin/worktree-176-memory-store` (`3a1aaa2`). It was never pushed, and I deleted it afterwards.
+
+| State | Ran | Result |
+|---|---|---|
+| Before the fix | `uv run pytest tests/acceptance/test_memory_*.py -v` | `6 failed, 61 passed, 4 deselected, 31 xfailed` (`runs/before-fix.txt`) |
+| After the fix | same | `61 passed, 4 deselected, 37 xfailed`: 0 failed, 0 XPASS, 0 skipped (`runs/after-fix.txt`) |
+
+- **Before:** the 6 failures were the CI ones. All were `RuntimeError: timed out waiting for the proposal to be stored / the control's proposal` (from `memory_support.py:1131`).
+- **After, by file:**
+  - PASSED: `test_memory_switch` 17 and `test_memory_eval_off` 4 (all of TICKET_175); `test_memory_store` 33 (all of TICKET_176); 7 safety tests in `test_memory_read` that carry no marker.
+  - XFAIL: `test_memory_read` 9 (TICKET_177), `test_memory_write` 24 (TICKET_178), `test_memory_api` 4 (TICKET_179).
+- **After `1008cc2`:** I re-ran `test_memory_write.py` alone on the same merge: `24 xfailed` (`runs/after-fix-write.txt`).
+- **`--runxfail` on the 6 storage tests after the fix** (`runs/runxfail-storage.txt`): `AssertionError: timed out waiting for the control's proposal` 5 times, and `AssertionError: timed out waiting for the proposal to be stored` once.
+
+**`make check`** (run on `f61a04b`, saved in `runs/make-check.txt`):
+- ruff: "All checks passed!"; basedpyright: "0 errors, 0 warnings, 0 notes".
+- pytest: `4705 passed, 3 skipped, 116 deselected, 70 xfailed`. The 3 skips are not memory tests.
+- web: `Tests 511 passed (511)`.
+- `1008cc2` changes one call site. For it I ran ruff check and format plus the write-test re-run above, not a second full `make check`.
+
+**Check of every `raise RuntimeError` that marked tests can reach** (`memory_support.py`, `test_memory_*.py`):
+- **Main + 176:** the `--runxfail` run (`runs/runxfail-176.txt`) showed the 6 storage waits were the only `RuntimeError`s; every other failure was already an `AssertionError`. After the fix, the Spec reviewer ran `--runxfail` on the read, write and api tests: 37 failures, all `AssertionError`.
+- **Main + 176 + 177:** 177 changes only the run-start path. The 178 tests still stop on assertions: `remember` missing, no Memory section in the prompt, `--sender` missing. The storage waits now fail with `AssertionError`.
+- **Adding 178, or 179, on top:**
+  - 178 adds no routes, so the 179 tests still fail on 404/405.
+  - 179 adds no storing at run end, so the storage tests still stop at the `AssertionError` waits.
+- **Left as `RuntimeError` (setup, not the feature):**
+  - "the proposal event": the fake run writes `memory_proposal` itself;
+  - `wait_done`, `recorder.wait`, and "the IM/Slack turn to start": existing run lifecycle;
+  - "server did not start";
+  - `seed_memories`, which depends only on 176;
+  - `read_events` / `version_of`;
+  - `queried`, which checks the existing `query_database` result id.
+- `test_memory_e2e.py` has its own `wait_until`, which already raises `AssertionError`.
+
+**Reviews:**
+- `da-review main`: no findings (`runs/da-review.txt`). Codex also checked separately that `wait_until` times out with the right error type for each option and still passes on callback errors.
+- `eng:code-review main`, Standards: no hard violations. Three judgement calls:
+  1. The steer test still converted the error by hand. Fixed in `1008cc2`.
+  2. A sibling helper (`test_chat_e2e.py:157`) uses `error: type[Exception]` where this one uses a bool. Not fixed: the ticket says to copy helpers into this file rather than share them, both forms are explicit, and the bool marks setup waits versus feature waits, which is the line this rework is about.
+  3. `wait_until` has no direct test. Not fixed: the evidence is the before/after pytest runs above, and Codex's separate check covered each exception type.
+- `eng:code-review main`, Spec: pass. Nothing missing and no scope creep. One nit, the steer-wait duplication, is the same one fixed in `1008cc2`.
