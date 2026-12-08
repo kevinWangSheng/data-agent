@@ -198,7 +198,8 @@ class ConversationsLike(Protocol):
 
 
 class ScopedConversations(Protocol):
-    """`Conversations.send` with a turn's settings (ticket 161), used only with a config."""
+    """`Conversations.send` with a turn's settings (ticket 161), used only with a config, and the
+    platform's name, which decides whether the turn reads Memory (ticket 177: Slack only, C6)."""
 
     def send(
         self,
@@ -208,6 +209,7 @@ class ScopedConversations(Protocol):
         where: Where | None = None,
         overrides: Mapping[str, Any] | None = None,
         pinned: Pinned | None = None,
+        platform: str | None = None,
     ) -> dict[str, Any]: ...
 
 
@@ -512,6 +514,14 @@ class Adapter:
                     where=settings.where,
                     overrides=dict(settings.overrides),
                     pinned=settings.pinned,
+                    platform=self.platform.name,
+                )
+            elif self.config is not None:
+                # A thread with no settings (a press the adapter has none for): the platform
+                # still decides Memory (C6).
+                scoped = cast(ScopedConversations, self.conversations)
+                sent = await asyncio.to_thread(
+                    scoped.send, conversation, text, platform=self.platform.name
                 )
             else:
                 sent = await asyncio.to_thread(self.conversations.send, conversation, text)

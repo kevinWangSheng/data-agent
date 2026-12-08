@@ -120,6 +120,7 @@ class Conversations:
         overrides: Mapping[str, Any] | None = None,
         pinned: Pinned | None = None,
         owner: Identity | None = None,
+        platform: str | None = None,
     ) -> dict[str, Any]:
         """A message: a new turn when the conversation has none running, else a steer into the
         running one. Refused (409) while a run of another conversation or of the run form is
@@ -135,7 +136,8 @@ class Conversations:
         (`Launcher.settings`), so the turn's config file, and its `config` event, hold them. With
         `owner` (a message on the web) a new turn goes into the session index under the
         conversation's thread (`Launcher.launch`; a conversation made on the web keeps the owner
-        it was made by)."""
+        it was made by). `platform`: the chat platform whose bot sends it (None: the web), which
+        decides whether a new turn reads Memory (`Launcher.memory_args`, ticket 177)."""
         if not text.strip():
             raise Refused(400, "the message is empty")
         with self.launcher.lock:
@@ -147,7 +149,7 @@ class Conversations:
                 return self.steer(index, live, text)
             settings = self.launcher.settings(where, overrides, pinned)
             online = self.launcher.network_for(network, settings)
-            return self.start_turn(index, text, online, settings, owner)
+            return self.start_turn(index, text, online, settings, owner, platform)
 
     def cancel(self, conversation: str) -> dict[str, Any]:
         """Stops the conversation's running turn (as the run form's cancel stops a run); returns
@@ -167,6 +169,7 @@ class Conversations:
         network: bool,
         settings: EffectiveConfig | None = None,
         owner: Identity | None = None,
+        platform: str | None = None,
     ) -> dict[str, Any]:
         self.launcher.check_configured()
         settings = self.launcher.settings() if settings is None else settings
@@ -186,6 +189,7 @@ class Conversations:
             args = [
                 f"--task={text}",
                 *("--type", TASK_TYPE, *self.launcher.config_args(run_dir, network, settings)),
+                *self.launcher.memory_args(run_dir, settings, platform),
                 *("--events-dir", str(run_dir), "--workspace", str(workspace)),
                 *("--chat", "--conversation-dir", str(directory), "--turn", str(number)),
                 *("--sandbox", SANDBOX),

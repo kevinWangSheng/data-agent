@@ -76,10 +76,6 @@ from memory_support import (
     write_file,
 )
 
-TICKET_177 = pytest.mark.xfail(
-    strict=True, raises=AssertionError, reason="ticket 177: reading Memory is not wired in yet"
-)
-
 BY = platform_user("U0ROOT001")
 SHOP_TEXT = "Revenue means order amount net of refunds."
 CRM_TEXT = "Customer ids are case sensitive."
@@ -233,7 +229,6 @@ def test_the_web_backend_runs_every_run_in_docker(tmp_path: Path) -> None:
 # --- A web conversation's turn (TICKET_177) -------------------------------------------------------
 
 
-@TICKET_177
 def test_a_turn_is_handed_a_snapshot_of_its_open_sources_approved_memories(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -260,7 +255,6 @@ def test_a_turn_is_handed_a_snapshot_of_its_open_sources_approved_memories(
     assert memory["enabled"] is True and memory.get("reason") is None, memory
 
 
-@TICKET_177
 def test_a_turn_with_too_much_memory_drops_the_trailing_sources_and_says_which(
     tmp_path: Path,
 ) -> None:
@@ -280,7 +274,6 @@ def test_a_turn_with_too_much_memory_drops_the_trailing_sources_and_says_which(
     assert len(text.encode()) <= 24 * 1024
 
 
-@TICKET_177
 def test_a_run_of_the_run_form_has_no_snapshot(tmp_path: Path) -> None:
     config = product_config(tmp_path, MEMORY_CONFIG)
     with web_app(tmp_path, config) as app:
@@ -298,7 +291,6 @@ def test_a_run_of_the_run_form_has_no_snapshot(tmp_path: Path) -> None:
     assert SHOP_TEXT in snapshot_of(started_args(app))
 
 
-@TICKET_177
 def test_with_memory_disabled_a_turn_has_no_snapshot_and_says_why(tmp_path: Path) -> None:
     config = product_config(tmp_path, MEMORY_OFF_CONFIG)
     with web_app(tmp_path, config) as app:
@@ -311,7 +303,6 @@ def test_with_memory_disabled_a_turn_has_no_snapshot_and_says_why(tmp_path: Path
     assert flag_value(args, MEMORY_OFF_FLAG) == "disabled"
 
 
-@TICKET_177
 def test_a_snapshot_that_cannot_be_rendered_turns_memory_off_with_its_reason(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -333,7 +324,6 @@ def test_a_snapshot_that_cannot_be_rendered_turns_memory_off_with_its_reason(
     assert_version_off(replay.version(), "snapshot_failed")
 
 
-@TICKET_177
 def test_a_store_inside_a_docs_directory_turns_memory_off_at_run_start(tmp_path: Path) -> None:
     """C10: `create_app` is not `data-agent web`'s start check; the run-start check catches it."""
     docs = tmp_path / "docs"
@@ -372,7 +362,6 @@ async def im_turn(app: Any, platform: FakePlatform, message: Any) -> list[str]:
     return started_args(app)
 
 
-@TICKET_177
 async def test_a_slack_turn_is_handed_a_snapshot_too(tmp_path: Path) -> None:
     config = product_config(tmp_path, MEMORY_CONFIG)
     with web_app(tmp_path, config) as app:
@@ -384,7 +373,6 @@ async def test_a_slack_turn_is_handed_a_snapshot_too(tmp_path: Path) -> None:
     assert SHOP_TEXT in text and LEGACY_TEXT not in text, text
 
 
-@TICKET_177
 @pytest.mark.parametrize("platform", ["telegram", "discord"])
 async def test_telegram_and_discord_turns_are_off(tmp_path: Path, platform: str) -> None:
     config = product_config(tmp_path, MEMORY_CONFIG)
