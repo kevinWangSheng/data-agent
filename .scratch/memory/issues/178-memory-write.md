@@ -241,3 +241,11 @@ Branch: worktree-178-memory-write
 2. Web conversation 1 states a definition. Check that the event file has a `memory_proposal`, the final answer is complete, and the `memory_proposals` table has a row with status `pending`.
 3. Approve it, then start a new conversation and check it uses the memory.
 4. Ask an ordinary data question and check that no proposal is made.
+
+### 2026-12-08 主会话：真实运行（退回修复后，服务器 `49c50ba`，花费约 $0.021）
+
+- 对话 1（声明口径并提问）：`version.memory.enabled = true`；`remember` 首次 `source: "DuckDB"` 被拒，重试 `shop` 成功；事件 `memory_proposal`（seq 70，在 `answer`、`result` 之前），`evidence_refs` 为本轮服务端消息 id `f3fdc5da-…`；答案完整（Revenue 1459.75）；运行结束后 `memory_proposals` 行 1 为 `pending`，`senders ["local"]`，在 `result` 后 6 秒内已入库。
+- 对话 2（普通问数"How many orders"）：无 `remember`、无 `memory_proposal`，表里仍只有 1 行。
+- 批准（`memory.approve`）后新对话 3 只问"What was revenue?"：快照 `MEMORY.md` 含该口径，答案按存的口径回答（$1,459.75）。该运行另提一条 `pitfall`（首次 251 字符被拒，缩短后成功，入库 pending）。
+- 清理：按核实过的 PID 停 web 进程，临时目录已删。
+- 首轮真实运行（`7a970f8`）的失败与根因见"退回（第 1 轮）"。

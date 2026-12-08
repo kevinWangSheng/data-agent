@@ -1,6 +1,6 @@
 # 180 — 设置页的 Memory 部分（前端）：生效记忆、审批队列、运行结束后的提议状态
 
-Status: in-review
+Status: ready-for-agent
 Blocked by: 179
 Spec: ../spec.md（"作用域与权限"M22；"写入"M9、M11–M14）；ADR-0013 决定 2
 Claimed by: claude-opus-5-5 (implement session)
@@ -169,3 +169,13 @@ pnpm --dir web typecheck: clean · pnpm --dir web test: 41 files / 534 tests pas
 **Note for merge (step 7):**
 - Real proposal status needs 178 merged. Until then a live run produces no `memory_proposal` events.
 - The ~1 min backoff assumes ingest finishes within about a minute of the turn's `result` event. Worth checking in a real run after 178 merges.
+
+### 2026-12-08 主会话：PR #185 审查（上下文干净的 Opus 子 agent，前端工单不用 Codex）与退回（第 1 轮）
+
+审查结论：无阻断；API 路径、字段、状态码与 `app.py` 一致；typecheck 与 534 个测试通过。
+
+退回：原因——
+1. `web/src/chat-page/ProposalStatus.tsx:48-49`：重读失败时 catch 只 `setChecking(false)` 并保留上一次的 `unsaved` 行，于是一次网络抖动（第二次读 502）就让成功轮次永久显示"Proposal not saved (the server did not store it)"，违背 M9。修法：中途读失败算一次重试继续查，或在重试用尽且最后一次失败时显示中性的"无法确认"，不显示"未保存"；补一个"先成功读到 unsaved、再失败"的测试（修前失败）。
+2. （顺手，低成本）`SettingsPage.tsx:129` 的 `admin={me.org_admin}` 没有页面级测试：加一个页面级测试，普通用户（`org_admin: false`）看不到审批队列和按钮、不请求 `/api/memory/proposals`。
+
+不修（记为已知限制）：~63 秒的退避窗口——178 的真实运行里入库在 `result` 后 6 秒内完成，正常情况够用；超时后显示"未保存"直到刷新。删除无确认、错误提示位置、`source.ts:198` 注释不准：nit，工单 agent 可顺手改注释，其余不做。
