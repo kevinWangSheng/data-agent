@@ -68,3 +68,9 @@ Branch: —
 - Human review minutes: — (filled by the human at merge, optional)
 
 ## Comments
+
+### 2026-12-08 主会话：给本工单的实测结果（服务器，main `d95a94f`，子 agent）
+
+- **e2e**（`uv run --no-sync pytest -m integration tests/acceptance/test_memory_e2e.py --runxfail -v`，env 在服务器命令内 source）：`1 failed, 3 passed in 180.92s`。通过：口径提议 → 批准 → 新对话用上（"20 big orders … using the saved definition"）；普通问数不提议；单次运行读不到预置记忆。失败：取消的运行那条，原因在 174 的断言（见 174 退回第 2 轮），不是 175–179 的实现。花费 $0.025。
+- **`--resume` 实测**（M18）：对话 A 第 1 轮快照为空；随后批准一条新口径（"jade order = amount ≥ 77"）；第 2 轮进程参数带 `--resume 3851fa73-…`（同一会话），运行目录有新快照 `memory-2c07fe12/MEMORY.md` 含该条，回答"11 … I used the stored definition"，与 DuckDB 直算一致。结论：这次实测中续接的轮次也拿到每轮新生成的快照并用上新批准的记忆；只是一次观察，不作承诺。花费约 $0.013。
+- 附带：网页服务端起的轮次默认带 `--network`（`sandbox.network` 默认开），不是评测入口。

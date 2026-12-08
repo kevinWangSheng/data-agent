@@ -1,10 +1,10 @@
 # 174 — Memory：验收测试（开关与评测强制关、存储与批准、读取接线、写入、网页接口、真实模型端到端）
 
-Status: done
+Status: ready-for-agent
 Blocked by: —
 Spec: ../spec.md（Testing Decisions"验收测试接缝""174 提议、人审的契约"）；决定：`docs/adr/0013-memory.md`、`../decisions.md` M1–M30
 Claimed by: claude-opus-5-5 (worktree 174b-memory-xfail-fix)
-Branch: worktree-174b-memory-xfail-fix
+Branch: —（退回第 2 轮用新分支）
 
 ## Goal
 
@@ -291,3 +291,11 @@ spec"验收测试接缝"的每一组都有验收测试，写在约定的接缝�
   2. A sibling helper (`test_chat_e2e.py:157`) uses `error: type[Exception]` where this one uses a bool. Not fixed: the ticket says to copy helpers into this file rather than share them, both forms are explicit, and the bool marks setup waits versus feature waits, which is the line this rework is about.
   3. `wait_until` has no direct test. Not fixed: the evidence is the before/after pytest runs above, and Codex's separate check covered each exception type.
 - `eng:code-review main`, Spec: pass. Nothing missing and no scope creep. One nit, the steer-wait duplication, is the same one fixed in `1008cc2`.
+
+### 2026-12-08 主会话：退回（第 2 轮）
+
+退回：原因——服务器上真实模型跑 `test_memory_e2e.py`（`--runxfail`，main `d95a94f`）：3 passed、1 failed。失败的是 `test_a_cancelled_run_stores_nothing`（`test_memory_e2e.py:326` `assert proposals(server, run_id) == []`），实际返回一行 `{'id': None, ..., 'status': 'unsaved'}`。取消本身正确：`/cancel` 200、轮次 `cancelled`、事件文件有 1 条 `memory_proposal` 且无 `result`；设置库里没有这次运行的任何提议（只有别的测试批准过的 1 行）。原因：179 的 `GET /api/runs/{id}/memory` 按 M9 把从未入库的候选列为 `unsaved`（`id: None`），180 的前端据此显示"未保存"；契约 11 只写了"该运行的提议"，本测试把"什么都没存"读成了空列表。
+
+修法（照 M9 与契约 11，不改其他契约）：取消那条测试的断言改为"没有任何已入库的提议"——返回的每一行都是 `status == "unsaved"` 且 `id is None`（或直接查设置库里该 run 没有行），并保留"取消真的发生了"的前置断言。同时检查 `test_memory_e2e.py` 与 `memory_support.py` 里其他把路由空列表当"没入库"的地方（如普通问数那条：它本来就没有候选，`[]` 仍然对，保持）。只改断言的判定方式，不改输入、超时、流程。
+
+证据：本地 `make check`；e2e 不在本地跑（要模型），由主会话在服务器复跑。新分支从 origin/main 建（原分支已合入）。
