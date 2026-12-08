@@ -656,6 +656,8 @@ MEMORY_LOCAL = "local"
 EXCERPT_CHARS = 2000
 # What an ordinary person gets of an active memory (M22): its text, not who made it.
 SHOWN = ("id", "source", "kind", "text")
+# What an unsaved candidate shows of what its `remember` call gave.
+UNSAVED_FIELDS = ("source", "kind", "text", "evidence_refs", "replaces")
 
 
 class MemoryEdit(BaseModel):
@@ -711,6 +713,51 @@ def evidence_of(events: Sequence[Mapping[str, Any]], refs: Sequence[str]) -> lis
     return shown
 
 
+def events_of(runs: RunsDir, run_id: str) -> list[dict[str, Any]]:
+    """The run's events; none when it has no event file, or one that does not parse (what is
+    shown of it is then what the store holds)."""
+    try:
+        chunk = runs.read(run_id) if runs.run_dir(run_id) is not None else None
+    except ValueError:
+        log.warning("run %s: its event file does not parse", run_id)
+        return []
+    return chunk.events if chunk is not None else []
+
+
+def run_status(
+    run_id: str, stored: Sequence[memory.Proposal], events: Sequence[Mapping[str, Any]]
+) -> list[dict[str, Any]]:
+    """A run's candidates (M9): each `memory_proposal` of its events, in order, as its stored
+    proposal (the same `remember` call), else `unsaved` (no `id`); then any stored proposal its
+    events do not name."""
+    by_call = {row.tool_use_id: row for row in stored if row.tool_use_id is not None}
+    shown: list[dict[str, Any]] = []
+    named: set[int] = set()
+    for event in events:
+        call = event.get("tool_use_id")
+        if event.get("type") != "memory_proposal" or not isinstance(call, str):
+            continue
+        row = by_call.get(call)
+        if row is not None:
+            if row.id not in named:
+                named.add(row.id)
+                shown.append(row_of(row))
+            continue
+        candidate = memory.mapping_of(event.get("candidate"))
+        shown.append(
+            {
+                "id": None,
+                "run_id": run_id,
+                "tool_use_id": call,
+                **{name: candidate.get(name) for name in UNSAVED_FIELDS},
+                "status": "unsaved",
+                "reason": None,
+            }
+        )
+    shown += [row_of(row) for row in stored if row.id not in named]
+    return shown
+
+
 def add_memory(
     app: FastAPI,
     store: Store | None,
@@ -732,8 +779,10 @@ def add_memory(
       is 409 with its reason, an id of nothing 404, a text no memory may hold 422. Done by the
       admin token or in local mode, a change is recorded as `local` (M14).
     - `GET /api/runs/{run_id}/memory`: the run's proposals, each with its status (M9), to
-      whoever may see the run (`check_run`), not filtered (M22, M29); none when nothing was
-      saved for it.
+      whoever may see the run (`check_run`), not filtered (M22, M29): each candidate of its
+      events (`memory_proposal`) in the run's order, as stored (`pending`, `duplicate`,
+      `rejected` with its reason, or decided since), else `unsaved` (a failed run's, voided,
+      M9; or one not ingested yet).
 
     No store (`create_app` given none): 404, but a run's proposals are none."""
 
@@ -795,17 +844,9 @@ def add_memory(
         def look() -> dict[str, Any]:
             with base.reading() as con:
                 proposal = memory.get_proposal(con, proposal_id)
-            try:
-                chunk = runs.read(proposal.run_id) if runs.run_dir(proposal.run_id) else None
-            except ValueError:
-                # An event file that does not parse holds no evidence the view can show; its
-                # refs are still named.
-                log.warning("run %s: its event file does not parse", proposal.run_id)
-                chunk = None
-            events = chunk.events if chunk is not None else []
             return {
                 "proposal": row_of(proposal),
-                "evidence": evidence_of(events, proposal.evidence_refs),
+                "evidence": evidence_of(events_of(runs, proposal.run_id), proposal.evidence_refs),
             }
 
         return await store_call(look)
@@ -842,10 +883,11 @@ def add_memory(
         if runs.run_dir(run_id) is None:
             raise HTTPException(404, f"no run {run_id}")
         await check_run(request, run_id)
-        if store is None:
-            return {"proposals": []}
-        rows = await to_thread.run_sync(memory.proposals, store)
-        return {"proposals": [row_of(row) for row in rows if row.run_id == run_id]}
+        rows = [] if store is None else await to_thread.run_sync(memory.proposals, store)
+        events = await to_thread.run_sync(events_of, runs, run_id)
+        return {
+            "proposals": run_status(run_id, [row for row in rows if row.run_id == run_id], events)
+        }
 
 
 def create_app(

@@ -198,6 +198,43 @@ def test_settings_that_open_no_source_show_no_memory(world: World) -> None:
     assert seen.json() == {"memories": []}
 
 
+def test_settings_the_policy_refuses_show_no_memory(world: World) -> None:
+    world.seed("shop", [SHOP_TEXT], "s")
+    # A source the config does not have: the person's settings are refused (a run of theirs is
+    # 400), and `/api/options` falls back to every source; Memory shows them none.
+    world.store.set("org", "chat.sources", ["gone"], by="slack:U0ROOT")
+    alice = world.client(person(ALICE))
+    assert alice.get("/api/options").json()["data_sources"] == SOURCES
+    seen = alice.get("/api/memory")
+    assert seen.status_code == 200 and seen.json() == {"memories": []}
+    assert SHOP_TEXT in world.client(person(ROOT)).get("/api/memory").text
+
+
+def test_a_run_s_candidates_are_unsaved_where_nothing_was_stored(world: World) -> None:
+    run_id = "20261208T090000Z-part0001"
+    events = run_events([PENDING_TEXT, "Ids are text."], "shop", "u")
+    world.write_run(run_id, events, ALICE)
+    # Only the first candidate stored (as a run's ingest leaves it when the second is not there).
+    world.ingest(run_id, [e for e in events if e.get("tool_use_id") != "toolu-u-1"])
+    rows = world.client(person(ALICE)).get(f"/api/runs/{run_id}/memory").json()["proposals"]
+    assert [(r["status"], r["text"]) for r in rows] == [
+        ("pending", PENDING_TEXT),
+        ("unsaved", "Ids are text."),
+    ]
+
+
+def test_a_run_whose_event_file_does_not_parse_shows_what_was_stored(world: World) -> None:
+    run_id = "20261208T090000Z-torn0002"
+    events = run_events([PENDING_TEXT], "shop", "v")
+    world.write_run(run_id, events, ALICE)
+    world.ingest(run_id, events)
+    with (world.runs_dir / run_id / "run.jsonl").open("a") as file:
+        file.write("{not json\n")
+    shown = world.client(person(ALICE)).get(f"/api/runs/{run_id}/memory")
+    assert shown.status_code == 200, shown.text
+    assert [r["status"] for r in shown.json()["proposals"]] == ["pending"]
+
+
 def test_the_admin_sees_every_source_and_the_queue_with_its_marks(world: World) -> None:
     [shop] = world.seed("shop", [SHOP_TEXT], "s")
     world.seed("crm", [CRM_TEXT], "c")
@@ -354,8 +391,11 @@ def test_a_run_s_proposals_follow_who_may_see_the_run(world: World) -> None:
         ("duplicate", PENDING_TEXT),
         ("pending", "Ids are text."),
     ]
-    # A run that saved nothing (nothing ingested for it): an empty list, the page's "未保存".
-    assert world.client(person(BOB)).get(f"/api/runs/{bobs}/memory").json() == {"proposals": []}
+    # A run whose candidates were never stored (it failed, so they were voided, M9): each is
+    # there as `unsaved`, in the run's order.
+    [unsaved] = world.client(person(BOB)).get(f"/api/runs/{bobs}/memory").json()["proposals"]
+    assert (unsaved["status"], unsaved["text"], unsaved["id"]) == ("unsaved", "Regions.", None)
+    assert unsaved["tool_use_id"] == "toolu-b-0" and unsaved["source"] == "shop"
     theirs = alice.get(f"/api/runs/{bobs}/memory")
     assert theirs.status_code == 403 and "Regions" not in theirs.text
     assert world.client(person(ROOT)).get(f"/api/runs/{bobs}/memory").status_code == 200
