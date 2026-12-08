@@ -1,6 +1,6 @@
 # 178 — Memory 写入：`remember` 工具、提示词那一节、`memory_proposal` 事件、消息 id 与发送人、运行成功后服务端入库
 
-Status: ready-for-agent
+Status: in-review
 Blocked by: 177
 Spec: ../spec.md（"写入"M4–M10、M14；"读取"M20；"作用域与权限"M22 最后一条；Testing Decisions"写入"）；ADR-0013 决定 2
 Claimed by: claude-opus-5-5 (ticket agent)
@@ -191,3 +191,53 @@ Branch: worktree-178-memory-write
 退回：原因——服务器真实运行（`7a970f8`，`[memory] enabled = true`、docker、真实模型）里，模型以 `source: "shop"` 调 `remember` 成功（`is_error: false`，候选带 `queries: {"query_11": "shop"}`，`evidence_refs` 含本轮服务端消息 id），但事件文件里没有 `memory_proposal`，`memory_proposals` 表为空。根因（真实事件文件与本地复现）：真实栈里 MCP 工具返回的纯字符串结果到 SDK 时被包成 `{"result": "<工具字符串>"}`；`agent.py` 的 `proposed()`（约 3049–3067 行）对它 `json.loads` 后在顶层找 `candidate`，找不到就返回 None，于是不写事件、收尾也没东西入库。本地：`proposed(REMEMBER_TOOL, inner)` 得到候选，`{"result": inner}` 得到 None。单元测试只用了裸形状。
 
 修法：照真实形状解析（先确认真实 SDK 消息里 `ToolResultBlock.content` 的确切形状——可能是 `{"result": ...}` 字符串，也可能是 content block 列表——用真实记录的形状写测试，修前失败）。同时核对 `query_N` 解析、`record_message` 里其他读工具结果的地方是否有同样问题。修完由主会话在服务器重跑真实检查（对话 1 产生 `memory_proposal` 且入库 pending；批准后新对话用上）。
+
+### 2026-12-08 工单 agent 最终回复（退回第 1 轮后）
+
+**What went wrong and the fix**
+- **Shape actually delivered:** the real CLI hands a string MCP tool's successful result to the run as the string `{"result":"<the tool's string>"}`. I checked this against the `tool_end` events of MCP tools under the main checkout's `runs/`, grouped by shape and `is_error`:
+  - successful, wrapped string: 178,601
+  - successful, plain string (older runs): 1,136
+  - error, always plain string: 7,358
+  - Example from `runs/v18t-no-context-agnews/.../events.jsonl`: `"content": "{\"result\":\"Result \`var_1\`:\\n[...]\"}"`.
+- **Fix (`e365d69`):** `proposed()` (`src/data_agent/agent.py:3062-3069`) now unwraps `{"result": <str>}` before looking for `candidate`. It still reads a plain string or a list of text blocks.
+- **Test:** `test_a_fact_from_a_one_database_run_is_stored_pending` takes a new parameter, `as-the-cli-delivers`. It runs the real MCP server's `query_database` and `remember` outputs in the wrapped shape through `record_message` and `memory.ingest`, and expects a `pending` row. Before the fix it failed with `ValueError: not enough values to unpack (expected 1, got 0)` because no proposal was written. In `49c50ba` the review turned it from a copied test into a parameter.
+
+**Other readers of tool results checked**
+- **`rejected_by` (gateway rejection):** only reads error results, which are always plain. No change needed.
+- **`query_N` → data source:** resolved inside the MCP server by `QueryResults.source_of`, which never sees the CLI's wrapping. No change needed.
+- **Ingest, `settings/memory.py` `run_facts`: affected, not fixed (outside Authority).**
+  - `RESULT_ID` reads only the last line of a `query_database` result. That stops an id written inside a cell from counting. In the wrapped shape the newlines are escaped, so the whole result is one line and that protection is gone.
+  - In the normal case ingest still resolves correctly; the new test shows this.
+  - Repro `runs/178/planted.py`: a cell holds `[result id: query_7]` and the real id is `query_2`. Plain gives `{'query_2': {'shop'}}`; wrapped gives `{'query_7': {'shop'}}`.
+  - Impact: a correct candidate citing `query_2` is rejected at ingest. `query_7` is the one recorded instead, but C9 still stops `remember` at call time unless `query_7` is a real result of this run.
+  - Proposed fix: unwrap `{"result": …}` in `memory.text_of`, or before `run_facts` reads it. This belongs to 176's code, so the main session decides: an exception to this ticket's Authority, or a later ticket.
+
+**Evidence**
+- **`make check`** (HEAD `49c50ba`, `runs/178/check-r3.txt`): `All checks passed!`; basedpyright `0 errors`; `4848 passed, 3 skipped, 116 deselected`; web tests `511 passed`; `EXIT 0`.
+- **Earlier `make check`** on `e365d69` (`runs/178/check-r2.txt`): `1 failed, 4847 passed`.
+  - The failure was `tests/test_lsb_trial_write.py::test_prepare_needs_the_trial_password` with `ssl.SSLEOFError: UNEXPECTED_EOF_WHILE_READING`.
+  - That test makes a real HTTPS request inside a check meant to be offline. This branch does not touch it, the file passed alone (`46 passed`), and it passed on the rerun above.
+- **`uv run pytest tests/acceptance/test_memory_write.py -v`:** `24 passed in 14.56s`.
+- **`git diff main -- tests/acceptance tests/fixtures | grep '^[-+]' | grep -v '^[-+][-+]'`:** only the marker deletions:
+  ```
+  -TICKET_178 = pytest.mark.xfail(
+  -    strict=True, raises=AssertionError, reason="ticket 178: writing Memory is not built yet"
+  -)
+  -pytestmark = TICKET_178
+  -
+  ```
+- **Step 3 (real run):** nothing went through the real CLI or model this round, because ticket agents cannot load the model env. The test's shape is built by hand from the recorded events above.
+
+**Reviews**
+- **`da-review main`:** no findings. Codex also checked by itself that `proposed()` reads all four shapes: plain, wrapped, and each inside a text block.
+- **`eng:code-review main`, Standards:** no hard violations.
+  - Fixed in `49c50ba`: the new test was a copy of the one-database test and is now a parameter of it. The `delivered: Any` argument is now `to_content: ToContent | None`, and the unclear `shape` name is now `content_of`.
+  - Not changed: the `cast` at `agent.py:3067`. basedpyright needs it.
+- **`eng:code-review main`, Spec:** the fix is correct and there is no scope creep. Its one finding is the ingest single-line issue above, not fixed because it is outside Authority.
+
+**For the main session (server rerun)**
+1. Deploy `49c50ba` with `da-remote` and `[memory] enabled = true`.
+2. Web conversation 1 states a definition. Check that the event file has a `memory_proposal`, the final answer is complete, and the `memory_proposals` table has a row with status `pending`.
+3. Approve it, then start a new conversation and check it uses the memory.
+4. Ask an ordinary data question and check that no proposal is made.
