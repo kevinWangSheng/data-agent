@@ -381,17 +381,15 @@ def test_a_web_turn_and_its_steer_carry_server_made_ids_and_their_sender(tmp_pat
         assert steered.status_code == 202, steered.text
         turn = index_turn(app, conversation)
         [steer] = turn["steers"]
-        try:
-            wait_until(
-                lambda: (
-                    steer["id"]
-                    in "".join(path.read_text() for path in app.run_dir(run_id).glob("run-*.jsonl"))
-                ),
-                WEB_TIMEOUT,
-                "the run to take the steer in",
-            )
-        except RuntimeError as exc:  # a steer that never reaches the run: the behaviour failing
-            raise AssertionError(str(exc)) from exc
+        wait_until(
+            lambda: (
+                steer["id"]
+                in "".join(path.read_text() for path in app.run_dir(run_id).glob("run-*.jsonl"))
+            ),
+            WEB_TIMEOUT,
+            "the run to take the steer in",
+            behaviour=True,
+        )
         app.recorder.release()
         app.recorder.wait()
     assert steer["text"] == "Only 2024, please."
@@ -510,7 +508,12 @@ def test_a_run_that_ended_well_has_its_candidate_stored_pending(tmp_path: Path) 
         _, run_id = app.turn(f"{TEXT} What was revenue?")
         app.recorder.wait()
         app.wait_done()
-        wait_until(lambda: bool(run_proposals(app.store, run_id)), 30, "the proposal to be stored")
+        wait_until(
+            lambda: bool(run_proposals(app.store, run_id)),
+            30,
+            "the proposal to be stored",
+            behaviour=True,
+        )
         [row] = run_proposals(app.store, run_id)
         written = (app.run_dir(run_id) / "fake-written.bin").read_bytes()
         assert event_file(app, run_id).read_bytes() == written
@@ -541,7 +544,12 @@ def test_a_run_that_did_not_end_well_has_nothing_stored(tmp_path: Path, script: 
         _, run_id = app.turn(f"{TEXT} What was revenue?")
         app.recorder.wait()
         app.wait_done()
-        wait_until(lambda: bool(run_proposals(app.store, run_id)), 30, "the control's proposal")
+        wait_until(
+            lambda: bool(run_proposals(app.store, run_id)),
+            30,
+            "the control's proposal",
+            behaviour=True,
+        )
 
 
 def test_a_cancelled_run_has_nothing_stored(tmp_path: Path) -> None:
@@ -567,4 +575,9 @@ def test_a_cancelled_run_has_nothing_stored(tmp_path: Path) -> None:
         _, run_id = app.turn(f"{TEXT} What was revenue?")
         app.recorder.wait()
         app.wait_done()
-        wait_until(lambda: bool(run_proposals(app.store, run_id)), 30, "the control's proposal")
+        wait_until(
+            lambda: bool(run_proposals(app.store, run_id)),
+            30,
+            "the control's proposal",
+            behaviour=True,
+        )
