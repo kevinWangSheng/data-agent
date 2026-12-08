@@ -1,6 +1,6 @@
 # 181 — Memory：文档、部署示例、真实模型端到端验收、Slack 手动演示
 
-Status: in-review
+Status: done
 Blocked by: 178, 179, 180
 Spec: ../spec.md（"验收"；Testing Decisions"真实模型端到端"；"读取"M18；"评测"M27）；ADR-0013
 Claimed by: claude-code (opus 5.5) 2026-12-08
@@ -90,3 +90,18 @@ Branch: worktree-181-memory-docs-and-e2e
     - The new Limitations bullet stays because its content is accurate (M19/M30, `render` at `settings/memory.py:139`).
     - The stale docstring at `test_memory_e2e.py:7` is left because Authority forbids editing it.
     - C8's `data-agent run --memory-dir --sandbox local` refusal is not documented because it is an internal flag path.
+
+### 2026-12-08 主会话：去掉标记后的 e2e（服务器 `6adef83`，子 agent）
+
+`uv run --no-sync pytest -m integration tests/acceptance/test_memory_e2e.py -v -rA`（不带 `--runxfail`）：`4 passed in 166.57s`，exit 0。花费 $0.0252；本工单模型花费合计约 $0.086（上限 $3）。Slack 手动演示（M28）步骤见下，需要人在 Slack 里操作，且要先在生产部署打开 `[memory] enabled = true`。
+
+**Slack demo steps (M28)**, for the main session to run on the deployment once `[memory] enabled = true` is set and the server has restarted:
+1. In a Slack thread with the bot (an allowed user), state a definition and ask about it, for example: `@bot For us, a big order is an order whose amount is at least 100. How many big orders are there?`
+2. When the turn ends, open the run in the web UI (the link at the end of the answer). Under the turn it should say the proposal was saved, or the run's `memory_proposal` event should be there.
+3. Sign in as an org admin, open Settings → Memory, check the evidence on the pending proposal, and approve it.
+4. Start a new top-level message in Slack (a new thread): `@bot How many big orders are there?` The answer should use the stored definition, and the number should match a direct DuckDB/Postgres count.
+5. Save the message text or screenshots from steps 1, 3 and 4, plus that run's `version.memory` (it should be on).
+
+### 2026-12-08 主会话
+
+PR #187 合入（CI 绿、Codex 无意见）。剩 Slack 手动演示（M28）：要人在 Slack 操作，且要先在生产部署打开 Memory，未做。
