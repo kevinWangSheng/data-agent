@@ -180,7 +180,7 @@ Cookie 总是带 `Secure`，所以 **cloud 必须经 https 访问**（见"步骤
 Slack 应用（api.slack.com/apps）要配：
 
 - **OAuth & Permissions > Redirect URLs**：`<public_url>/auth/slack/callback`，如 `https://data-agent.example/auth/slack/callback`。
-- **OpenID Connect 的 user scope**：`openid`、`profile`。
+- OpenID 的 `openid`、`profile` 不用在应用里配：登录时由授权地址的 `scope` 参数申请（Slack 文档 Sign in with Slack 的 App setup 只要求配 Redirect URL）。
 - **Bot token scope**（查角色和频道成员）：`users:read`、`channels:read`，私有频道还要 `groups:read`。改了 scope 要重新安装应用。
 
 ## 设置页
