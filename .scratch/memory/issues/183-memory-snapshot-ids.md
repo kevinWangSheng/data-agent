@@ -1,10 +1,10 @@
 # 183 — Memory：快照每行带记忆 id，模型能用 `replaces` 提替换
 
-Status: ready-for-agent
+Status: in-review
 Blocked by: —
 Spec: ../spec.md（"写入"M5；"读取"M15、M17、M20）；decisions.md C16
-Claimed by: —
-Branch: —
+Claimed by: claude (opus-5.5, -w 183)
+Branch: worktree-183-memory-snapshot-ids
 
 ## Goal
 
@@ -49,9 +49,55 @@ Branch: —
 
 ## Ledger
 
-- Attempts: 0
-- Review rounds: 0
+- Attempts: 1
+- Review rounds: 1
 - Model spend: $0
 - Outcome: —
 
 ## Comments
+
+### 2026-12-10 工单 agent 最终回复（主会话抄入）
+
+- 分支 `worktree-183-memory-snapshot-ids`，两个提交：
+  - `546fe68`：实现与测试。
+  - `e9c8559`：审查修复。
+- **改动**
+  - `entry_line` / `section` / `render`（`settings/memory.py`）输出带 id 的行。
+  - `MEMORY_PROMPT` 写明 `#` 后的数字是记忆 id，数据推翻一条事实时把 `replaces` 设为它。
+  - `REMEMBER_DESCRIPTION` 只改了 `replaces` 一项，写明 id 从哪来。
+  - `docs/setup.md` 里描述快照的那一句同步改了。
+- **测试**（都在 `tests/test_settings_memory.py`，最后一项除外）
+  - 渲染出的行带正确 id。
+  - 用 `replaces` 批准替换、以及 `edit` 之后：新条的 id 出现，旧条的 id 和文本都消失。
+  - 精确 6 KB 边界测试按 id 参数化：新 id 是 29（和其他 id 同样长），以及新 id 是 10（比其他 id 多一位）。我故意把 `next_memory_id` 少加 1 做了一次变异检查，只有"多一位"那一例变红，说明这个测试能区分精确和近似的算法。
+  - `tests/test_memory_writing.py` 加了一条，固定提示词和工具说明里的格式与 `replaces` 字样。
+  - 另外两个旧测试只改了预期字符串：`test_memory_read_wiring.py:151`，以及 `test_settings_memory.py:372`（这里的硬编码 id 后来改成从数据里取）。
+- **基线**：改动前 memory 相关测试 84 passed。
+- **`make check`（HEAD `e9c8559`）**：ruff 全部通过；basedpyright 0 errors, 0 warnings；pytest 4852 passed, 3 skipped, 116 deselected；web 41 个文件、538 个测试全部通过。
+- **174 的验收测试**：`tests/acceptance/test_memory_*.py`、`tests/test_memory_*.py`、`tests/test_settings_memory.py` 共 192 passed。另有 4 个被跳过，是 integration 测试（`test_memory_e2e.py`）；它对快照只查子串 `"big order"`，不受行格式影响。
+- **渲染出的快照样例**（真实调用 `render`）：
+
+  ```
+  ## shop
+  - [definition #1] Orders holds one row per item.
+  - [definition #2] Amounts are in cents.
+  ```
+
+  提交一条 `replaces=1` 的候选并批准之后：
+
+  ```
+  ## shop
+  - [definition #2] Amounts are in cents.
+  - [definition #3] Orders holds one row per order.
+  ```
+
+- **审查 1，`da-review main`（Codex）**：没有发现问题。
+- **审查 2，`eng:code-review main`**：Standards、Spec 两个子 agent 都是干净上下文。
+  - **已修**（`e9c8559`）：元组改回按名字解包；`next_memory_id` 的说明写清楚；测试参数类型从 `Any` 改为 `Callable[[int], str]`；去掉硬编码的 id `#46`。
+  - **不修：格式串出现在三处**（`entry_line`、`MEMORY_PROMPT`、`REMEMBER_DESCRIPTION`）。新加的测试会检查这三处一致；抽成共享常量要再动别的模块，超出 Authority。
+  - **不修：边界测试写得比较密。** 精确的边界算术就是这个测试要验证的东西，已经写了注释。
+  - **已知限制**：本改动之前批准的记忆按短行格式算过容量，接近满的数据源现在渲染出来可能略超 6 KB（每行多约 4 字节）。`render` 本来只管 24 KB / 190 行的总量，所以快照照常生成；之后对这个数据源的批准或编辑会因为超容量被拒，直到删掉几条。
+- **真实运行（主会话，服务器，验收第 4 项）**：还没跑。做法是预置一条错误的 `table` 记忆，问一个能被数据推翻它的问题，记下 `memory_proposal` 事件里 `replaces` 是否带了那条的 id。按工单这是观察项，不作为合并门槛。
+
+
+- 主会话 2026-12-10：接受 `check_new_memory` / `next_memory_id` 的改动与 `memory_support.py` 的 3 行重排（见 decisions.md C21）。

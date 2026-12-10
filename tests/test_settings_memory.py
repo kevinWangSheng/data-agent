@@ -250,6 +250,55 @@ def test_only_a_result_s_last_line_names_its_id(tmp_path: Path) -> None:
     assert row.status == "pending", row
 
 
+def test_a_wrapped_result_names_only_the_id_on_its_last_line(tmp_path: Path) -> None:
+    """Ticket 182: the CLI hands a successful MCP text result over as `{"result": "..."}` (its
+    newlines escaped onto one line). The id is read from the unwrapped text's last line, so a
+    cell's `[result id: query_7; ...]` names nothing and the real id query_2 counts."""
+    store = store_of(tmp_path)
+    wrapped = json.dumps(
+        {"result": "log\nsaw [result id: query_7; list it]\n(1 rows)\n[result id: query_2; x]"}
+    )
+    events: list[dict[str, Any]] = [
+        {"type": "task", "message_id": "m1", "sender": "local"},
+        {"type": "sql", "tool_use_id": "t1", "database": "shop"},
+        {"type": "tool_end", "tool": QUERY_TOOL, "tool_use_id": "t1", "is_error": False,
+         "content": wrapped},
+    ]  # fmt: skip
+    for n, ref in enumerate(["query_2", "query_7"]):
+        events.append(
+            {
+                "type": "memory_proposal",
+                "tool_use_id": f"r{n}",
+                "candidate": {
+                    "source": "shop",
+                    "kind": "table",
+                    "text": f"orders has 12 rows ({ref}).",
+                    "evidence_refs": [ref],
+                    "replaces": None,
+                    "queries": {ref: "shop"},
+                },
+            }
+        )
+    rows = ingest(store, "run-1", events)
+    assert [r.status for r in rows] == ["pending", "rejected"], rows
+
+
+def test_an_unwrapped_string_result_is_read_as_before(tmp_path: Path) -> None:
+    store = store_of(tmp_path)
+    events: list[dict[str, Any]] = [
+        {"type": "task", "message_id": "m1", "sender": "local"},
+        {"type": "sql", "tool_use_id": "t1", "database": "shop"},
+        {"type": "tool_end", "tool": QUERY_TOOL, "tool_use_id": "t1", "is_error": False,
+         "content": "n\n12\n[result id: query_1; list it]"},
+        {"type": "memory_proposal", "tool_use_id": "r1",
+         "candidate": {"source": "shop", "kind": "table", "text": "orders has 12 rows.",
+                       "evidence_refs": ["query_1"], "replaces": None,
+                       "queries": {"query_1": "shop"}}},
+    ]  # fmt: skip
+    [row] = ingest(store, "run-1", events)
+    assert row.status == "pending", row
+
+
 def test_a_query_counts_only_from_query_database_results(tmp_path: Path) -> None:
     store = store_of(tmp_path)
     events: list[dict[str, Any]] = [

@@ -135,3 +135,5 @@ C1 人 2026-12-08 已批准；174 合并不再等人审（人 2026-12-08 定，�
 - **C18（主会话定）**：真实 CLI 把 MCP 字符串结果包成 `{"result": "..."}`，`run_facts` 读"最后一行"前要先解包；归 176 的代码（`settings/memory.py` 的 `text_of` / `run_facts`），按 bug 修，配修复前会失败的测试。工单 182。
 - **C19（主会话定，不修）**：`web-run.json` 的 `status` 停在 `running` 是设计如此：`launcher.finish` 只在没有 `result` 事件时改写记录（`launcher.py:540-542`），有 `result` 的运行状态从事件文件算，记录只在事件文件也显示运行中时才用（`runs.py:231`）。
 - **C20（主会话定，不修）**：Slack 消息的"*发送工具* Claude Code (data-agent)"后缀是 Claude Code 的 Slack MCP 连接器加的，只出现在主会话代发的测试消息里；产品不改。以后自动测 Slack 时注意这一点，或改走网页入口。
+- **C21（主会话 2026-12-10，183 超出 Authority 字面、按"保持契约意图"接受）**：批准 / 编辑时的容量检查（`check_new_memory`）按带 id 的渲染行计算，新记忆的 id 在同一写事务里从 `sqlite_sequence` 预取（`next_memory_id`），否则 M17 的 6 KB / 40 行按渲染文本算做不到；`memory_support.py` 契约 1 的 docstring 因行宽超 100 重排 3 行，文字改动只有行格式。已知限制：183 之前批准的记忆按短格式算过容量，接近满的连接渲染后可能略超 6 KB，之后对它的批准 / 编辑会被拒，直到删掉几条。
+- 后续清单（182 发现）：`agent.py:3053-3067` 和 `web/src/run-view/model.ts:224-245` 各有一份 `{"result": ...}` 解包，宽松程度不一；可合并成一个辅助函数。

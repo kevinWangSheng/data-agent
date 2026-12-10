@@ -357,6 +357,28 @@ def test_the_evidence_view_shows_the_cited_messages_and_queries(world: World) ->
     assert "42" in result["result"]
 
 
+def test_the_evidence_view_reads_a_wrapped_result_as_the_store_does(world: World) -> None:
+    """Ticket 182: a result the CLI wrapped as `{"result": "..."}` shows its unwrapped text, under
+    the id on its last line; a cell's `[result id: query_7; ...]` is no query."""
+    events = run_events(["Revenue is net of refunds."], "shop", "w")
+    events[2]["candidate"]["evidence_refs"] = ["query_2", "query_7"]
+    events[2]["candidate"]["queries"] = {"query_2": "shop"}
+    text = "log\nsaw [result id: query_7; read it]\n[result id: query_2; read it]"
+    query = [
+        {"type": "sql", "tool_use_id": "toolu-q", "sql": "SELECT log", "database": "shop"},
+        {"type": "tool_end", "tool": QUERY_TOOL, "tool_use_id": "toolu-q", "is_error": False,
+         "content": json.dumps({"result": text})},
+    ]  # fmt: skip
+    events = [{**event, "seq": n} for n, event in enumerate([*events[:2], *query, *events[2:]])]
+    world.write_run("20261208T090000Z-wrap0001", events, ALICE)
+    [row] = world.ingest("20261208T090000Z-wrap0001", events)
+    shown = world.client(person(ROOT)).get(f"/api/memory/proposals/{row.id}/evidence")
+    assert shown.status_code == 200
+    real, decoy = shown.json()["evidence"]
+    assert (real["ref"], real["kind"], real["result"]) == ("query_2", "query", text)
+    assert decoy == {"ref": "query_7", "kind": None}
+
+
 def test_evidence_of_a_run_whose_events_are_gone_names_the_refs(world: World) -> None:
     pending = world.pending("shop", PENDING_TEXT, "p")
     shown = world.client(person(ROOT)).get(f"/api/memory/proposals/{pending.id}/evidence")
