@@ -105,3 +105,18 @@ Branch: worktree-181-memory-docs-and-e2e
 ### 2026-12-08 主会话
 
 PR #187 合入（CI 绿、Codex 无意见）。剩 Slack 手动演示（M28）：要人在 Slack 操作，且要先在生产部署打开 Memory，未做。
+
+
+### 2026-12-10 主会话：Slack 演示（M28）通过
+
+部署：服务器 Compose（cloud 模式，`fe8e5b8`），Cloudflare quick tunnel 提供 https；数据源 `demo`（DuckDB，orders 10 行，amount >= 100 的 4 行）。
+
+1. 人在 Slack 私聊机器人发 `Please remember this definition: a big order is an order whose amount is at least 100. How many big orders are there?`（run `20261210T101721Z-87a16a`）：回答 4；`memory_proposal` 事件，proposal #2 pending，`started_by` = `slack:U0BRNRCA82J`。
+2. 人用 Sign in with Slack 登录网页，Settings → Memory 批准：memory #2 active，`created_by` = `slack:U0BRNRCA82J`。
+3. 主会话经 Slack MCP 以人的身份新发顶层消息 `How many big orders are there?`（run `20261210T110402Z-b948e2`）：`version.memory` = enabled；快照 `MEMORY.md` 含该定义；回答 "There are 4 big orders"，写明 "I used the stored definition"；没有反问门槛、没有新提议。费用 $0.0039。
+4. 对照：记忆为空时同一问题（run `20261210T090638Z-9761a0`）反问用哪个门槛。
+
+发现（交对齐会话，不在本工单修）：
+- deepseek-flash 不总会主动提议：同句定义+提问，网页那次调了 `remember`，Slack 06:16 那次（`20261210T061644Z-08a011`）没调；明确说 "Please remember" 时会调。
+- 每次运行的 `web-run.json` 的 `status` 结束后仍是 `running`（未核实是否 bug）。
+- 经 Slack MCP 发的消息被附上 "*发送工具* Claude Code (data-agent)" 后缀，进了 task 文本。
