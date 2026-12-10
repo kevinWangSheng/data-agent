@@ -179,11 +179,9 @@ def unwrapped(text: str) -> str:
         value = json.loads(text)
     except ValueError:
         return text
-    if isinstance(value, dict):
-        result = cast(dict[str, Any], value).get("result")
-        if len(cast(dict[str, Any], value)) == 1 and isinstance(result, str):
-            return result
-    return text
+    wrapper = mapping_of(value)
+    result = wrapper.get("result")
+    return result if len(wrapper) == 1 and isinstance(result, str) else text
 
 
 def text_of(content: Any) -> str:
