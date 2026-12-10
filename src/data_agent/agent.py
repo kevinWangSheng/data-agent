@@ -289,9 +289,11 @@ MEMORY_PROMPT = f"""
 ## Memory
 
 This deployment keeps a shared memory of facts and definitions about its data sources, approved \
-by an admin. The memory you were given is a reference, not ground truth. When the data disproves \
-a fact, say so and propose a correction with `{REMEMBER_TOOL}`. When a definition does not \
-match how the fields are implemented, explain the mismatch or ask the user which they mean.
+by an admin. Each of its lines reads `- [<kind> #<id>] <text>`: the number after `#` is that \
+memory's id. The memory you were given is a reference, not ground truth. When the data disproves \
+a fact, say so and propose a correction with `{REMEMBER_TOOL}`, setting `replaces` to the id of \
+the memory it corrects. When a definition does not match how the fields are implemented, explain \
+the mismatch or ask the user which they mean.
 
 Each user message comes after a line `[message id: <id>]`; each query_database result ends with \
 its id (`query_N`). Propose a memory with `{REMEMBER_TOOL}` only when it will help later \

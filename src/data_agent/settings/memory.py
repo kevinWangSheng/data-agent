@@ -135,13 +135,14 @@ def text_problem(text: Any) -> str | None:
     return None
 
 
-def entry_line(kind: str, text: str) -> str:
-    return f"- [{kind}] {text}"
+def entry_line(memory_id: int, kind: str, text: str) -> str:
+    """A memory's line, naming its id so a run can propose a replacement of it (C16)."""
+    return f"- [{kind} #{memory_id}] {text}"
 
 
-def section(source: str, entries: Iterable[tuple[str, str]]) -> str:
-    """A source's section: its header, then one line per (kind, text)."""
-    return "\n".join([f"## {source}", *(entry_line(kind, text) for kind, text in entries)])
+def section(source: str, entries: Iterable[tuple[int, str, str]]) -> str:
+    """A source's section: its header, then one line per (id, kind, text)."""
+    return "\n".join([f"## {source}", *(entry_line(*entry) for entry in entries)])
 
 
 def fits(text: str, max_bytes: int, max_lines: int) -> bool:
@@ -505,12 +506,19 @@ def check_new_memory(
     ).fetchall()
     if any(id_ != replaces for (id_,) in same):
         raise MemoryConflict(f"{source} already has this {kind} in effect")
-    entries = [(k, t) for id_, k, t in active_of(con, source) if id_ != replaces]
-    entries.append((kind, text))
+    entries = [entry for entry in active_of(con, source) if entry[0] != replaces]
+    entries.append((next_memory_id(con), kind, text))
     if not fits(section(source, entries) + "\n", SECTION_BYTES, SECTION_LINES):
         raise MemoryConflict(
             f"{source}'s memory would pass {SECTION_BYTES // 1024} KB or {SECTION_LINES} lines"
         )
+
+
+def next_memory_id(con: sqlite3.Connection) -> int:
+    """The id the next memory made in this write transaction gets (`memories.id` is
+    AUTOINCREMENT, so never one used before), measured as rendered."""
+    row = con.execute("SELECT seq FROM sqlite_sequence WHERE name = 'memories'").fetchone()
+    return (row[0] if row else 0) + 1
 
 
 def make_memory(
@@ -634,7 +642,7 @@ def render(store: Store, sources: Sequence[str]) -> Snapshot:
     `SNAPSHOT_LINES`, the section that passes and every one after it are dropped whole (M17)."""
     with store.reading() as con:
         sections = [
-            (source, section(source, ((kind, text) for _, kind, text in active)))
+            (source, section(source, active))
             for source in dict.fromkeys(sources)
             if (active := active_of(con, source))
         ]
