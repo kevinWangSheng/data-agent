@@ -8,6 +8,7 @@ import subprocess
 import sys
 import threading
 from collections import Counter
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -363,13 +364,15 @@ def test_past_the_snapshot_s_capacity_the_section_and_all_after_are_dropped(
         memory_rows = ingest_and_approve(store, name, seed_all, names)
         assert len(memory_rows) == 9
     # `f` is small enough to fit after `d`, yet trails the dropped `e`: dropped too.
-    ingest_and_approve(store, "f", ["Order dates are in UTC."], names)
+    [utc] = ingest_and_approve(store, "f", ["Order dates are in UTC."], names)
     snapshot = memory.render(store, names)
     assert snapshot.dropped == ("e", "f")
     lines = snapshot.text.splitlines()
     assert [line for line in lines if line.startswith("## ")] == ["## a", "## b", "## c", "## d"]
     assert len(snapshot.text.encode()) <= 24 * 1024 and len(lines) <= 190
-    assert memory.render(store, ["f", "a"]).text.startswith("## f\n- [definition #46] Order dates")
+    assert memory.render(store, ["f", "a"]).text.startswith(
+        f"## f\n- [definition #{utc.id}] Order dates"
+    )
 
 
 def test_the_snapshot_leaves_out_pending_proposals_and_orphans(tmp_path: Path) -> None:
@@ -431,7 +434,7 @@ def test_a_candidate_sqlite_cannot_bind_is_rejected_and_the_rest_kept(
     ],
 )
 def test_a_section_s_bytes_count_its_line_ending_and_ids_as_rendered(
-    tmp_path: Path, count: int, seeded: Any
+    tmp_path: Path, count: int, seeded: Callable[[int], str]
 ) -> None:
     store = store_of(tmp_path)
     texts = [seeded(n) for n in range(count)]

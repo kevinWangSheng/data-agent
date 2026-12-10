@@ -506,7 +506,7 @@ def check_new_memory(
     ).fetchall()
     if any(id_ != replaces for (id_,) in same):
         raise MemoryConflict(f"{source} already has this {kind} in effect")
-    entries = [entry for entry in active_of(con, source) if entry[0] != replaces]
+    entries = [(id_, k, t) for id_, k, t in active_of(con, source) if id_ != replaces]
     entries.append((next_memory_id(con), kind, text))
     if not fits(section(source, entries) + "\n", SECTION_BYTES, SECTION_LINES):
         raise MemoryConflict(
@@ -515,8 +515,8 @@ def check_new_memory(
 
 
 def next_memory_id(con: sqlite3.Connection) -> int:
-    """The id the next memory made in this write transaction gets (`memories.id` is
-    AUTOINCREMENT, so never one used before), measured as rendered."""
+    """The id `make_memory` gives the next memory in this write transaction: `memories.id` is
+    AUTOINCREMENT, so it is one past the highest ever used (sqlite_sequence), deleted or not."""
     row = con.execute("SELECT seq FROM sqlite_sequence WHERE name = 'memories'").fetchone()
     return (row[0] if row else 0) + 1
 
