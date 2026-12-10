@@ -171,16 +171,32 @@ def list_of(value: Any) -> list[Any]:
     return cast(list[Any], value) if isinstance(value, list) else []
 
 
+def unwrapped(text: str) -> str:
+    """The result text the CLI wrapped as `{"result": "..."}` (its newlines escaped onto one
+    line, ticket 182): only a JSON object whose one key is a `result` string; any other text as
+    it is."""
+    try:
+        value = json.loads(text)
+    except ValueError:
+        return text
+    if isinstance(value, dict):
+        result = cast(dict[str, Any], value).get("result")
+        if len(cast(dict[str, Any], value)) == 1 and isinstance(result, str):
+            return result
+    return text
+
+
 def text_of(content: Any) -> str:
+    """A tool result's text: a string, or the content blocks' texts, unwrapped."""
     if isinstance(content, str):
-        return content
+        return unwrapped(content)
     if isinstance(content, list):
         parts: list[str] = []
         for block in list_of(content):
             text = mapping_of(block).get("text")
             if isinstance(text, str):
                 parts.append(text)
-        return "\n".join(parts)
+        return unwrapped("\n".join(parts))
     return ""
 
 
