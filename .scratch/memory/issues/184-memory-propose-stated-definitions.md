@@ -1,10 +1,10 @@
 # 184 — Memory：用户明确给出口径定义时必提议
 
-Status: ready-for-agent
+Status: in-review
 Blocked by: 183
 Spec: ../spec.md（"写入"M4、M5）；decisions.md C17
-Claimed by: —
-Branch: —
+Claimed by: claude (ticket agent)
+Branch: worktree-184-memory-propose-stated-definitions
 
 ## Goal
 
@@ -46,9 +46,31 @@ Branch: —
 
 ## Ledger
 
-- Attempts: 0
-- Review rounds: 0
-- Model spend: $0
+- Attempts: 1
+- Review rounds: 1
+- Model spend: $0.1236（主会话服务器运行）
 - Outcome: —
 
 ## Comments
+
+### 2026-12-10 ticket agent (branch worktree-184-memory-propose-stated-definitions; commits b9043dd, d9ab6d8, ad9bc95)
+- Changes: `MEMORY_PROMPT` and `REMEMBER_DESCRIPTION` make a stated definition or convention a must-propose (no "remember" needed, even when the question uses it; one per definition; not when memory already holds it; the model's own reading of a term is not a stated definition). "The bar is high" now applies only to `table`/`pitfall`. Unit test in `tests/test_memory_writing.py`. New `tests/test_memory_proposal_rate.py`: 10 definitions with ≥ 8 proposed, 5 plain questions with 0 proposals, counting only turns that ended in success with an answer.
+- `make check`: `0 errors, 0 warnings, 0 notes`; `4857 passed, 3 skipped, 118 deselected in 1005.29s`; web `Tests 538 passed`.
+- Real run (step 3): not done. The ticket agent cannot load the model environment; the main session runs it on the server with:
+  `uv run --no-sync pytest -m integration tests/test_memory_proposal_rate.py tests/acceptance/test_memory_e2e.py -v -s -rA`
+  Each turn prints a `[184] <run_id> <ended> answered=… proposals=[…] :: <sentence>` line, plus totals `definitions proposed: N/10` and `plain questions proposing: N/5`.
+- da-review (Codex): 1 finding [P2]: failed turns could pass both tests. Fixed in d9ab6d8.
+- eng:code-review:
+  - Fixed in ad9bc95: the prompt example matched a test sentence (now the generic "For us, X is …"); the risk of re-proposing a definition memory already holds; test rows read by position (now a `Turn` NamedTuple); unclear names.
+  - Not fixed:
+    - The rule is worded in two places. The ticket requires both: the system prompt and the tool description are read separately.
+    - `turn()` repeats the e2e helpers. `answered()` aborts on a failed turn; here a failed definition turn must count as a miss.
+    - The plain-question test requires each turn to answer. An unanswered turn proves nothing about proposals.
+    - Exact-phrase assertions follow that test file's existing style.
+  - Risk to watch: sentences 8 (H1) and 9 (core region) could be filed as `preference` and count as misses; 2 misses are allowed.
+- For the main session: the failed Slack sentence named no data source, and `REMEMBER_DESCRIPTION` still says to propose nothing in that case. If production has more than one source, that rule may be the cause. Production source count unconfirmed.
+
+### 2026-12-11 主会话：服务器真实运行（`ad9bc95`，子 agent）
+
+`uv run --no-sync pytest -m integration tests/test_memory_proposal_rate.py tests/acceptance/test_memory_e2e.py -v -s -rA`（env 在服务器命令内 source）：`6 passed, 1 deselected in 477.98s`，exit 0。`[184] definitions proposed: 9/10`（唯一漏的是 H1 那句，run `20261211T052158Z-0dcbcd`）；`[184] plain questions proposing: 0/5`。花费 $0.1236。日志在服务器 `runs/v184-ad9bc95/pytest-main.log`。
+- 主会话：工单 agent 担心"没说哪个连接就不提"才是 Slack 那次漏提的原因；181 的演示部署只有一个数据源 `demo`，所以这条不是原因，不改。

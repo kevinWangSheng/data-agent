@@ -105,3 +105,7 @@ Branch: worktree-183-memory-snapshot-ids
 ### 2026-12-10 主会话
 
 PR #189 合入（CI 绿、Codex GitHub app 无意见）。
+
+### 2026-12-11 主会话：验收第 4 项观察（服务器 `ad9bc95`，子 agent）
+
+预置错误记忆 #1（pitfall：orders 没有 refunded），问 refunded 的单数与金额（run `20261211T052726Z-0ffd6e`）。快照行 `- [pitfall #1] sales.orders has no refunded orders: ...`；`memory_proposal` 的候选 `"replaces": 1`，证据 `query_1`，入库为 pending proposal #1；回答 11 单 / 1154.50。花费 $0.0093。
