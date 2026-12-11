@@ -109,6 +109,17 @@ def test_the_prompt_and_the_tool_say_where_a_memory_s_id_is_for_replaces() -> No
         assert "`replaces`" in text
 
 
+def test_the_prompt_and_the_tool_make_a_stated_definition_a_must_propose() -> None:
+    # Ticket 184 (decisions.md C17): a definition the user states is proposed without being asked
+    # to remember it; "the bar is high" bounds facts only.
+    for text in (MEMORY_PROMPT, REMEMBER_DESCRIPTION):
+        assert "even when they did not ask you to remember it" in text
+        assert "Your own reading of a term" in text or "your own reading of a term" in text
+        assert "bar is high: most runs propose nothing" not in " ".join(text.split())
+    assert "Facts are different, and their bar is high" in MEMORY_PROMPT
+    assert "For facts (`table`, `pitfall`) the bar is high" in REMEMBER_DESCRIPTION
+
+
 # --- One database: the tool, the event and the store agree on the source's name -----------------
 
 
