@@ -1,6 +1,6 @@
 # 183 — Memory：快照每行带记忆 id，模型能用 `replaces` 提替换
 
-Status: in-review
+Status: done
 Blocked by: —
 Spec: ../spec.md（"写入"M5；"读取"M15、M17、M20）；decisions.md C16
 Claimed by: claude (opus-5.5, -w 183)
@@ -52,7 +52,7 @@ Branch: worktree-183-memory-snapshot-ids
 - Attempts: 1
 - Review rounds: 1
 - Model spend: $0
-- Outcome: —
+- Outcome: accepted
 
 ## Comments
 
@@ -101,3 +101,7 @@ Branch: worktree-183-memory-snapshot-ids
 
 
 - 主会话 2026-12-10：接受 `check_new_memory` / `next_memory_id` 的改动与 `memory_support.py` 的 3 行重排（见 decisions.md C21）。
+
+### 2026-12-10 主会话
+
+PR #189 合入（CI 绿、Codex GitHub app 无意见）。

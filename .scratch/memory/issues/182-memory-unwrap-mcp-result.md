@@ -1,6 +1,6 @@
 # 182 — Memory：解包 MCP 结果的 `{"result": ...}` 后再读 result id
 
-Status: in-review
+Status: done
 Blocked by: —
 Spec: ../spec.md（"写入"M8；契约 8）；decisions.md C9、C18
 Claimed by: claude (worktree 182)
@@ -49,7 +49,7 @@ Branch: worktree-182-memory-unwrap-mcp-result
 - Attempts: 1
 - Review rounds: 1
 - Model spend: $0
-- Outcome: —
+- Outcome: accepted
 
 ## Comments
 
@@ -75,3 +75,7 @@ Branch: worktree-182-memory-unwrap-mcp-result
 
 
 - 主会话：agent.py:3053-3067 与 web/src/run-view/model.ts:224-245 各有一份解包逻辑，记入后续清单，不在本工单。
+
+### 2026-12-10 主会话
+
+PR #188 合入（CI 绿、Codex GitHub app 无意见）。
