@@ -1,6 +1,6 @@
 # 184 — Memory：用户明确给出口径定义时必提议
 
-Status: in-review
+Status: done
 Blocked by: 183
 Spec: ../spec.md（"写入"M4、M5）；decisions.md C17
 Claimed by: claude (ticket agent)
@@ -49,7 +49,7 @@ Branch: worktree-184-memory-propose-stated-definitions
 - Attempts: 1
 - Review rounds: 1
 - Model spend: $0.1236（主会话服务器运行）
-- Outcome: —
+- Outcome: accepted
 
 ## Comments
 
@@ -74,3 +74,7 @@ Branch: worktree-184-memory-propose-stated-definitions
 
 `uv run --no-sync pytest -m integration tests/test_memory_proposal_rate.py tests/acceptance/test_memory_e2e.py -v -s -rA`（env 在服务器命令内 source）：`6 passed, 1 deselected in 477.98s`，exit 0。`[184] definitions proposed: 9/10`（唯一漏的是 H1 那句，run `20261211T052158Z-0dcbcd`）；`[184] plain questions proposing: 0/5`。花费 $0.1236。日志在服务器 `runs/v184-ad9bc95/pytest-main.log`。
 - 主会话：工单 agent 担心"没说哪个连接就不提"才是 Slack 那次漏提的原因；181 的演示部署只有一个数据源 `demo`，所以这条不是原因，不改。
+
+### 2026-12-11 主会话
+
+PR #190 合入（CI 绿、Codex GitHub app 无意见）。
