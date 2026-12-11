@@ -437,11 +437,11 @@ Propose one fact or definition about a data source for the organisation's shared
 When the user plainly states in this turn how a measure or term of a data source is defined \
 ("For us, X is …", "X means …", "we define X as …"), or a usage convention shared by everyone \
 using it, propose it once, even when they did not ask you to remember it and even when this \
-question uses it. Your own reading of a term the user did not define is not a stated \
-definition. For facts (`table`, `pitfall`) the bar is high: most runs propose none; propose only \
-what will help later conversations on this data source. Never propose an answer to this \
-question. Call it before your final answer, and still give the complete final answer \
-afterwards.
+question uses it, unless the memory you were given already holds it. Your own reading of a term \
+the user did not define is not a stated definition. For facts (`table`, `pitfall`) the bar is \
+high: most runs propose none; propose only what will help later conversations on this data \
+source. Never propose an answer to this question. Call it before your final answer, and still \
+give the complete final answer afterwards.
 
 - `source`: the data source (database name) it is about.
 - `kind`: `definition` (how a measure or term is defined) or `preference` (a usage convention \

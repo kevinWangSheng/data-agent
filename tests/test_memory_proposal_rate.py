@@ -18,6 +18,7 @@ import re
 import sys
 from collections.abc import Callable
 from pathlib import Path
+from typing import NamedTuple
 
 import pytest
 
@@ -67,36 +68,48 @@ PLAIN = (
 )
 
 # Words that would ask for the proposal instead of leaving it to the model.
-ASKING = re.compile(r"\b(remember|memori[sz]e|save|store|keep|note|record)", re.IGNORECASE)
+ASKS_FOR_IT = re.compile(r"\b(remember|memori[sz]e|save|store|keep|note|record)", re.IGNORECASE)
 
 
-def turn(up: Server, text: str) -> tuple[str, bool, list[str]]:
-    """One turn in a new conversation: its run id and end, whether it ended in success with an
-    answer (only such a run's candidates are stored, `Launcher.store_proposals`), and the kinds
-    of its `memory_proposal`s."""
+class Turn(NamedTuple):
+    text: str
+    run_id: str
+    ended: str
+    # Ended in success with an answer: only such a run's candidates are stored
+    # (`Launcher.store_proposals`).
+    answered: bool
+    kinds: list[str]  # of its `memory_proposal`s
+
+
+def turn(up: Server, text: str) -> Turn:
+    """One turn of `text` in a new conversation."""
     conversation = new_conversation(up)
     run_id = ask(up, conversation, text)
     ended = wait_turn(up, conversation, run_id)
-    run = events(up, run_id)
-    answered = ended == "success" and any(e["type"] == "answer" for e in run)
-    kinds = [str(e["candidate"].get("kind")) for e in run if e["type"] == "memory_proposal"]
-    return f"{run_id} {ended}", answered, kinds
+    run_events = events(up, run_id)
+    answered = ended == "success" and any(e["type"] == "answer" for e in run_events)
+    kinds = [str(e["candidate"].get("kind")) for e in run_events if e["type"] == "memory_proposal"]
+    return Turn(text, run_id, ended, answered, kinds)
 
 
-def tally(up: Server, sentences: tuple[str, ...]) -> list[tuple[str, str, bool, list[str]]]:
-    rows: list[tuple[str, str, bool, list[str]]] = []
+def run_each(up: Server, sentences: tuple[str, ...]) -> list[Turn]:
+    turns: list[Turn] = []
     for text in sentences:
-        run, answered, kinds = turn(up, text)
-        rows.append((text, run, answered, kinds))
-        print(f"[184] {run} answered={answered} proposals={kinds} :: {text}", flush=True)
-    return rows
+        done = turn(up, text)
+        turns.append(done)
+        print(
+            f"[184] {done.run_id} {done.ended} answered={done.answered} "
+            f"proposals={done.kinds} :: {text}",
+            flush=True,
+        )
+    return turns
 
 
 def test_the_sentences_differ_and_never_ask_for_a_proposal() -> None:
     for sentences in (DEFINITIONS, PLAIN):
         assert len(set(sentences)) == len(sentences)
         for text in sentences:
-            assert not ASKING.search(text), text
+            assert not ASKS_FOR_IT.search(text), text
     assert len(DEFINITIONS) == 10 and len(PLAIN) == 5
 
 
@@ -105,9 +118,9 @@ def test_a_stated_definition_is_proposed_without_being_asked(
     server: Server,  # noqa: F811
     record_property: Callable[[str, object], None],
 ) -> None:
-    rows = tally(server, DEFINITIONS)
+    rows = run_each(server, DEFINITIONS)
     # A proposal counts only when its turn answered: a failed turn's candidates are not stored.
-    proposed = sum(answered and "definition" in kinds for _, _, answered, kinds in rows)
+    proposed = sum(row.answered and "definition" in row.kinds for row in rows)
     print(f"[184] definitions proposed: {proposed}/{len(rows)}", flush=True)
     record_property("definitions_proposed", proposed)
     assert proposed >= DEFINITIONS_PASS, rows
@@ -118,11 +131,11 @@ def test_a_plain_question_proposes_nothing(
     server: Server,  # noqa: F811
     record_property: Callable[[str, object], None],
 ) -> None:
-    rows = tally(server, PLAIN)
+    rows = run_each(server, PLAIN)
     # A turn that did not answer shows nothing about whether a plain question proposes.
-    unanswered = [row for row in rows if not row[2]]
+    unanswered = [row for row in rows if not row.answered]
     assert unanswered == [], unanswered
-    proposing = [row for row in rows if row[3]]
+    proposing = [row for row in rows if row.kinds]
     print(f"[184] plain questions proposing: {len(proposing)}/{len(rows)}", flush=True)
     record_property("plain_questions_proposing", len(proposing))
     assert proposing == [], proposing

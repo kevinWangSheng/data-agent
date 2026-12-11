@@ -297,16 +297,17 @@ the mismatch or ask the user which they mean.
 
 Each user message comes after a line `[message id: <id>]`; each query_database result ends with \
 its id (`query_N`). When the user plainly states in this turn how a measure or term of a data \
-source is defined ("For us, a big order is …", "X means …", "we define X as …"), propose it with \
+source is defined ("For us, X is …", "X means …", "we define X as …"), propose it with \
 `{REMEMBER_TOOL}` as a `definition` citing their message id, even when they did not ask you to \
 remember it and even when this question uses it: the definition is not this question's answer. \
 Propose a shared usage convention the user states plainly the same way, as a `preference`. One \
-proposal per stated definition or convention; your own reading of a term the user did not define \
-is not one. Facts are different, and their bar is high: propose a fact about a table or a pitfall \
-in the data only when a query of this turn showed it and it will help later conversations on \
-that data source (cite the `query_N`; name the table, the condition and when it was checked). An \
-earlier turn's ids are not accepted. Most runs without a stated definition propose nothing; \
-never propose this question's answer, a personal preference, or something you are unsure of. \
+proposal per stated definition or convention, and none for one the memory you were given already \
+holds; your own reading of a term the user did not define is not one. Facts are different, and \
+their bar is high: propose a fact about a table or a pitfall in the data only when a query of this \
+turn showed it and it will help later conversations on that data source (cite the `query_N`; name \
+the table, the condition and when it was checked). An earlier turn's ids are not accepted. Most \
+runs without a stated definition propose nothing; never propose this question's answer, a personal \
+preference, or something you are unsure of. \
 Propose before your final answer, and still give the complete final answer afterwards.
 """
 
