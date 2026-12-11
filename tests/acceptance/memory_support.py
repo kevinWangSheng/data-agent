@@ -58,9 +58,9 @@ Contracts proposed by ticket 174 (spec "174 提议、人审的契约" 1-11)
    - `proposals(store) -> list[Proposal]`, `memories(store) -> list[Memory]` (active only).
    - `render(store, sources) -> Snapshot`: the MEMORY.md text of the active memories of
      `sources` (in that order, contract 10), one section per source that has any, starting with
-     the line `## <source>`, one line `- [<kind>] <text>` per memory; when the whole passes 24 KB
-     or 190 lines, the trailing sections are dropped whole. `Snapshot.text`, `Snapshot.dropped`
-     (the dropped sources' names, in order).
+     the line `## <source>`, one line `- [<kind> #<id>] <text>` per memory; when the whole passes
+     24 KB or 190 lines, the trailing sections are dropped whole. `Snapshot.text`,
+     `Snapshot.dropped` (the dropped sources' names, in order).
    - Rows: `Proposal` has `id`, `run_id`, `source`, `kind`, `text`, `evidence_refs`, `replaces`,
      `status`, `reason`, `previously` (`declined` or `deleted` when the same source + kind +
      normalized text was declined or deleted before, M13; else None), `started_by`, `senders`

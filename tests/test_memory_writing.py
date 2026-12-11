@@ -19,6 +19,7 @@ from run_configs import load_config
 
 from data_agent.agent import (
     MEMORY_ENV,
+    MEMORY_PROMPT,
     QUERY_TOOL,
     REMEMBER_TOOL,
     Task,
@@ -29,7 +30,7 @@ from data_agent.agent import (
 from data_agent.config import load_effective_config
 from data_agent.events import EventLog
 from data_agent.gateway import DuckDBGateway
-from data_agent.mcp_server import build_server
+from data_agent.mcp_server import REMEMBER_DESCRIPTION, build_server
 from data_agent.settings import memory
 from data_agent.settings.access import ADMIN, Identity
 from data_agent.settings.store import open_store
@@ -96,6 +97,16 @@ def test_the_prompt_has_the_memory_section_only_with_memory_on(tmp_path: Path) -
     assert REMEMBER_TOOL not in off
     assert on.startswith(off)
     assert REMEMBER_TOOL in on[len(off) :]
+
+
+def test_the_prompt_and_the_tool_say_where_a_memory_s_id_is_for_replaces() -> None:
+    # Ticket 183 (decisions.md C16): the snapshot's line format, as `render` writes it.
+    line = memory.entry_line(7, "table", "orders holds one row per item.")
+    assert line == "- [table #7] orders holds one row per item."
+    for text in (MEMORY_PROMPT, REMEMBER_DESCRIPTION):
+        assert "`- [<kind> #<id>] <text>`" in text
+        assert "the number after `#`" in text
+        assert "`replaces`" in text
 
 
 # --- One database: the tool, the event and the store agree on the source's name -----------------

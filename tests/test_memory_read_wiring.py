@@ -148,7 +148,7 @@ def test_the_snapshot_s_directory_is_the_server_s_own_name_in_the_run_s_director
     assert "shop" not in directory.name and "crm" not in directory.name
     assert (directory / MEMORY_FILE).read_text(
         encoding="utf-8"
-    ) == f"## shop\n- [definition] {SHOP_TEXT}\n"
+    ) == f"## shop\n- [definition #1] {SHOP_TEXT}\n"
     # Nothing left beside it (no temporary file).
     assert [p.name for p in directory.iterdir()] == [MEMORY_FILE]
 

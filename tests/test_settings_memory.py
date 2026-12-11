@@ -8,6 +8,7 @@ import subprocess
 import sys
 import threading
 from collections import Counter
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -412,13 +413,15 @@ def test_past_the_snapshot_s_capacity_the_section_and_all_after_are_dropped(
         memory_rows = ingest_and_approve(store, name, seed_all, names)
         assert len(memory_rows) == 9
     # `f` is small enough to fit after `d`, yet trails the dropped `e`: dropped too.
-    ingest_and_approve(store, "f", ["Order dates are in UTC."], names)
+    [utc] = ingest_and_approve(store, "f", ["Order dates are in UTC."], names)
     snapshot = memory.render(store, names)
     assert snapshot.dropped == ("e", "f")
     lines = snapshot.text.splitlines()
     assert [line for line in lines if line.startswith("## ")] == ["## a", "## b", "## c", "## d"]
     assert len(snapshot.text.encode()) <= 24 * 1024 and len(lines) <= 190
-    assert memory.render(store, ["f", "a"]).text.startswith("## f\n- [definition] Order dates")
+    assert memory.render(store, ["f", "a"]).text.startswith(
+        f"## f\n- [definition #{utc.id}] Order dates"
+    )
 
 
 def test_the_snapshot_leaves_out_pending_proposals_and_orphans(tmp_path: Path) -> None:
@@ -469,24 +472,77 @@ def test_a_candidate_sqlite_cannot_bind_is_rejected_and_the_rest_kept(
     assert len(memory.proposals(store)) == 2
 
 
-def test_a_section_s_bytes_count_its_line_ending_as_rendered(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("count", "seeded"),
+    [
+        # The new memory's id is 29, as long as the others'.
+        (28, lambda n: f"{n:03d}" + "x" * 190),
+        # The new memory's id is 10, a digit longer than the others': a check that measured it
+        # with an older id's length would let one byte too many through.
+        (9, lambda n: f"{n:03d}" + "字" * 197),
+    ],
+)
+def test_a_section_s_bytes_count_its_line_ending_and_ids_as_rendered(
+    tmp_path: Path, count: int, seeded: Callable[[int], str]
+) -> None:
     store = store_of(tmp_path)
-    texts = [f"{n:03d}" + "x" * 197 for n in range(28)]
-    seed(store, "shop", texts)
-    entries = [("definition", t) for t in texts]
+    texts = [seeded(n) for n in range(count)]
+    made = seed(store, "shop", texts)
+    assert [m.id for m in made] == list(range(1, count + 1))
+    entries = [(m.id, m.kind, m.text) for m in made]
+    new_id = count + 1
     # The longest last text whose section, as the snapshot writes it (a newline after every
-    # line), is exactly 6 KB.
+    # line, each line with its memory's id), is exactly 6 KB.
     room = memory.SECTION_BYTES - len(memory.section("shop", entries).encode()) - 1
-    longest = room - len("\n- [definition] ")
-    assert 0 < longest <= memory.MAX_TEXT
-    last = "y" * longest
-    assert len((memory.section("shop", [*entries, ("definition", last)]) + "\n").encode()) == (
-        memory.SECTION_BYTES
+    room -= len(f"\n- [definition #{new_id}] ")
+    last = "\U00020000" * (room // 4) + "y" * (room % 4)  # 4 bytes a character
+    assert 0 < len(last) <= memory.MAX_TEXT
+    assert (
+        len((memory.section("shop", [*entries, (new_id, "definition", last)]) + "\n").encode())
+        == memory.SECTION_BYTES
     )
     [over] = ingest(store, "over", run_events([last + "y"], tag="over"))
     with pytest.raises(memory.MemoryConflict):
         memory.approve(store, over.id, by=BY, sources=SOURCES)
     [fits] = ingest(store, "fits", run_events([last], tag="fits"))
-    assert memory.approve(store, fits.id, by=BY, sources=SOURCES).text == last
+    approved = memory.approve(store, fits.id, by=BY, sources=SOURCES)
+    assert (approved.id, approved.text) == (new_id, last)
     shop = memory.render(store, ["shop"]).text
     assert len(shop.encode()) == memory.SECTION_BYTES
+
+
+def test_each_snapshot_line_names_its_memory_s_id(tmp_path: Path) -> None:
+    store = store_of(tmp_path)
+    every = ["shop", "crm"]
+    first, second = ingest_and_approve(
+        store, "shop", ["Revenue is net.", "Weeks start Monday."], every
+    )
+    [crm] = ingest_and_approve(store, "crm", ["Customer ids are case sensitive."], every)
+    assert memory.render(store, every).text == (
+        f"## shop\n- [definition #{first.id}] Revenue is net.\n"
+        f"- [definition #{second.id}] Weeks start Monday.\n"
+        f"\n## crm\n- [definition #{crm.id}] Customer ids are case sensitive.\n"
+    )
+
+
+def test_a_replacement_s_id_is_shown_and_the_replaced_one_s_is_gone(tmp_path: Path) -> None:
+    store = store_of(tmp_path)
+    [old, kept] = seed(store, "shop", ["Orders holds one row per item.", "Amounts are in cents."])
+    events = run_events(["Orders holds one row per order."], tag="fix")
+    events[2]["candidate"]["replaces"] = old.id
+    [proposal] = ingest(store, "fix", events)
+    assert (proposal.status, proposal.replaces) == ("pending", old.id)
+    new = memory.approve(store, proposal.id, by=BY, sources=SOURCES)
+    assert new.replaces == old.id
+    text = memory.render(store, ["shop"]).text
+    assert text == (
+        f"## shop\n- [definition #{kept.id}] Amounts are in cents.\n"
+        f"- [definition #{new.id}] Orders holds one row per order.\n"
+    )
+    assert f"#{old.id}]" not in text
+    edited = memory.edit(
+        store, new.id, "Orders holds one row per order id.", by=BY, sources=SOURCES
+    )
+    text = memory.render(store, ["shop"]).text
+    assert f"- [definition #{edited.id}] Orders holds one row per order id.\n" in text
+    assert f"#{new.id}]" not in text and "one row per order.\n" not in text

@@ -449,7 +449,7 @@ data): only what a successful query_database call of this run showed, citing its
 - `evidence_refs`: the message ids (`[message id: ...]` before each user message) and query \
 result ids (`query_N`) of this turn it rests on; an earlier turn's ids are not accepted.
 - `replaces`: the id of an approved memory of the same source this one corrects, when data \
-disproved it.
+disproved it: the number after `#` in that memory's line (`- [<kind> #<id>] <text>`).
 
 When the user's words do not say which data source they mean, propose nothing. Nothing is saved \
 now: the server checks the candidate when the run ends successfully, and an admin approves it \
