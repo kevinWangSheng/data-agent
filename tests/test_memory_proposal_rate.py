@@ -6,8 +6,9 @@ questions) none proposes anything. These are C17's pass lines.
 
 Each sentence gets a new conversation on a real `data-agent web` (the server fixture of
 tests/acceptance/test_memory_e2e.py, reused unchanged: both chat data sources, Memory on, the
-docker sandbox), one turn at a time. A turn that fails or asks a clarification counts as no
-proposal. The tally is printed (run with `-s`) and recorded with `record_property`.
+docker sandbox), one turn at a time. A definition turn that fails or asks a clarification
+counts as no proposal; a plain question's turn must answer. The tally is printed (run with
+`-s`) and recorded with `record_property`.
 
 The integration tests spend money (`make test-integration` loads the DATA_AGENT_* variables)
 and need Docker; the check of the sentences themselves runs in `make check`.
@@ -17,7 +18,6 @@ import re
 import sys
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
 
 import pytest
 
@@ -70,25 +70,25 @@ PLAIN = (
 ASKING = re.compile(r"\b(remember|memori[sz]e|save|store|keep|note|record)", re.IGNORECASE)
 
 
-def kinds_proposed(up: Server, text: str) -> tuple[str, list[str]]:
-    """One turn in a new conversation: how it ended and the kinds of its `memory_proposal`s."""
+def turn(up: Server, text: str) -> tuple[str, bool, list[str]]:
+    """One turn in a new conversation: its run id and end, whether it ended in success with an
+    answer (only such a run's candidates are stored, `Launcher.store_proposals`), and the kinds
+    of its `memory_proposal`s."""
     conversation = new_conversation(up)
     run_id = ask(up, conversation, text)
     ended = wait_turn(up, conversation, run_id)
-    kinds = [
-        str(e["candidate"].get("kind"))
-        for e in events(up, run_id)
-        if e["type"] == "memory_proposal"
-    ]
-    return f"{run_id} {ended}", kinds
+    run = events(up, run_id)
+    answered = ended == "success" and any(e["type"] == "answer" for e in run)
+    kinds = [str(e["candidate"].get("kind")) for e in run if e["type"] == "memory_proposal"]
+    return f"{run_id} {ended}", answered, kinds
 
 
-def tally(up: Server, sentences: tuple[str, ...]) -> list[tuple[str, str, list[str]]]:
-    rows: list[tuple[str, str, list[str]]] = []
+def tally(up: Server, sentences: tuple[str, ...]) -> list[tuple[str, str, bool, list[str]]]:
+    rows: list[tuple[str, str, bool, list[str]]] = []
     for text in sentences:
-        run, kinds = kinds_proposed(up, text)
-        rows.append((text, run, kinds))
-        print(f"[184] {run} proposals={kinds} :: {text}", flush=True)
+        run, answered, kinds = turn(up, text)
+        rows.append((text, run, answered, kinds))
+        print(f"[184] {run} answered={answered} proposals={kinds} :: {text}", flush=True)
     return rows
 
 
@@ -106,7 +106,8 @@ def test_a_stated_definition_is_proposed_without_being_asked(
     record_property: Callable[[str, object], None],
 ) -> None:
     rows = tally(server, DEFINITIONS)
-    proposed = sum("definition" in kinds for _, _, kinds in rows)
+    # A proposal counts only when its turn answered: a failed turn's candidates are not stored.
+    proposed = sum(answered and "definition" in kinds for _, _, answered, kinds in rows)
     print(f"[184] definitions proposed: {proposed}/{len(rows)}", flush=True)
     record_property("definitions_proposed", proposed)
     assert proposed >= DEFINITIONS_PASS, rows
@@ -117,8 +118,11 @@ def test_a_plain_question_proposes_nothing(
     server: Server,  # noqa: F811
     record_property: Callable[[str, object], None],
 ) -> None:
-    rows: list[Any] = tally(server, PLAIN)
-    proposing = [row for row in rows if row[2]]
+    rows = tally(server, PLAIN)
+    # A turn that did not answer shows nothing about whether a plain question proposes.
+    unanswered = [row for row in rows if not row[2]]
+    assert unanswered == [], unanswered
+    proposing = [row for row in rows if row[3]]
     print(f"[184] plain questions proposing: {len(proposing)}/{len(rows)}", flush=True)
     record_property("plain_questions_proposing", len(proposing))
     assert proposing == [], proposing
