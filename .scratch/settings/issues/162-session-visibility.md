@@ -286,3 +286,10 @@ Final `make check` is running; I'll commit and write up once it finishes.
   - 私聊（`D0CLVL84JPN`，run `20261212T103217Z-e551ae`）的对话出现在本人列表里；但管理员与私聊主人是同一人，"管理员看别人私聊"没验到。
   - 取消：网页新建对话 `20261212T103417Z-59fd77`，发消息 201，4 s 后取消 200，响应只有本轮 `{turn:1, sender:slack:U0BRNRCA82J, status:cancelled}`。
   - 待人（第二个 Slack 账号）：频道成员能看、非成员 403、管理员看别人私聊、取消响应只含本人能看的轮。
+- 2026-12-12（主会话）：两个真实身份的部署后检查（子 agent；ADMIN = `U0BRNRCA82J` 用 Chrome Default，MEMBER = `U0CS353AYU9` 用 Chrome Profile 1，都经 playwright 扩展模式；两人都在 `allowed_users`）：
+  - a 频道成员可见，通过：MEMBER 在 #data-agent-test 提问，run `20261212T203816Z-25d77c`，对话 `20261212T203816Z-bd1bf9`；ADMIN 的 `/api/conversations` 里有它。MEMBER 能看 ADMIN 早先在该频道的对话 `20261212T102318Z-867dbc`（这些轮在 MEMBER 入群之前，成员资格是查看时判断的）。
+  - b 非成员被拒，MEMBER 一侧通过：公开频道 `#da-visibility-nonmember`（`C0CRW3QFGKX`，只有 ADMIN 和机器人），ADMIN 提问得 run `20261212T205544Z-ddf785`、对话 `20261212T205544Z-69e4e9`；MEMBER 的列表里没有，`GET /api/runs/…/events`、`POST …/cancel`、`GET /api/conversations/…`、`POST …/cancel` 都是 403 `you may not see this run`（已有运行回 403，`app.py:1001-1004`；不存在的 id 回 404）；日志里没有 `conversations.members` 的 warning，所以是"不是成员"拒的。先试的私有频道 `#da-visibility-private`（`C0CS51ZCFKN`）机器人不回应：应用没订阅 `message.groups`，这是 `docs/setup.md:520` 写明的默认（私有频道要另加 `groups:history`、`message.groups`），不是缺陷。
+  - c 私聊，MEMBER 一侧通过：MEMBER 私聊机器人，run `20261212T204132Z-ee77a1`、对话 `20261212T204132Z-3d307c`，本人看得到；网页往里发消息 403（平台对话只读）。
+  - d 别人的私聊，通过：MEMBER 读 ADMIN 的私聊 run `20261212T103217Z-e551ae`、对话 `20261212T103217Z-2150d8` 都是 403，列表里没有。
+  - e 取消时只显示能看的轮：现有设计下造不出来。同一对话的所有轮记在同一个线程条目下，可见性按线程的 owner 和 scope 判断，不按每一轮的发送人（`launcher.py:450-456`、`store.py:462,558-569,220-223`），所以同一对话里各轮的可见性相同。
+  - 未验：ADMIN 一侧看 b 的 run 和 c 的私聊。ADMIN 浏览器里的 Playwright 扩展中途报 `No SW`（Slack 页面报 "Service worker went to a bad state"）断开了；重连后补 3 个 GET。代码上组织管理员直接放行（`app.py:985`、`runs.py:115-116`）。花费约 $0.012。
