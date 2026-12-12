@@ -179,3 +179,7 @@ Branch: worktree-159-platform-identity
 - 运行子进程拿不到这些变量（会话密钥、两个 OIDC 变量），也拿不到管理令牌。
 - 部署文档要写明：Cookie 总是带 `Secure`，所以 cloud 必须经 https 访问。没接 Slack 时不强制填 `public_url`，如果用 http 访问，浏览器会悄悄丢掉 Cookie，令牌登录就不成功。
 - 2026-11-28（主会话）：CI 绿、Codex 无意见（`0039ff4`）。PR #167 squash 合并（`4c13999f8be38ca0153bdc075761010572937f6d`）。Status done。真实 Slack 应用的登录检查等部署时做（见上）。
+- 2026-12-12（主会话）：部署后的真实检查（服务器升级到 `059211f`，cloud，quick tunnel；子 agent 用人自己的 Chrome 经 playwright-cdp 扩展模式登录）：
+  - 第 1 项通过：`/auth/slack/login` 跳到 Slack 授权页（`user_scope=openid,profile`、回调 `<public_url>/auth/slack/callback`），接受后回到 `/`；Cookie `data_agent_session` 带 `Secure`、`HttpOnly`、`SameSite=Lax`，7 天。`GET /api/me` 200：`{"user":"slack:U0BRNRCA82J","workspace":"workspace:slack:T0BRUE5A1E0","org_admin":true}`，`workspace` 和 `[im.slack].team_id` 一致。
+  - 第 3 项只验了组织管理员（人本人），结果同上。
+  - 待人：第 2 项（另一工作区账号应 403、不发 Cookie）和第 3 项的普通成员，等人建第二个 Slack 账号。

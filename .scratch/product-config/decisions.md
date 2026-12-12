@@ -180,6 +180,7 @@
 - 陌生人私聊的配对码批准（照 Hermes、OpenClaw）。
 - Telegram、Discord 的会话按平台成员身份在网页上看（等它们的网页登录做好）。
 - Postgres 存储（照 nao 用 `DB_URI` 切换）。
+- Slack 里加粗夹行内代码显示字面 `**`：`im/slack.py` `convert_text` 先按 `INLINE_CODE` 切段再跑 `BOLD`，成对的 `**` 被拆开（2026-12-12 部署后检查发现，161 Comments）。
 
 ## 调研后定（2026-11-27，人确认"按证据支持的方式"）
 

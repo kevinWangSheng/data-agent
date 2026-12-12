@@ -280,3 +280,9 @@ Final `make check` is running; I'll commit and write up once it finishes.
     - 部署后的真实检查照前一条 Comment 做：频道成员看得到、非成员被拒（403）、管理员能看私聊、取消对话的响应里只有本人能看的轮。
     - 160 合入后，cloud 部署可以接 Slack 登录了。
 - 2026-11-29（主会话）：CI 绿、Codex 当前 head 无新意见（`426da4a`）。PR #170 squash 合并（`5c98b3425efc6f0b5865119342f7e92535e6ece7`）。Status done。部署后的真实检查见上。
+- 2026-12-12（主会话）：部署后的真实检查（服务器升级到 `059211f`，cloud，quick tunnel；子 agent 用人自己的 Chrome 经 playwright-cdp 扩展模式登录）（只有一个身份）：
+  - 本人的运行和对话看得到：`/api/runs` 200（9 条，含当天 Slack 两条）；`/api/conversations` 200，含 Slack 线程对话 `20261212T102318Z-867dbc`，两轮 `sender` 都是 `slack:U0BRNRCA82J`；详情和事件流 200。
+  - IM 对话在网页只读：向它发消息 403 `this conversation is a chat platform's: the web only shows it; reply in its thread`。
+  - 私聊（`D0CLVL84JPN`，run `20261212T103217Z-e551ae`）的对话出现在本人列表里；但管理员与私聊主人是同一人，"管理员看别人私聊"没验到。
+  - 取消：网页新建对话 `20261212T103417Z-59fd77`，发消息 201，4 s 后取消 200，响应只有本轮 `{turn:1, sender:slack:U0BRNRCA82J, status:cancelled}`。
+  - 待人（第二个 Slack 账号）：频道成员能看、非成员 403、管理员看别人私聊、取消响应只含本人能看的轮。

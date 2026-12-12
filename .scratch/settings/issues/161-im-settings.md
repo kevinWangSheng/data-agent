@@ -165,3 +165,11 @@ Branch: worktree-161-im-settings
 - 2026-11-28（主会话）：自定的 5 条接受（`decisions.md`"主会话定"第 18 条）；多工作区下 Sign in with Slack 只认 `[im.slack].team_id`、权限检查用第一个工作区的 token，进后续清单（`cli.web_login`）。
 - 2026-11-28（主会话）：CI 绿、Codex 无意见（`2d0ff4c`）。154 合入后 `web/launcher.py` 一行冲突，主会话合并 origin/main 解掉（`resolve(..., overrides, pinned)` 外面套 154 的 `with_pulls`）；ruff、format、basedpyright 通过，IM 设置、git 来源、设置运行、IM 触发相关 7 个测试文件 215 passed；全量交 CI。
 - 2026-11-28（主会话）：CI 绿（`8092f83`）。PR #168 squash 合并（`90ff0d1b99c580b8992288d39ceb80f3b548e1c8`）。Status done。真实 Slack/Telegram/Discord 检查等部署时做（见上）。
+- 2026-12-12（主会话）：部署后的真实检查（服务器升级到 `059211f`，cloud，quick tunnel；子 agent 用人自己的 Chrome 经 playwright-cdp 扩展模式登录）：bot `U0CLVL842BW`，频道 #data-agent-test（`C0CLANBP0RM`）。
+  - 第 1 项通过：Slack 网页版发 `@data-agent !configure`，只有本人可见一条 `This channel's settings: <public_url>/settings?scope=channel%3Aslack%3AT0BRUE5A1E0%3AC0CLANBP0RM`；Slack MCP 读频道历史没有这条。
+  - 第 2 项通过：设置页改频道 `instructions.text` 后频道出现 `U0BRNRCA82J set this channel's instructions.text to "…".`；Reset 后出现 `U0BRNRCA82J removed this channel's instructions.text (it was "…").`（已还原）。
+  - 第 3 项通过（部署设了 `DATA_AGENT_MODEL`，照设计改测 `effort=`）：`@bot effort=high How many orders are in the demo source?` → 10，run `20261212T102318Z-706f2c`，`config` 事件 `effort = "high"`；同线程不 @ 追问 → 4，run `20261212T102438Z-c9f2de`，`effort = "high"` 延续。`@bot model=deepseek-v4-pro …` → `Not allowed: model=deepseek-v4-pro: the deployment fixes the model through DATA_AGENT_MODEL. Nothing was run, and this thread's settings stay as they were.`，没起运行。
+  - 第 3 项的 `disabled_models` 一步在这个部署上测不了：`im/adapter.py` `override_error` 对来自 env 的 `roles.main` 先拒绝，到不了 `check_policy`；要测得去掉密钥文件里的 `DATA_AGENT_MODEL`，没做。单元测试覆盖。
+  - 第 4 项通过：回复带 `Open in the web UI: <public_url>/runs/<id>`；登录后运行页内容完整（Timeline、SQL、Success、答案、结果表）；未登录 `/api/runs/…` 401。
+  - 第 5 项（Telegram/Discord）照 2026-12-06 人定暂缓。
+  - 新发现（进后续，见 product-config decisions"后续"）：加粗里夹行内代码时 Slack 显示字面 `**`（如 `**4 of the 10 orders have \`amount >= 100\`.**`）。机制：`im/slack.py` `convert_text` 先按 `INLINE_CODE` 切段，成对的 `**` 被切到两段，`BOLD` 对不上。`>=` 显示正常，没有二次转义。
