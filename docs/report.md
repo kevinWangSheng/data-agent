@@ -10,7 +10,8 @@ and does not show, what it cost, and why the failed tasks failed. Everything was
 - **data-eng-bench** (103 dbt tasks × 3 trials): 64.1% ± 1.6 accuracy with the `no-verifiers`
   config, for $15.16.
 - **DataAgentBench** (54 queries × 5 trials): the blind run scored 0.7421 Pass@1 with Skills on,
-  against 0.7012 for the baseline; this is the submitted score. Two later rounds of general changes,
+  against 0.7012 for the baseline; this is the submitted score, on the leaderboard since 2026-12-01
+  ([PR #150](https://github.com/ucbepic/DataAgentBench/pull/150)). Two later rounds of general changes,
   made after looking at this benchmark's results, reached 0.7588 and 0.7639, while the baseline rose
   to 0.7614. They count as a tuned prompt by the leaderboard's definition and are not submitted.
 - **Ablation**: on 30 held-out tasks, no paired difference between configs is significant. The data
@@ -215,6 +216,10 @@ submissions' notes on it (parsing and interpretation), so they meet that definit
 tuned, 0.7639 would rank 25th of 26 tuned entries; the blind run ranks 9th of 32 untuned ones
 (leaderboard as of 2026-11-22).
 
+The maintainers added the blind run to the leaderboard at 0.7421 on 2026-12-01
+([PR #150](https://github.com/ucbepic/DataAgentBench/pull/150)). Their re-scoring matched our Pass@1 and found no answer leakage. Their two
+notes are under [Limitations](#limitations).
+
 Per dataset in the first exception (baseline → Skills on) are below; the second exception's are
 in the [ADR](adr/0008-change-acceptance.md).
 
@@ -403,12 +408,19 @@ server; and DEPS_DEV_V1 2, googlelocal 3 and yelp 4, which need the per-trial ve
   still raises false alarms, and it sometimes re-verified every model after a small change.
 - **DataAgentBench score.** 0.7588 and 0.7639 followed changes made after seeing that benchmark's
   results; 0.7421 is the blind score and the one submitted. The grader matches substrings on many queries, so a score can rise by
-  hedging, and part of the difference between the two runs is hedged passes that went away.
+  hedging, and part of the difference between the two runs is hedged passes that went away. The
+  maintainers noted the same for the submitted run: their validators pass an answer if the correct
+  value appears anywhere in it, so agnews query 4, trial 3 answered "South America" (correct:
+  Africa) and passed because "Africa" appears elsewhere. They plan to fix the validators later and
+  keep this submission as is.
 - **Text classification.** Queries that need classification to match a dataset's own labels
   exactly fail, and long classification runs can still fill the context.
 - **Offline checks.** On agnews, some trials tried to download the original labels. The sandbox has
   no network and every attempt failed. In the first run none of the Skills-on trials that tried
-  passed; in the rerun no Skills-on trial tried.
+  passed; in the rerun no Skills-on trial tried. The maintainers' review of the submitted run found
+  8 such agnews trials (query 2 and query 3, trials 0, 3, 4; query 4, trials 0, 1) that tried
+  huggingface.co and raw.githubusercontent.com. The sandbox blocked every attempt and all 8
+  trials failed, so the score is unchanged.
 - **dbt tasks against the baseline.** The layers are not significantly above the baseline on
   data-eng-bench: on the held-out set no-verifiers − baseline is +5.6 (−3.3 to +15.6). The per-task
   pairing on the development set found no kind of task to fix in general, so this is reported as

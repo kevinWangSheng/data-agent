@@ -17,12 +17,12 @@ step and shows the evaluation results. It is read-only and cannot start a run.
 | Benchmark | Score | Runs | API cost | Submission |
 |---|---|---|---|---|
 | [data-eng-bench](https://github.com/Snowflake-Labs/data-eng-bench) (103 dbt tasks) | 64.1% ± 1.6 accuracy, pass@3 0.748 | 103 tasks × 3 | $15.16 | [PR #20](https://github.com/Snowflake-Labs/data-eng-bench/pull/20), open |
-| [DataAgentBench](https://github.com/ucbepic/DataAgentBench) (54 queries, 12 datasets) | 0.7421 Pass@1 (blind run), with the benchmark's official hints | 54 queries × 5 | $5.16 | [PR #144](https://github.com/ucbepic/DataAgentBench/pull/144), open |
+| [DataAgentBench](https://github.com/ucbepic/DataAgentBench) (54 queries, 12 datasets) | 0.7421 Pass@1 (blind run), with the benchmark's official hints | 54 queries × 5 | $5.16 | on the leaderboard ([PR #150](https://github.com/ucbepic/DataAgentBench/pull/150)) |
 | [LiveSQLBench](https://livesqlbench.ai) Base-Full v1 (600 tasks: 411 SELECT, 189 management) | 40.7% ± 0.8 (mean of 3 runs: 39.8 / 41.5 / 40.7) | 600 tasks × 3 | $29.62 | run 2 (41.5) submitted 2026-12-06, pending listing |
 
 All three scores are local runs graded by each benchmark's own scripts (for LiveSQLBench, a port
-of its official evaluator). None of the three numbers is on a leaderboard yet: all three
-submissions are waiting for the maintainers. A run of one task is called a trial
+of its official evaluator). DataAgentBench's maintainers re-scored the submitted run and added it to the
+leaderboard on 2026-12-01; the other two submissions are waiting for the maintainers. A run of one task is called a trial
 below.
 
 The scores were measured before [Memory](#memory) existed and were not rerun. They stand as
