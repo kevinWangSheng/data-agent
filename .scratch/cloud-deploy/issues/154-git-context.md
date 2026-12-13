@@ -353,3 +353,8 @@ Branch: worktree-154-git-context
 - 2026-11-28（主会话）：`settings/resolve.py` 的改动（超出列出的 Authority）接受。
 - 2026-11-28（主会话）：服务器镜像核查（`6a213d9`，$0）：`docker build` rc=0；容器里 `id -u` 10001、`/usr/bin/git`、`git version 2.47.3`、`git ls-remote https://github.com/git/git HEAD` 拿到提交号；镜像已删。
 - 2026-11-28（主会话）：CI 绿、Codex 当前 head 无新意见（`6a213d9`）；镜像里有 git。PR #165 squash 合并（`e6addd7eb3a2d2a28db61136778d1caf04485b0a`）。Status done。
+- 2026-12-13（主会话）：线上真实检查（部署 `059211f`，私有仓库 `kevinWangSheng/data-agent-context-test`，人建的 fine-grained 只读令牌写进服务器密钥文件 `DATA_AGENT_GIT_TOKEN`；`config.toml` 加 `[server].git_token = "${DATA_AGENT_GIT_TOKEN}"` 和 `[instructions].files = ["git+https://github.com/kevinWangSheng/data-agent-context-test@main#team/notes.md"]`，备份 `config.toml.bak-20261213-git`）：
+  - 第一次：令牌只有 Metadata、没有 Contents 读权限，启动拉取 403，`data-agent web` 报 `instructions.files: git fetch … failed: … 403` 退出，容器反复重启约 2 分钟；换回备份后恢复。令牌没出现在报错里。首拉失败让整个服务起不来，记进 `.scratch/product-config/decisions.md` 后续。
+  - 人补上 Contents: Read-only 后通过：容器 healthy；克隆在 `/srv/data-agent/runs/.cache/git/data-agent-context-test-main-571b3568e1f7/20261213T075036-8def562f/`（`current` 指针文件在旁边）；`.git/config` 里没有 remote 和令牌；容器日志里没有 `github_pat`。
+  - Slack #data-agent-test 提问"How many orders are in the demo source?" → run `20261213T075055Z-1651dd`，回答 10，最后一行是说明文件要求的 `context: from private git`；`config` 事件里 `instructions.files` 是解析后的本地路径，`git_token` 记成 `${DATA_AGENT_GIT_TOKEN}` 原文。花费 $0.0039。
+  - 检查后 `config.toml` 换回备份（去掉 git 配置），容器 healthy，公网 `/healthz` 200。密钥文件里的令牌留着（7 天后过期）。
