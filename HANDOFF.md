@@ -4,6 +4,8 @@
 >
 > **2026-12-13 展示类已和人逐项定完，全文在 `docs/plan.md` §10 第 23 项下面（视频、博客、中文版、求职材料）。执行顺序：① 把 LiveSQLBench 补进 `docs/report.md`（遗漏）→ ② 并行：视频（GPT-6.3 Astra 用 `codex exec` 做；先试 `xhigh` 能不能用、核实 Remotion 许可证、在服务器上跑 3 条新的真实运行）、博客初稿（Opus 子 agent 写，注明出处）、`README.zh-CN.md` → ③ 项目素材全量提取，写到 `~/dev/resume/records/agent/data-agent.md`（可和 ② 并行）→ ④ 视频嵌进博客和 README，人确认后 push `my-blog`。需要人的只有两处：Slack 那段如果自动录不了要人手动录屏；博客发布前要人确认。**
 >
+> **2026-12-13 进展：③ 已做完**：`~/dev/resume/records/agent/data-agent.md`（主文档 §0–§7，2,613 行）加附录 `~/dev/resume/records/agent/data-agent/features-A..D.md`（功能逐工单细节），只在本机。做法：6 个 sonnet 子 agent 按来源提取 → opus 合并、统一冲突（DAB 三个分数的标签、README 里过时的 PR/测试数）→ 上下文干净的 sonnet 核对：引用文件与行号都存在、§0 全表和约 100 条数字抽查无错、无密钥与留出集逐题细节。未确认项在其 §7。① 把 LSB 补进 `docs/report.md` 还没做；② 未开始。
+>
 > 旧状态（2026-11-29 晚）：LiveSQLBench 冲榜的准备做完了，下一个会话从派工开始，见下面"2026-11-29 LSB 冲榜交接"。
 
 ## 2026-11-29 LSB 冲榜交接（新会话先读这一节）
