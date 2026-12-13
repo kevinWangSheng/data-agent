@@ -173,3 +173,4 @@ Branch: worktree-161-im-settings
   - 第 4 项通过：回复带 `Open in the web UI: <public_url>/runs/<id>`；登录后运行页内容完整（Timeline、SQL、Success、答案、结果表）；未登录 `/api/runs/…` 401。
   - 第 5 项（Telegram/Discord）照 2026-12-06 人定暂缓。
   - 新发现（进后续，见 product-config decisions"后续"）：加粗里夹行内代码时 Slack 显示字面 `**`（如 `**4 of the 10 orders have \`amount >= 100\`.**`）。机制：`im/slack.py` `convert_text` 先按 `INLINE_CODE` 切段，成对的 `**` 被切到两段，`BOLD` 对不上。`>=` 显示正常，没有二次转义。
+- 2026-12-13（主会话）：人定第 3 项的 `disabled_models` 一步不在线上测（要去掉部署的 `DATA_AGENT_MODEL`），以单元测试覆盖为准；第 5 项（Telegram/Discord）继续暂缓。
