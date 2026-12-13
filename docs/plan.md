@@ -336,6 +336,7 @@
        - 执行：由 GPT-6.3 Astra 用 `codex exec` 做（人定）。Astra 只输出文字（官方模型页写 Output modalities: text），视频靠写代码渲染出来；它能读视频（`video_read`），Codex CLI 里能不能直接看本地 mp4 未确认。档位用 `high`：本机 `codex-cli 0.177.4` 和官方配置文档里都没有 persistent mode 的开关；开工时先试 `xhigh`，能用就改成它。验收标准写进任务说明，让 Astra 用 ffmpeg 抽帧、`view_image` 自查字幕、标注和帧间运动。主会话负责任务说明、安排服务器上的真实运行和最后验收。`AGENTS.md` 里"前端工单不用 Codex"那条只管 `web/` 工单的审查，不适用于视频。
        - 放置：不上 YouTube。成片 mp4 放 GitHub（主视频放 release；短片内嵌进 README 对应段落，单个 ≤10 MB）和博客；简历和个人在线简历通过博客链接过来。
      - 求职材料（2026-12-13 人定）：本项目只做到"简历素材"（项目描述、要点、数字和链接），不生成简历。完整简历之后由人单独做，因为单靠这一个项目还撑不起一份完整简历。
+       - 内容（人定）：先把整个项目的素材全量提取出来，不在这一步挑亮点。PSAR 亮点和面试追问之后做简历时再统一提取。素材包括：项目定位和技术栈；全部功能；设计决策和取舍（ADR）；评测方法和全部数字（含不显著的结果）；踩坑和根因；开发流程；链接。每个数字和结论都注明出处。参照 `~/dev/AI/resume-generator/highlight-writing-guide.md` 和 `~/dev/resume/CLAUDE.md` 的要求留够细节（问题背景、取舍、量化结果）。放在 `~/dev/resume/records/agent/data-agent.md`：只在本机，不进公开仓库（`resume-generator` 是公开的）。
    - 24 对话界面：多轮追问、澄清、运行中插话；本地版主入口，在线版加一段录好的对话回放（10）。spec `.scratch/chat-ui/spec.md`，2026-11-17 已对齐。
      - 已完成：工单 88–96 全部合入（见各工单 Comments）。
      - 2026-11-17 晚人改定：对话只做查数，不选类型和数据源，agent 自己选库；dbt 仍走现有提交表单。
