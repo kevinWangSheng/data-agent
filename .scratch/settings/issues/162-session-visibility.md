@@ -293,3 +293,4 @@ Final `make check` is running; I'll commit and write up once it finishes.
   - d 别人的私聊，通过：MEMBER 读 ADMIN 的私聊 run `20261212T103217Z-e551ae`、对话 `20261212T103217Z-2150d8` 都是 403，列表里没有。
   - e 取消时只显示能看的轮：现有设计下造不出来。同一对话的所有轮记在同一个线程条目下，可见性按线程的 owner 和 scope 判断，不按每一轮的发送人（`launcher.py:450-456`、`store.py:462,558-569,220-223`），所以同一对话里各轮的可见性相同。
   - 未验：ADMIN 一侧看 b 的 run 和 c 的私聊。ADMIN 浏览器里的 Playwright 扩展中途报 `No SW`（Slack 页面报 "Service worker went to a bad state"）断开了；重连后补 3 个 GET。代码上组织管理员直接放行（`app.py:985`、`runs.py:115-116`）。花费约 $0.012。
+- 2026-12-13（主会话）：补 ADMIN 一侧（扩展重连后，ADMIN 浏览器，`/api/me` 回 `org_admin:true`）：`GET /api/runs/20261212T205544Z-ddf785/events`（b，非成员频道）200；`GET /api/runs/20261212T204132Z-ee77a1/events`（c，MEMBER 私聊）200；`GET /api/conversations/20261212T204132Z-3d307c` 200；`GET /api/conversations` 列表里有 `3d307c` 和 `69e4e9`。组织管理员能看全部，通过。测试频道 `C0CS51ZCFKN`、`C0CRW3QFGKX` 已归档，多余标签页已关。
