@@ -2,6 +2,8 @@
 
 > **当前状态（2026-12-12）：计划里的功能线全部做完，Memory 工单 174–184 也都 done（最后一个 PR #190，2026-12-11 合并）。榜单：DAB 已上榜，维护者 2026-12-01 在他们的 PR #150 里按 0.7421 加入，并关了我们的 #144；他们重新打分，和我们的分层 Pass@1 一致，没发现答案泄漏，两条说明写进了报告 Limitations。data-eng-bench #20 仍 open，2026-11-15 后没有动静。LiveSQLBench 2026-12-06 已提交，等上榜。2026-12-12 服务器部署升级到 `059211f`（设置库备份 `/srv/data-agent/runs/settings.sqlite.bak-20261212`），部署后的真实检查做完：159 第 1 项、160、161 第 1–4 项、162 单身份部分全部通过，结果在各工单 Comments；161 的 `disabled_models` 一步在固定模型的部署上测不了。第二个 Slack 账号的检查（159 第 2、3 项，162 多人部分）2026-12-13 做完。154：人建了私有测试仓库 `kevinWangSheng/data-agent-context-test` 的只读令牌，已写进服务器密钥文件 `DATA_AGENT_GIT_TOKEN`（7 天有效），2026-12-13 线上检查通过（工单 154 Comments），git 配置已撤回。人 2026-12-13 定：榜单 PR（data-eng-bench #20、LiveSQLBench）不催，提过即有证据；161 第 5 项（Telegram/Discord）继续暂缓；浏览器扩展不配令牌，重连时人点"允许"；视频后面再讨论。浏览器自动化：`playwright-cdp` 已改成 `--extension`，连人自己的 Chrome（Default 配置）。下一步之后照 plan §10 做展示类：视频 → 博客（可选）→ 中文版 → 求职材料。**
 >
+> **2026-12-13 展示类已和人逐项定完，全文在 `docs/plan.md` §10 第 23 项下面（视频、博客、中文版、求职材料）。执行顺序：① 把 LiveSQLBench 补进 `docs/report.md`（遗漏）→ ② 并行：视频（GPT-6.3 Astra 用 `codex exec` 做；先试 `xhigh` 能不能用、核实 Remotion 许可证、在服务器上跑 3 条新的真实运行）、博客初稿（Opus 子 agent 写，注明出处）、`README.zh-CN.md` → ③ 项目素材全量提取，写到 `~/dev/resume/records/agent/data-agent.md`（可和 ② 并行）→ ④ 视频嵌进博客和 README，人确认后 push `my-blog`。需要人的只有两处：Slack 那段如果自动录不了要人手动录屏；博客发布前要人确认。**
+>
 > 旧状态（2026-11-29 晚）：LiveSQLBench 冲榜的准备做完了，下一个会话从派工开始，见下面"2026-11-29 LSB 冲榜交接"。
 
 ## 2026-11-29 LSB 冲榜交接（新会话先读这一节）
