@@ -1,0 +1,13 @@
+# Dependencies, raw recordings and rendered output stay out of git (plan §10 item 23 "视频").
+node_modules/
+out/
+raw/
+video-raw/
+deploy-terminal.txt
+*.marks.json
+*.mp4
+*.webm
+*.mov
+*.MOV
+*.png
+.auth/

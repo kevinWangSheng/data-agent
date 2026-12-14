@@ -1,0 +1,11 @@
+{
+  "name": "data-agent-video-record",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "packageManager": "pnpm@10.33.0",
+  "description": "Playwright scripts that record the raw web footage for the showcase videos (1920x1080).",
+  "devDependencies": {
+    "playwright": "1.65.1"
+  }
+}
