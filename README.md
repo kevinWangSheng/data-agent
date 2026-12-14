@@ -1,5 +1,7 @@
 # data-agent
 
+[中文](README.zh-CN.md) · [Blog post (in Chinese)](https://kevinwangsheng.github.io/my-blog/notes/data-agent/)
+
 An open-source, self-hostable data agent. Give it a business question or a dbt task; it explores the
 database, writes and runs SQL through a read-only gateway, edits the dbt project when the task calls
 for it, and returns an answer with its assumptions stated.
@@ -48,8 +50,9 @@ checked, so that is not the argument.)
   the leaderboard on 2026-12-06 as team "shenghui", method "sh-da"; it is not listed yet, so the mean is the
   number to compare. The cost
   is $29.62 billed for 1,800 trials (about $0.016 a trial, mostly at DeepSeek's off-peak half price;
-  about $0.032 a trial at list price). For context, on 2026-12-06 the official leaderboard's 4th
-  and 5th entries were 42.83 and 41.33.
+  about $0.032 a trial at list price). For context, on 2026-11-23 the official leaderboard's 4th
+  and 5th entries were 42.83 and 41.33 (the board is labelled "Base"; whether that means Base-Lite
+  or Base-Full was not confirmed).
 - **Your own Postgres and dbt project**: on dbt Labs' `jaffle_shop` with a local Postgres, 7 cases
   (3 questions, 2 dbt changes, 2 direct-write requests that must be refused) passed 7/7 on commit
   `71a5bcc` for $0.14 (`python -m evals jaffle`; details in the
@@ -545,11 +548,12 @@ uv run python -m evals ablate --help   # several configs on a split
 uv run python -m evals dab --help      # DataAgentBench queries
 ```
 
-The runs above used one 6-core, 8 GB Linux server with Docker, three data-eng-bench trials at a time (DataAgentBench ran four datasets in parallel). All formal
-evaluation runs together cost about $106 in API fees. The full results, costs and failure attribution
+The runs above used one 6-core, 8 GB Linux server with Docker, three data-eng-bench trials at a time (DataAgentBench ran four datasets in parallel). The formal
+data-eng-bench and DataAgentBench evaluation runs together cost about $106 in API fees. The full results, costs and failure attribution
 are in the [evaluation report](docs/report.md); the run-by-run record, including what went wrong, is
 in [`docs/adr/0008-change-acceptance.md`](docs/adr/0008-change-acceptance.md). The LiveSQLBench runs
-(Base-Lite E0–E4 and Base-Full) cost about $82.
+(Base-Lite E0–E4 and Base-Full) cost about $82, counted separately; with the earlier SELECT-only
+attempt and a rerun for a diagnosis, LiveSQLBench cost about $102.4 in all.
 
 LiveSQLBench uses the same `ablate`, with the task list `evals/lsb-leaderboard.json` (`dev` is
 Base-Lite, `holdout` is Base-Full) and one `--layer` file per step from
@@ -606,7 +610,9 @@ repository keeps the whole trail:
 - [`docs/plan.md`](docs/plan.md): the plan and the development process (section 6).
 - [`docs/adr/`](docs/adr/): decisions, including the ones that were reversed.
 - [`.scratch/`](.scratch/): every spec and ticket, with review findings and run output.
-- 77 merged pull requests and about 2,200 tests (`make check`).
+- 186 merged pull requests and 3,174 test functions in `tests/` (Python only; the `web/` tests are
+  not counted). pytest collects them as 4,978 cases, of which `make check` runs the 4,860 not marked
+  `integration` (counted 2026-12-13).
 
 These documents are in Chinese.
 
