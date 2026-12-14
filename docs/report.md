@@ -2,8 +2,11 @@
 
 This report backs the numbers in the [README](../README.md): what was run, what each result does
 and does not show, what it cost, and why the failed tasks failed. Everything was measured with
-`deepseek-flash`; the last run finished on 2026-11-22. The run-by-run record, in Chinese, is
-[`docs/adr/0008-change-acceptance.md`](adr/0008-change-acceptance.md).
+`deepseek-flash`. The last data-eng-bench and DataAgentBench run finished on 2026-11-22, the last
+LiveSQLBench run on 2026-12-06. The run-by-run record, in Chinese, is
+[`docs/adr/0008-change-acceptance.md`](adr/0008-change-acceptance.md) for the first two benchmarks;
+for LiveSQLBench it is in [`.scratch/livesqlbench/`](../.scratch/livesqlbench/),
+[`.scratch/lsb-leaderboard/`](../.scratch/lsb-leaderboard/) and [`HANDOFF.md`](../HANDOFF.md).
 
 ## Summary
 
@@ -14,12 +17,18 @@ and does not show, what it cost, and why the failed tasks failed. Everything was
   ([PR #150](https://github.com/ucbepic/DataAgentBench/pull/150)). Two later rounds of general changes,
   made after looking at this benchmark's results, reached 0.7588 and 0.7639, while the baseline rose
   to 0.7614. They count as a tuned prompt by the leaderboard's definition and are not submitted.
-- **Ablation**: on 30 held-out tasks, no paired difference between configs is significant. The data
+- **LiveSQLBench** Base-Full v1 (600 tasks × 3 runs): 40.7% ± 0.8 (mean and standard deviation of
+  three runs: 39.8 / 41.5 / 40.7) for $29.62, commit `25c83c0`. Run 2 (41.5%) was emailed to the
+  maintainers on 2026-12-06 and is waiting to be listed. On the Base-Lite development set the layers,
+  added one at a time, took the score from 49.9% to 58.4%; only the LiveSQLBench Skill step was
+  significant.
+- **Ablation**: on 30 held-out data-eng-bench tasks, no paired difference between configs is significant. The data
   cannot say which layer helps.
 - **Verifier**: the verifier layer roughly doubled the cost per successful task and did not raise
   accuracy in any measurement, so the recommended config leaves it off.
-- **Cost**: all formal evaluation runs together cost about $106. Development-set iteration before
-  that cost about ¥541.
+- **Cost**: all formal data-eng-bench and DataAgentBench runs together cost about $106.
+  Development-set iteration before that cost about ¥541. LiveSQLBench's Base-Lite steps and
+  Base-Full runs cost about $81.6 more, and its earlier SELECT-only attempt about $20.8.
 - **Failures**: on dbt tasks the largest fixable causes were in the tools and the harness, not in
   the model's reasoning. On DataAgentBench, 23 of the 60 failures in the first run came from the
   questions or the grading scripts, and the grading is lenient enough that listing alternative
@@ -33,8 +42,9 @@ and does not show, what it cost, and why the failed tasks failed. Everything was
 | Machine | one 6-core, 8 GB Linux server with Docker, three data-eng-bench trials at a time; DataAgentBench ran four datasets in parallel |
 | dbt benchmark | data-eng-bench, run in containers through Harbor, graded by the benchmark's scripts |
 | Query benchmark | DataAgentBench, its 54 leaderboard queries on 12 datasets, graded by its `validate.py` scripts, with the benchmark's official hints |
+| SQL benchmark | LiveSQLBench on PostgreSQL: Base-Lite (270 tasks: 180 SELECT, 90 management) as the development set, Base-Full v1 (600 tasks: 411 SELECT, 189 management) as the test set; one PostgreSQL container per task through Harbor, graded by a port of the official evaluator that agreed with it on every Base-Lite gold answer (180/180 SELECT, then 270/270 with management) |
 | Comparison | paired bootstrap over tasks, 95% interval; accuracy is reported ± its standard error, computed by the benchmark's scoring functions |
-| Cost | billed price, read from each run's event log; off-peak hours bill at half the list price. The full data-eng-bench run and the first two full DataAgentBench runs were entirely off-peak; about 16% of the held-out run's event files started at peak |
+| Cost | billed price, read from each run's event log; off-peak hours bill at half the list price. The full data-eng-bench run and the first two full DataAgentBench runs were entirely off-peak; about 16% of the held-out run's event files started at peak. The LiveSQLBench Base-Full run was resumed only off-peak; 1,778 of its 1,802 event files were off-peak |
 
 A trial is one run of one task. Other terms used below:
 
@@ -67,6 +77,19 @@ On DataAgentBench the agent uses the benchmark's tool server, which has no conte
 query tasks have no verifier. The only layer there is Skills, so `no-context` is the "Skills on"
 config and `baseline` is "Skills off".
 
+On LiveSQLBench every leaderboard run used `no-verifiers` with layer files from
+`evals/profiles/layers/lsb/` stacked on it (`--layer`), one per step:
+
+- `sources`: the database is declared as a named data source whose documentation directory
+  (schema, column meanings, the knowledge base of domain definitions) the agent is pointed at.
+- `trial-write`: a `trial_write` tool runs data-changing statements and check queries in a
+  transaction and rolls back. The write credential lives only in a separate service container,
+  never in the agent's container or its sandbox.
+- `skill`: a LiveSQLBench Skill of general rules written from development-set failures, nothing
+  about a specific task or database.
+- `docs-in-prompt`: the documentation directory's full text goes into the system prompt (when the
+  directory is within a 100 KB cap; all 22 Base-Full databases' docs were within it).
+
 ### Splits
 
 data-eng-bench has 103 tasks. They were split before development started:
@@ -81,6 +104,14 @@ comparable with each other.
 
 DataAgentBench has no such split. Its results were not used to change the agent, with two
 exceptions described under [DataAgentBench failures](#dataagentbench-failures).
+
+LiveSQLBench was split twice. The first plan took Base-Lite's 180 SELECT tasks, split by database
+into 60 development and 120 held-out tasks, and ran the held-out set once (see
+[the earlier attempt](#earlier-attempt-select-tasks-only)). For the leaderboard attempt a human
+decided on 2026-11-29 to make all of Base-Lite the development set, so its per-task trajectories,
+including the former held-out 120, could be read; and to make Base-Full v1 the test set, run once
+with the final config and looked at only as aggregate scores. Base-Full and Base-Lite share no
+task, and every database name differs.
 
 ## Ablation
 
@@ -231,6 +262,79 @@ crmarenapro 0.82 → 0.83, googlelocal 1.00 → 0.95, music_brainz_20k 1.00 → 
 Only the 54 leaderboard queries were run. The benchmark clone holds 50 more on five newer datasets
 that the leaderboard does not score.
 
+### LiveSQLBench
+
+Each LiveSQLBench task comes with a PostgreSQL database and its documentation: the schema, the
+meaning of each column, and a knowledge base of domain definitions the question relies on. SELECT
+tasks are graded by running the submitted SQL and the gold SQL and comparing results. Management
+tasks (create tables, views or functions, change data) run the submitted statements on a fresh copy
+of the database, then the task's test cases. Each task scores 1 or 0; the score is the percent of
+tasks right. Base-Full v1 is the leaderboard's default view. The grader is ported from the
+official one and keeps its rules: before comparing, `DISTINCT` and `ROUND(...)` are stripped
+from both queries, rows are compared as tuples (column count and order count, names do not),
+numbers are rounded to two decimals, and row order counts where the task says so.
+
+**Base-Full, the submitted score.** 600 tasks × 3 runs, 1,800 trials, the E4 config below on
+commit `25c83c0`, finished on 2026-12-06. Only aggregate scores were looked at.
+
+| Run | Overall | SELECT (411) | Management (189) |
+|---|---|---|---|
+| 1 | 39.8% | 35.3% | 49.7% |
+| 2 (submitted) | 41.5% | 36.5% | 52.4% |
+| 3 | 40.7% | 36.0% | 50.8% |
+| Mean ± standard deviation | 40.7% ± 0.8 | 35.9% ± 0.6 | 51.0% ± 1.3 |
+
+732 of the 1,800 trials passed; pass@2 is 0.443 and pass@3 0.463. Three trials hit infrastructure
+errors and were rerun. The ± here is the spread of the three runs, not the standard error used
+elsewhere in this report.
+
+The official submission guidelines suggest running at least three times and submitting the best.
+It was decided before the run to submit the best whole run (run *i* is every task's *i*-th trial;
+no per-task picking). Run 2 was exported with `python -m evals lsb-submission`, which scrubs keys
+and server addresses from the trajectories and checks that each exported SQL is identical to the
+trial's own, and was emailed to the maintainers on 2026-12-06 as team "shenghui", method "sh-da".
+It is not listed yet, so the mean, 40.7%, is the number to compare. The verified mode, which
+requires submitting the code, was not applied for.
+
+**Base-Lite, the development set.** The layers were added one at a time, 270 tasks × 3 trials,
+810 trials per step, each step paired task by task with the one before (95% interval).
+
+| Step | Commit | Overall | SELECT | Management | Billed |
+|---|---|---|---|---|---|
+| E0 `sources` | `ce7656f` | 49.9% ± 0.8 (404/810) | 41.7% | 66.3% | $9.74 |
+| E1 + `trial-write` | `ce7656f` | 50.4% ± 0.8 | 41.1% | 68.9% | $10.74 |
+| E2 + `skill` | `ce7656f` | 56.9% ± 0.7 (461/810) | 51.5% | 67.8% | $10.23 |
+| E3 + `docs-in-prompt` | `ce7656f` | 57.8% ± 0.7 (468/810) | 53.0% | 67.4% | $10.40 |
+| E4 + more Skill rules | `25c83c0` | 58.4% ± 0.7 (473/810) | 53.5% | 68.1% | $10.86 |
+
+| Comparison | Overall | SELECT | Management |
+|---|---|---|---|
+| E1 − E0 | +0.5 (−1.9 to +2.8) | −0.6 (−3.5 to +2.4) | +2.6 (−0.7 to +6.3) |
+| E2 − E1 | +6.5 (+3.5 to +9.9), significant | +10.4 (+6.1 to +14.8), significant | −1.1 (−4.8 to +2.2) |
+| E3 − E2 | +0.9 (−1.4 to +3.1) | +1.5 (−1.1 to +4.1) | −0.4 (−4.4 to +3.3) |
+| E4 − E3 | +0.6 (−1.4 to +2.7) | +0.6 (−1.7 to +3.0) | +0.7 (−3.0 to +4.8) |
+
+Only the Skill step is significant, and only on SELECT tasks. For this benchmark a human set the
+rule that a step is kept when its point estimate is higher and no kind of task is clearly worse,
+so `trial-write`, `docs-in-prompt` and the E4 rules stayed in without evidence that they help.
+The E4 rules (6 for SELECT, 2 for management tasks) were written after reading E3's failures. An
+optional E5 (`deepseek-v4-pro`, or voting over several candidates) was skipped by a human decision on
+2026-12-03. Before management tasks were supported, the agent scored about 27% on Base-Lite by the
+leaderboard's measure (about 41% on SELECT, 0 on management).
+
+The drop from 58.4% on Base-Lite to 40.7% on Base-Full is expected in direction: Base-Lite was
+tuned on, and Base-Full uses other databases. No baseline was run on Base-Full, so how much the
+layers add there is not measured.
+
+#### Earlier attempt: SELECT tasks only
+
+Before the leaderboard attempt, the plan was a 2 × 2 ablation (Skills × context tools) on
+Base-Lite's SELECT tasks. The 120 held-out tasks × 3 trials × 4 configs ran on commit `2f90141`
+with no infrastructure errors: `no-verifiers` 35.3%, `baseline` 36.1%, `no-skill` 35.0%,
+`no-context` 37.8%. All three paired intervals cross zero. The 60 development tasks scored
+52.8% ± 1.8 on `no-verifiers` (commit `d2df3ce`, 60 × 3). Why the two differed is under
+[LiveSQLBench failures](#livesqlbench-failures).
+
 ### Postgres and dbt outside the benchmarks
 
 dbt Labs' `jaffle_shop` on a local Postgres, 7 cases in the format of SignalPilot's e2e eval set:
@@ -266,6 +370,22 @@ Cost controls that were in force: every large run needed a human go-ahead with a
 run had a dollar budget that stopped it at 80%; a run that came in more than 20% over its estimate
 stopped for a decision. One batch of the held-out ablation crossed that 20% line ($14.38 against
 $13.80).
+
+LiveSQLBench is counted separately:
+
+| Run | Trials | Billed | Per trial |
+|---|---|---|---|
+| SELECT-only held-out set, 4 configs (`2f90141`) | 1,440 | $18.68 | $0.013 |
+| Development rerun for the diagnosis (`d2df3ce`) | 180 | $2.08 | $0.012 |
+| Base-Lite E0–E4 | 4,050 | $51.97 | $0.013 |
+| Base-Full, 3 runs | 1,800 | $29.62 | $0.016 |
+| **LiveSQLBench total** | | **about $102.4** | |
+
+Smoke runs and single-task checks are not included. The leaderboard attempt's budget was ¥500 and
+was raised to ¥650 (about $89) on 2026-12-03, when the E4 price showed Base-Full would not fit. 32
+minutes into Base-Full the run was stopped: at $0.036 a trial at list price (E4 cost $0.023) it
+would have reached about $63–66 at peak prices. A human then set a $40 stop line, and it was resumed
+only off-peak. It finished at $29.62 billed ($58.42 at list price).
 
 ## Failure attribution
 
@@ -396,6 +516,48 @@ No further round is planned.
 Not checked: the baseline config's drops on the same queries, whose trajectories are only on the
 server; and DEPS_DEV_V1 2, googlelocal 3 and yelp 4, which need the per-trial verdicts to settle.
 
+### LiveSQLBench failures
+
+These readings cover the earlier SELECT-only attempt and the Base-Lite development set; no
+Base-Full task was read. For the first two readings below, subagents read the trajectories, the
+submitted SQL, the outcome and the public documentation, never the gold answers, so most
+classifications are inferences.
+
+**Why the first held-out score was 35%.** The 60 development tasks, rerun 3 times, stayed at
+52.8%, so the development set did not show the symptom. Difficulty mix does not explain it:
+the held-out set had more Challenging tasks (30.0% against 21.7%), but development Challenging
+tasks scored 64.1%, and reweighting the development scores to the held-out mix gives 53.9%.
+Reading the 76 failed trials of 31 development tasks found the process was not the cause: right
+and wrong trials of the same task made about the same number of queries and steps and had no
+more tool errors or timeouts; they differed in how the question and the knowledge base's formulas
+were read. Main classes: ambiguous question 10, unknown 7, ordering and ties 5, rounding and format
+3, wrong ID column 2 (26 of 31 with low confidence). The shared Skill's clearest rule (keep ties in a
+top N) was followed in 16 of 48 trials where it applied, with no visible effect on the score.
+
+After the 2026-11-29 decision made all of Base-Lite the development set, the former held-out
+set's 233 failed trials were read the same way. By database and by difficulty the two sets each
+scored higher on some, and the reading was that the 60 development tasks happened to be easier;
+the real SELECT level was about 41%, which E0 later measured at 41.7%. The largest failure classes
+were ambiguity 43, ordering and ties 39, knowledge-base formula misused 29, unknown 23, wrong ID or
+label column 19 and aggregation grain 18 (141 of 233 with low confidence). The general rules these
+suggested (sort only by the keys asked for, use knowledge-base formulas as written, output only the
+columns asked for, add no unrequested filters, `COALESCE` or `NULLS LAST`) became the
+LiveSQLBench Skill, the one significant step.
+
+**A grader defect.** The official grader strips `DISTINCT` before comparing, including the one
+in `IS DISTINCT FROM`, which turns a valid query into a syntax error. Two development trials of
+one task were scored 0 this way. Whether the same stripping silently changes other answers
+(`COUNT(DISTINCT x)` becoming `COUNT(x)`) was not checked. Our port agrees with the official
+grader, so the defect is in the official scores too; it was kept, and the agent was not taught to
+write around it.
+
+**Gold-side defects.** On Base-Lite, 6 gold answers do not score 1 against themselves (5 return
+empty results, 1 fails to run); the official grader agrees, so they count as 0 for everyone. In
+Base-Full, one management task has no test cases and scores 1 for any answer, as upstream does.
+Reading E3's failures, about 63% of the SELECT failures were judged to come from the gold answers
+rather than the agent; that is the reader's judgment, and whether that reading saw the gold answers
+is not recorded in the ticket (`.scratch/lsb-leaderboard/issues/173-lsb-e4-rules.md`).
+
 ## Limitations
 
 - **One model.** Every number, and the judgment about which layers are worth their cost, may differ
@@ -413,6 +575,14 @@ server; and DEPS_DEV_V1 2, googlelocal 3 and yelp 4, which need the per-trial ve
   value appears anywhere in it, so agnews query 4, trial 3 answered "South America" (correct:
   Africa) and passed because "Africa" appears elsewhere. They plan to fix the validators later and
   keep this submission as is.
+- **LiveSQLBench score.** The submitted 41.5% is the best of three runs; the mean, 40.7%, is the
+  fairer number, and the submission is not listed yet. No baseline was run on Base-Full. The
+  Base-Lite steps were kept on point estimates, not significance, so only the Skill step has
+  evidence behind it. The LiveSQLBench Skill was written for this benchmark (general rules, nothing
+  about a task), and a review noted that a few of its rules, such as using no new aliases in management tasks' outputs,
+  may mainly serve the exact-match grader. The grader's `DISTINCT` stripping, 6 broken gold
+  answers on Base-Lite and one Base-Full task without test cases are in the official scores too.
+  Exporting the three Base-Full runs found 10 trials with no `pred.json` and repaired 1.
 - **Text classification.** Queries that need classification to match a dataset's own labels
   exactly fail, and long classification runs can still fill the context.
 - **Offline checks.** On agnews, some trials tried to download the original labels. The sandbox has
@@ -449,6 +619,9 @@ server; and DEPS_DEV_V1 2, googlelocal 3 and yelp 4, which need the per-trial ve
 | Tool and harness latency audit | [`docs/research/2026-11-05-foundation-latency-audit.md`](research/2026-11-05-foundation-latency-audit.md) |
 | Tickets with review findings and real-run output | [`.scratch/`](../.scratch/) |
 | data-eng-bench trajectories, 309 trials | Harbor Hub, linked from [PR #20](https://github.com/Snowflake-Labs/data-eng-bench/pull/20) |
+| LiveSQLBench decisions, diagnosis (D1, D4) and the leaderboard plan | [`.scratch/livesqlbench/`](../.scratch/livesqlbench/), [`.scratch/lsb-leaderboard/`](../.scratch/lsb-leaderboard/) (tickets 167–173) |
+| LiveSQLBench step and Base-Full results | [`HANDOFF.md`](../HANDOFF.md), sections "LSB 实验结果" and "LSB Full 结果" |
 | DataAgentBench trajectories of the submitted blind run, 270 trials | [release `dab-submission-2026-11-13`](https://github.com/kevinWangSheng/data-agent/releases/tag/dab-submission-2026-11-13) |
 
 Run outputs under `runs/` are not in git; the held-out set's per-task results stay on the server.
+The LiveSQLBench gold answers and submission files are not in git either.
