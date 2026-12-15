@@ -1,14 +1,22 @@
 import {clips} from './clips.mjs';
 
 export const fps = 25;
+export const screenScale = ([,,w,h]) => Math.min(1670/w, 690/h, 2.84);
 export const dbtSteps = ['fail', 'repair', 'pass'];
-export const slackSteps = ['ask', 'propose', 'approve', 'use'];
+// Fraction of each step spent on the action before cutting to its result.
+const slackPairs = [
+  ['ask', 'askAnswer', .38], ['propose', 'pending', .48],
+  ['approve', 'approved', .5], ['use', 'useAnswer', .32],
+];
+export const slackSteps = slackPairs.flatMap(([action,result])=>[action,result]);
 const shot = (id, seconds, chapter) => ({id, frames: Math.round(seconds * fps), chapter});
 const dbt = (seconds) => dbtSteps.map(id => shot(id, seconds, 'dbt 验证闭环'));
-const slack = (seconds) => slackSteps.map((id, i) => ({
-  ...shot(id, seconds, 'Slack 与 Memory'),
-  frames: Math.round((i + 1) * seconds * fps) - Math.round(i * seconds * fps),
-}));
+const slack = (seconds) => slackPairs.flatMap(([action,result,fraction],i) => {
+  const frames = Math.round((i+1)*seconds*fps) - Math.round(i*seconds*fps);
+  const cut = Math.round(frames*fraction);
+  const chapter = 'Slack 与 Memory';
+  return [{id:action,frames:cut,chapter}, {id:result,frames:frames-cut,chapter}];
+});
 const query = (id, seconds) => shot(id, seconds, '对话查数');
 const deploy = (id, seconds) => shot(id, seconds, '部署与设置');
 const evaluate = (id, seconds) => shot(id, seconds, '评测与回放');

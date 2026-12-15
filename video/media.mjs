@@ -2,7 +2,7 @@ import {execFileSync} from 'node:child_process';
 import {readFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {clips} from './clips.mjs';
-import {fps, framesFor} from './edit.mjs';
+import {fps, framesFor, screenScale} from './edit.mjs';
 
 const input = '../runs/video-raw';
 export const probe = file => JSON.parse(execFileSync('ffprobe', [
@@ -14,7 +14,23 @@ function rectangle([x, y, w, h]) {
       x + w > 1920 || y + h > 1080) throw new Error('Invalid 1920 × 1080 rectangle');
 }
 
-export function filters({file, from, to, crop, masks = [], box}, frames) {
+// Each patch copies [source rectangle, destination point, optional vertical flip]
+// from the same masked frame. Split once so later copies never read earlier ones.
+function patchesFilter(patches) {
+  if (!patches.length) return [];
+  const layers = patches.map(([source,[left,top],flip],i) => {
+    const [x,y,w,h] = source;
+    rectangle(source);
+    rectangle([left,top,w,h]);
+    return `[src${i}]crop=${w}:${h}:${x}:${y}${flip==='vflip'?',vflip':''}[part${i}];`+
+      `[base${i}][part${i}]overlay=${left}:${top}:format=rgb`+
+      (i+1<patches.length ? `[base${i+1}];` : '');
+  });
+  const sources = patches.map((_,i)=>`[src${i}]`).join('');
+  return [`split=${patches.length+1}[base0]${sources};`+layers.join('')];
+}
+
+export function filters({file, from, to, crop, masks = [], patches = [], box}, frames) {
   if (!/^[\w.-]+\.(mov|webm|mp4)$/i.test(file) || !Number.isFinite(from) || from < 0 ||
       (to !== undefined && (!Number.isFinite(to) || to <= from))) throw new Error('Invalid recording or range');
   [crop,...masks].forEach(rectangle);
@@ -31,8 +47,11 @@ export function filters({file, from, to, crop, masks = [], box}, frames) {
     ...(to ? ['settb=AVTB', 'setpts=(PTS-STARTPTS)*'+(frames/fps/(to-from)),
       'fps='+fps+':start_time=0:round=near', 'tpad=stop_mode=clone:stop='+frames] : []),
     'scale=1920:1080:flags=lanczos', 'setsar=1', 'format=rgb24',
-    ...blocks.map(([l,t,width,height]) =>
-      'drawbox=x='+l+':y='+t+':w='+width+':h='+height+':color=0x263445@1:t=fill'),
+    ...blocks.map(([l,t,width,height,color='263445']) => {
+      if (!/^[0-9a-f]{6}$/i.test(color)) throw new Error('Expected an opaque RGB mask');
+      return 'drawbox=x='+l+':y='+t+':w='+width+':h='+height+':color=0x'+color+'@1:t=fill';
+    }),
+    ...patchesFilter(patches),
     'crop='+[w,h,x,y].join(':'),
   ].join(',');
 }
@@ -41,7 +60,13 @@ export function prepare(id, dir, source = input) {
   const clip = clips[id];
   if (!clip || clip.ready === false) return;
   const frames = clip.to ? framesFor(id) : 1;
-  const filter = filters(clip, frames);
+  let filter = filters(clip, frames);
+  // Upscale small recorded glyphs once at the settled display size.
+  if (['approve','approved','askAnswer','pending','useAnswer'].includes(id)) {
+    const scale = screenScale(clip.crop);
+    const [,,w,h] = clip.crop;
+    filter += `,scale=${Math.round(w*scale)}:${Math.round(h*scale)}:flags=lanczos,setsar=1`;
+  }
   const path = join(source, clip.file);
   const {format, streams} = probe(path);
   const video = streams.find(s => s.width);

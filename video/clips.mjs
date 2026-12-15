@@ -6,8 +6,21 @@ const settingsTable = [442, 134, 1036, 552]; // End at the divider below skills.
 const evaluation = 'eval-page.webm';
 const dbt = {file: 'dbt-run-verifier-failpass.webm', ready: true};
 
-// Only enable a pickup after checking the source, crop and opaque masks.
-// Rename the approval file here if the recording is a .mov.
+// Each Slack caption stays in place across the cut from action to result.
+const ask = {ready:true, label:'提问查数', caption:'在 *Slack* 提问，拿到客户订单总额排名'};
+const propose = {ready:true, label:'提议口径', file:'slack-memory-propose.webm',
+  caption:'提议*订单总额满 150 算 VIP*，等管理员批准', note:'Slack 约 5 分钟后显示回复，等待已加速'};
+const approve = {ready:true, label:'网页批准', file:'web-memory-approve.webm',
+  caption:'管理员在网页上*批准提议*'};
+const use = {ready:true, label:'新对话复用',
+  caption:'新对话直接沿用口径，*2 个 VIP* 是 Finley 和 Harper'};
+// Sampled on both Memory recordings. Fill at full opacity before reframing.
+const card = 'fbf9f5';
+const madeBy = [1120,248,146,26,card];
+// Keep the composer only. Cover the entire scrolling history, including the
+// unblurred channel settings URL, user IDs and previous replies, before crop.
+const composerMasks = [[0,0,1920,872],[0,872,514,208],[0,1020,1920,60]];
+
 export const clips = {
   // customer_payment_summary, one run from exploration to the verifier grid.
   model: {...dbt, from: 5.2, to: 6.28, crop: [510, 92, 920, 374],
@@ -25,15 +38,38 @@ export const clips = {
   pass: {...dbt, from: 47, crop: [1436, 600, 480, 240], box: [1446, 670, 458, 23],
     caption: '验证器再次核对，*检查通过*', label: '复查通过'},
 
-  ask:     {file: 'slack-ask.mov', ready: false, from: 0, to: 5, crop: [384, 110, 1440, 864], masks: [],
-    caption: '在 *Slack* 提问，直接收到答案', label: '提问查数'},
-  propose: {file: 'slack-memory-propose.mov', ready: false, from: 0, to: 5, crop: [384, 110, 1440, 864], masks: [],
-    caption: '请助手记住“*VIP 客户*”的定义', label: '提议口径'},
-  approve: {file: 'web-memory-approve.webm', ready: false, from: 0, to: 5, crop: [440, 134, 1040, 306],
-    masks: [[0, 0, 1920, 132], [1110, 180, 228, 260]],
-    caption: '管理员在网页上*批准提议*', label: '网页批准'},
-  use:     {file: 'slack-memory-use.mov', ready: false, from: 0, to: 5, crop: [384, 110, 1440, 864], masks: [],
-    caption: '新对话沿用*已批准的口径*', label: '新对话复用'},
+  ask: {...ask, file:'slack-ask.webm', from:4.2, to:6.24,
+    crop:[524,872,478,136], masks:composerMasks},
+  // The translation button overlaps the right edge. Use the same block's
+  // clean lower corner and straight edge over the masked area, well past the text.
+  askAnswer: {...ask, file:'slack-ask-answer.webm', from:3, crop:[1360,210,544,368],
+    patches:[[[1860,456,44,102],[1860,280],'vflip'], [[1860,448,44,58],[1860,382]]],
+    masks:[[0,0,1356,1080],[1356,584,564,496]], box:[1418,345,242,37]},
+  propose: {...propose, from:4.92, to:8.12, crop:[524,872,718,136], masks:composerMasks},
+  pending: {...propose, from:355, crop:[1400,548,500,218],
+    masks:[[0,0,1356,1080],[1356,768,564,312]], box:[1410,736,396,23]},
+
+  // Cut past the transient extra row. Before approval, mask both the run
+  // initiator and the cited Slack author. Afterwards both definitions have authors.
+  approve: {...approve, from:3.28, to:5.28, crop:[466,268,686,180],
+    masks:[madeBy,[567,382,122,19,card],[811,382,122,19,card]], box:[551,403,66,28],
+    // Wrap the recorded line before "on the orders table" at 2.43×.
+    // Move the heading and first line up 20 px, keeping the buttons fixed.
+    patches:[
+      [[466,288,664,70],[466,268]], [[466,358,584,20],[466,338]],
+      [[1050,358,262,20],[486,358]], [[748,338,382,20],[748,358]],
+      [[1432,288,22,90],[1130,268]], [[1432,358,22,90],[1130,358]],
+    ]},
+  approved: {...approve, from:6.4, crop:[466,182,656,218],
+    masks:[madeBy,[1120,297,146,26,card]], box:[584,288,526,44]},
+
+  // The last two recordings have a 1440-wide Slack viewport. The thread
+  // moves left between takes, along with the floating translation button.
+  use: {...use, file:'slack-memory-use.webm', from:74.4, crop:[1078,142,326,54],
+    masks:[[0,0,1076,1080],[1076,202,844,878]]},
+  useAnswer: {...use, file:'slack-memory-use-answer.webm', from:3, crop:[1018,138,412,256],
+    masks:[[0,0,1016,1080],[1016,400,904,680],[1400,244,40,42],[1432,0,488,1080]],
+    patches:[[[1400,315,30,42],[1400,244],'vflip']], box:[1057,299,196,34]},
 
   type: {file: chat, from: 3.22, to: 7.04, crop: [668, 984, 844, 96],
     caption: '按客户统计订单总额，*画一张柱状图*'},
@@ -57,7 +93,7 @@ export const clips = {
     masks: [[0, 270, 1920, 810]], box: [949, 176, 125, 39],
     caption: '演示数据源仅允许*只读访问*'},
   memory: {file: settings, from: 19, crop: [442, 126, 1036, 274],
-    masks: [[0, 0, 1920, 124], [1114, 264, 216, 44]], box: [582, 261, 522, 50],
+    masks: [[0, 0, 1920, 124], [1114, 264, 216, 44, card]], box: [582, 261, 522, 50],
     caption: '在 *Memory* 查看已批准的业务定义'},
 
   eng: {file: evaluation, from: 3, crop: [366, 110, 594, 166],

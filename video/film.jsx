@@ -2,7 +2,7 @@ import React from 'react';
 import {AbsoluteFill, Composition, Img, registerRoot, Sequence, staticFile, useCurrentFrame, useVideoConfig} from 'remotion';
 import {Background, ease, Header, mint, mono, Title} from './brand.jsx';
 import {clips} from './clips.mjs';
-import {dbtSteps, edits, fps, framesFor, length, sample, slackSteps} from './edit.mjs';
+import {dbtSteps, edits, fps, framesFor, length, sample, screenScale, slackSteps} from './edit.mjs';
 
 function Caption({text, fontSize=68}) {
   return <div style={{fontSize, lineHeight:1.3, fontWeight:600, letterSpacing:-.8, whiteSpace:'pre'}}>
@@ -28,19 +28,24 @@ function Screen({id, frames}) {
   const f = useCurrentFrame();
   const clip = clips[id];
   const [, , w, h] = clip.crop;
-  const scale = Math.min(1670/w, 690/h, 2.84);
+  const scale = screenScale(clip.crop);
   const index = clip.to ? sample(f, frames, framesFor(id)) : 1;
   const enter = ease(f,0,14);
+  const slack = slackSteps.includes(id);
   const size = h*scale < 490 && id !== "dab" && id !== "diff" ? 78 : 66;
-  return <AbsoluteFill style={{justifyContent:'center', alignItems:'center', paddingTop:90,
+  return <AbsoluteFill style={{justifyContent:'center', alignItems:'center', paddingTop:slack?232:90,
       gap:h*scale < 490 ? 94 : 55}}>
-    <div style={{opacity:.6+enter*.4,transform:'translateY('+(1-enter)*18+'px)'}}>
-      <Caption text={clip.caption} fontSize={size}/>
+    <div style={slack ? {position:'absolute',top:166} :
+      {opacity:.6+enter*.4,transform:'translateY('+(1-enter)*18+'px)'}}>
+      <Caption text={clip.caption} fontSize={slack?66:size}/>
     </div>
+    {clip.note && <div style={{position:'absolute', top:263, padding:'5px 24px', borderRadius:16,
+      background:'#74f1cf15', border:'2px solid #74f1cf55', color:mint, fontSize:42,
+      fontWeight:600, lineHeight:1.25, whiteSpace:'nowrap'}}>{clip.note}</div>}
     <div style={{
       position:'relative', borderRadius:24, overflow:'hidden', boxShadow:shadow,
       width:Math.round(w*scale), height:Math.round(h*scale),
-      transform:id === 'policy' ? undefined : 'translateY('+(1-enter)*28+'px) scale('+(.976+.024*enter)+')',
+      transform:id === 'policy' || id === 'approved' ? undefined : 'translateY('+(1-enter)*28+'px) scale('+(.976+.024*enter)+')',
     }}>
       <Img src={staticFile(id+'-'+index+'.png')} style={{width:'100%', height:'100%',display:'block'}}/>
       {clip.box && <Highlight clip={clip} frame={f} frames={frames}/>}
