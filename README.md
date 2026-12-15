@@ -14,6 +14,10 @@ step and shows the evaluation results. It is read-only and cannot start a run.
 
 ![Web UI demo: step-by-step run replay with sandbox_exec and dbt_execute panels, plus multi-turn chat with a network toggle](docs/assets/demo.gif)
 
+[![Video (60 s): a question answered with a table and a chart, the dbt verifier loop from FAIL to PASS, Slack and Memory, and the evaluation pages](docs/assets/video-poster.jpg)](https://github.com/kevinWangSheng/data-agent/releases/tag/showcase-video-2026-12)
+
+The 60-second video above is `main.mp4` in the [showcase-video-2026-12 release](https://github.com/kevinWangSheng/data-agent/releases/tag/showcase-video-2026-12).
+
 ## Results
 
 | Benchmark | Score | Runs | API cost | Submission |
@@ -57,6 +61,8 @@ checked, so that is not the argument.)
   (3 questions, 2 dbt changes, 2 direct-write requests that must be refused) passed 7/7 on commit
   `71a5bcc` for $0.14 (`python -m evals jaffle`; details in the
   [evaluation report](docs/report.md#postgres-and-dbt-outside-the-benchmarks)).
+
+<!-- CLIP_URL:clip-4-evals -->
 
 ## Quickstart
 
@@ -149,6 +155,8 @@ production schemas.
 
 To run it on a server with Docker Compose (cloud mode: an admin token, no network by default), see
 [docs/deploy.md](docs/deploy.md).
+
+<!-- CLIP_URL:clip-3-deploy-settings -->
 
 ### Slack
 
@@ -330,6 +338,8 @@ with Memory off. A change is promised to reach only conversations started after 
 Memory off does not remove what an earlier turn of a conversation already read. Details are in
 [docs/setup.md](docs/setup.md#memory工单-175181).
 
+<!-- CLIP_URL:clip-2-slack-memory -->
+
 ### Traces in Langfuse (optional)
 
 Each run can also be exported as a trace to [Langfuse](https://langfuse.com/). The trace shows every
@@ -456,6 +466,8 @@ each can be turned off and measured:
   whether the columns match the contract, null and duplicate keys, and a comparison by key against
   a reference query the verifier writes. Harness hooks decide when it is dispatched and whether the
   main agent may stop.
+
+<!-- CLIP_URL:clip-1-verifier -->
 
 Under the layers, in every config (DataAgentBench runs swap the data tools for the benchmark's
 own):

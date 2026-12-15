@@ -10,6 +10,10 @@
 
 ![Web UI demo: step-by-step run replay with sandbox_exec and dbt_execute panels, plus multi-turn chat with a network toggle](docs/assets/demo.gif)
 
+[![视频（60 秒）：提问后拿到结果表和图表、dbt 验证闭环从 FAIL 到 PASS、Slack 与 Memory、评测页面](docs/assets/video-poster.jpg)](https://github.com/kevinWangSheng/data-agent/releases/tag/showcase-video-2026-12)
+
+上面的 60 秒视频是 [showcase-video-2026-12 release](https://github.com/kevinWangSheng/data-agent/releases/tag/showcase-video-2026-12) 里的 `main.mp4`。
+
 ## 结果
 
 | 榜单 | 分数 | 运行次数 | API 费用 | 提交 |
@@ -26,6 +30,8 @@
 - **DataAgentBench**：开启 Skills 运行，用的是榜单自己的工具服务器（它的数据库工具和一个 Python 沙箱），而不是下文介绍的工具。提交的分数是盲跑结果，跑的时候还没看过任何 DataAgentBench 的结果。之后又做了两轮通用改动，改动前看过这个榜单的失败案例和其他提交的说明，两轮分别得到 0.7588 和 0.7639。按榜单的定义，这两轮属于调过的 prompt，所以只在这里和[评测报告](docs/report.md)中报告，没有提交。费用是提交那份配置的费用。270 条轨迹在 [release](https://github.com/kevinWangSheng/data-agent/releases/tag/dab-submission-2026-11-13) 里。
 - **LiveSQLBench**：只用 `deepseek-flash`，在 commit `25c83c0` 上。配置先在 Base-Lite 上定好（开发集，见[下文](#消融实验说明了什么)），然后在 Base-Full 上跑了 3 次，每次全部 600 个任务；Base-Full 上只看汇总分数。每次运行的任务正确率：总体 39.8 / 41.5 / 40.7，SELECT 35.3 / 36.5 / 36.0，管理题 49.7 / 52.4 / 50.8；均值 40.7% ± 0.8（sd）。最好的一次，第 2 次运行（41.5），于 2026-12-06 以团队 "shenghui"、方法 "sh-da" 提交到榜单；目前还没上榜，所以应该拿均值做比较。费用是 1,800 次 trial 共计 $29.62（每次 trial 约 $0.016，大部分按 DeepSeek 的错峰半价计；按标价约每次 $0.032）。作为参照，2026-11-23 官方榜单的第 4、5 名分别是 42.83 和 41.33（榜单标注为 "Base"，是指 Base-Lite 还是 Base-Full 未经确认）。
 - **你自己的 Postgres 和 dbt 项目**：在 dbt Labs 的 `jaffle_shop` 上配本地 Postgres，7 个用例（3 个问题、2 个 dbt 改动、2 个必须拒绝的直接写库请求）在 commit `71a5bcc` 上 7/7 通过，花费 $0.14（`python -m evals jaffle`；详见[评测报告](docs/report.md#postgres-and-dbt-outside-the-benchmarks)）。
+
+<!-- CLIP_URL:clip-4-evals -->
 
 ## 快速上手
 
@@ -84,6 +90,8 @@ uv run data-agent web --config config.toml   # http://127.0.0.1:8765
 从页面发起的运行默认联网，UI 里有一个开关可以关掉网络。`data-agent web --no-network` 对整个服务器关闭网络：从页面发起的运行、对话和 IM 机器人都拿不到网络，请求联网的请求会被拒绝（HTTP 409；取消勾选开关即可）。联网时，agent 能用 WebSearch 和 WebFetch，它的容器也能访问网络（比如 `pip install` 一个包）。这样它查询过的数据就可能通过它的代码或网络请求离开本机。从页面发起的运行总是使用 Docker 沙箱，dbt 运行只写入它自己的 schema（`da_run_<run id>`），从不写项目的生产 schema。
 
 要用 Docker Compose 在服务器上运行（云端模式：需要管理员 token，默认不联网），见 [docs/deploy.md](docs/deploy.md)。
+
+<!-- CLIP_URL:clip-3-deploy-settings -->
 
 ### Slack
 
@@ -196,6 +204,8 @@ enabled = true
 
 它只作用于服务器发起的对话（Web 对话页面和 Slack），而且只在用 Docker 沙箱时可用：设置 `[sandbox].backend = "local"` 时服务器拒绝启动。单独的 `data-agent run`、Web UI 的单次运行表单、Telegram、Discord 以及所有评测入口都关闭 Memory。改动只承诺作用于改动之后开始的对话；关掉 Memory 不会移除某个对话之前几轮已经读到的内容。详见 [docs/setup.md](docs/setup.md#memory工单-175181)。
 
+<!-- CLIP_URL:clip-2-slack-memory -->
+
 ### 在 Langfuse 里看追踪（可选）
 
 每次运行还可以作为一条 trace 导出到 [Langfuse](https://langfuse.com/)。trace 把每次模型请求（token、费用、首 token 时间）、工具调用和 verifier 子 agent 显示成一棵树。三个变量都要设置；缺任何一个，都不会导出，不会开端口，也不会发请求：
@@ -261,6 +271,8 @@ Langfuse Cloud 和自托管的 Langfuse 只差在 `DATA_AGENT_LANGFUSE_BASE_URL`
 - **Skills。** [`skills/`](skills/) 里的六个 `SKILL.md` 文件描述某类任务该怎么做：探索到什么程度、什么时候开始写、交付前检查什么。dbt 任务加载一个八步的 dbt 工作流，以及配套的编写和调试指南；查询任务加载一个 SQL 工作流。两者都会拿到对应数据库方言的指南。它们改编自 SignalPilot 的插件，之后又根据开发集（专门留出的 30 个榜单任务）上的失败做了修改。产品运行按需加载它们：`skills/` 是本地插件 `data-agent`，系统 prompt 里只放该任务类型的工作流 Skill，其他 Skill 由模型通过 Claude Code 的 Skill 工具去读。你自己的 Skill 目录（`[skills].dirs`）和插件（`[plugins].dirs`）也以同样方式加载（[`docs/setup.md`](docs/setup.md)）。评测会关掉 Skill 工具，并像以前一样预先加载该任务类型的所有 Skill。
 - **上下文工具。** `discover` 返回引用和简短摘要，`hydrate` 展开一个引用，`dictionary_search` 从运行开始时建好的索引里查真实的列值。agent 从来不会被塞进整个 schema。
 - **Verifier。** 在 dbt 运行中，一个只读子 agent 对照任务检查改过的模型。能算出来的事实来自工具，而不是它的判断：运行开始以来改了什么、列是否符合 contract、空值和重复键，以及按键和 verifier 自己写的参考查询做比较。何时派出它、主 agent 能否停止，由 harness 的 hook 决定。
+
+<!-- CLIP_URL:clip-1-verifier -->
 
 在这些层下面，每种配置都有以下部分（DataAgentBench 运行把数据工具换成了榜单自己的）：
 
