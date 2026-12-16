@@ -31,7 +31,7 @@
 - **LiveSQLBench**：只用 `deepseek-flash`，在 commit `25c83c0` 上。配置先在 Base-Lite 上定好（开发集，见[下文](#消融实验说明了什么)），然后在 Base-Full 上跑了 3 次，每次全部 600 个任务；Base-Full 上只看汇总分数。每次运行的任务正确率：总体 39.8 / 41.5 / 40.7，SELECT 35.3 / 36.5 / 36.0，管理题 49.7 / 52.4 / 50.8；均值 40.7% ± 0.8（sd）。最好的一次，第 2 次运行（41.5），于 2026-12-06 以团队 "shenghui"、方法 "sh-da" 提交到榜单；目前还没上榜，所以应该拿均值做比较。费用是 1,800 次 trial 共计 $29.62（每次 trial 约 $0.016，大部分按 DeepSeek 的错峰半价计；按标价约每次 $0.032）。作为参照，2026-11-23 官方榜单的第 4、5 名分别是 42.83 和 41.33（榜单标注为 "Base"，是指 Base-Lite 还是 Base-Full 未经确认）。
 - **你自己的 Postgres 和 dbt 项目**：在 dbt Labs 的 `jaffle_shop` 上配本地 Postgres，7 个用例（3 个问题、2 个 dbt 改动、2 个必须拒绝的直接写库请求）在 commit `71a5bcc` 上 7/7 通过，花费 $0.14（`python -m evals jaffle`；详见[评测报告](docs/report.md#postgres-and-dbt-outside-the-benchmarks)）。
 
-<!-- CLIP_URL:clip-4-evals -->
+https://github.com/user-attachments/assets/32e872e4-cc93-454d-af8f-e36649b6ae9e
 
 ## 快速上手
 
@@ -91,7 +91,7 @@ uv run data-agent web --config config.toml   # http://127.0.0.1:8765
 
 要用 Docker Compose 在服务器上运行（云端模式：需要管理员 token，默认不联网），见 [docs/deploy.md](docs/deploy.md)。
 
-<!-- CLIP_URL:clip-3-deploy-settings -->
+https://github.com/user-attachments/assets/c6967a61-5ecd-4408-aa6f-8506abfef808
 
 ### Slack
 
@@ -204,7 +204,7 @@ enabled = true
 
 它只作用于服务器发起的对话（Web 对话页面和 Slack），而且只在用 Docker 沙箱时可用：设置 `[sandbox].backend = "local"` 时服务器拒绝启动。单独的 `data-agent run`、Web UI 的单次运行表单、Telegram、Discord 以及所有评测入口都关闭 Memory。改动只承诺作用于改动之后开始的对话；关掉 Memory 不会移除某个对话之前几轮已经读到的内容。详见 [docs/setup.md](docs/setup.md#memory工单-175181)。
 
-<!-- CLIP_URL:clip-2-slack-memory -->
+https://github.com/user-attachments/assets/c1e403c9-2d32-4861-93f0-6b09a71001e1
 
 ### 在 Langfuse 里看追踪（可选）
 
@@ -272,7 +272,7 @@ Langfuse Cloud 和自托管的 Langfuse 只差在 `DATA_AGENT_LANGFUSE_BASE_URL`
 - **上下文工具。** `discover` 返回引用和简短摘要，`hydrate` 展开一个引用，`dictionary_search` 从运行开始时建好的索引里查真实的列值。agent 从来不会被塞进整个 schema。
 - **Verifier。** 在 dbt 运行中，一个只读子 agent 对照任务检查改过的模型。能算出来的事实来自工具，而不是它的判断：运行开始以来改了什么、列是否符合 contract、空值和重复键，以及按键和 verifier 自己写的参考查询做比较。何时派出它、主 agent 能否停止，由 harness 的 hook 决定。
 
-<!-- CLIP_URL:clip-1-verifier -->
+https://github.com/user-attachments/assets/18a2d5fe-d88d-4d58-b137-aacefd147289
 
 在这些层下面，每种配置都有以下部分（DataAgentBench 运行把数据工具换成了榜单自己的）：
 

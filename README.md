@@ -62,7 +62,7 @@ checked, so that is not the argument.)
   `71a5bcc` for $0.14 (`python -m evals jaffle`; details in the
   [evaluation report](docs/report.md#postgres-and-dbt-outside-the-benchmarks)).
 
-<!-- CLIP_URL:clip-4-evals -->
+https://github.com/user-attachments/assets/32e872e4-cc93-454d-af8f-e36649b6ae9e
 
 ## Quickstart
 
@@ -156,7 +156,7 @@ production schemas.
 To run it on a server with Docker Compose (cloud mode: an admin token, no network by default), see
 [docs/deploy.md](docs/deploy.md).
 
-<!-- CLIP_URL:clip-3-deploy-settings -->
+https://github.com/user-attachments/assets/c6967a61-5ecd-4408-aa6f-8506abfef808
 
 ### Slack
 
@@ -338,7 +338,7 @@ with Memory off. A change is promised to reach only conversations started after 
 Memory off does not remove what an earlier turn of a conversation already read. Details are in
 [docs/setup.md](docs/setup.md#memory工单-175181).
 
-<!-- CLIP_URL:clip-2-slack-memory -->
+https://github.com/user-attachments/assets/c1e403c9-2d32-4861-93f0-6b09a71001e1
 
 ### Traces in Langfuse (optional)
 
@@ -467,7 +467,7 @@ each can be turned off and measured:
   a reference query the verifier writes. Harness hooks decide when it is dispatched and whether the
   main agent may stop.
 
-<!-- CLIP_URL:clip-1-verifier -->
+https://github.com/user-attachments/assets/18a2d5fe-d88d-4d58-b137-aacefd147289
 
 Under the layers, in every config (DataAgentBench runs swap the data tools for the benchmark's
 own):
