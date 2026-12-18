@@ -6,6 +6,7 @@ a sandbox, the docker backend by default, so the docker calls of a test's own pr
 stand-in (`fake_docker`) unless the test is an integration test.
 """
 
+import os
 import sys
 
 import pytest
@@ -31,3 +32,13 @@ def own_dictionary_cache(
     """Product runs keep value dictionaries under `$XDG_CACHE_HOME` (`agent.dictionary_cache_dir`,
     ticket 144): each test gets its own, so no test reads one another test (or a real run) left."""
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path_factory.mktemp("xdg-cache")))
+
+
+@pytest.fixture(autouse=True)
+def no_egress_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`evals ablate` and `board` set the data-eng-bench egress variables in their own process
+    (`ablate.isolate_deb`, ticket 186): none is set when a test starts, and whatever a test's run
+    set is removed after it."""
+    for name in ("DA_MODEL_HOST", "DA_EGRESS_SIDECAR_CONTEXT"):
+        monkeypatch.setenv(name, os.environ.get(name, ""))  # restored to unset at teardown
+        monkeypatch.delenv(name)

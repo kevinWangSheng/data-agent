@@ -4,8 +4,15 @@
 # from this repo by import path, so run from the repo root (PYTHONPATH=. puts evals/ on the import
 # path) with the DATA_AGENT_* variables set:
 #
+#   DA_MODEL_HOST=<model API hostname> \
+#   DA_EGRESS_SIDECAR_CONTEXT=$(uv run python -c 'from harbor.environments.docker import \
+#     EGRESS_CONTROL_SIDECAR_CONTEXT_PATH as p; print(p)') \
 #   PYTHONPATH=. uv run harbor run --config evals/configs/data-eng-bench-duckdb.data-agent.yaml \
-#     --path <data-eng-bench>/tasks -i dbt-fix-division-by-zero
+#     --path <data-eng-bench>/tasks -i dbt-fix-division-by-zero \
+#     --extra-docker-compose evals/configs/data-eng-bench-egress.compose.yaml
+#
+# The overlay lets the task's network out only to DA_MODEL_HOST (ticket 186); `evals ablate` and
+# `evals board` pass it and set both variables themselves.
 #
 # Another run config (ablations): --ak run_config=baseline. Another model: -m deepseek/<model>.
 

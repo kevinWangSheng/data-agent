@@ -1,0 +1,43 @@
+# data-eng-bench: the agent's network lets out only the model API host (ticket 186).
+#
+# A run-level compose overlay (Harbor's `--extra-docker-compose`); the upstream task files stay as
+# they are. Their `[environment]` network is public and main sets `network_mode`, so Harbor's own
+# egress control (`--allow-agent-host`) never applies to them. Here main joins the namespace of a
+# sidecar built from Harbor's own egress-control sidecar (gost transparent proxy and nftables),
+# started in allowlist mode with the model API host as its only entry. main also drops NET_RAW:
+# with it, a socket marked with SO_MARK bypasses the proxy (.scratch/lsb-resubmit/spec.md 实测 2).
+#
+# Compose fills two variables from the environment of the `harbor` process and refuses to start
+# without them, so no trial runs unisolated:
+#   DA_MODEL_HOST               the model API's hostname (evals ablate/board derive it from
+#                               DATA_AGENT_BASE_URL, else the profile's base_url)
+#   DA_EGRESS_SIDECAR_CONTEXT   Harbor's sidecar build context,
+#                               harbor.environments.docker.EGRESS_CONTROL_SIDECAR_CONTEXT_PATH
+#
+# The 5 tasks with `allow_internet = true` cannot reach hub.getdbt.com here and are expected to
+# fail (docs/setup.md, data-eng-bench).
+
+services:
+  da-egress:
+    build:
+      context: ${DA_EGRESS_SIDECAR_CONTEXT:?set DA_EGRESS_SIDECAR_CONTEXT to Harbor's egress sidecar build context}
+    image: data-agent-egress-sidecar:local
+    entrypoint: ["/opt/egress-sidecar/entrypoint.sh"]
+    init: true
+    environment:
+      EGRESS_CONTROL_INITIAL_NETWORK_MODE: allowlist
+      EGRESS_CONTROL_INITIAL_ALLOWED_HOSTS: ${DA_MODEL_HOST:?set DA_MODEL_HOST to the model API hostname}
+    cap_add: [NET_ADMIN, NET_RAW]
+    # As Harbor's docker-compose-egress-control.yaml: the entrypoint writes this file once the
+    # rules are in place.
+    healthcheck:
+      test: ["CMD", "test", "-f", "/tmp/harbor-docker-egress-control-sidecar.ready"]
+      interval: 1s
+      timeout: 5s
+      retries: 30
+  main:
+    network_mode: service:da-egress
+    cap_drop: [NET_RAW]
+    depends_on:
+      da-egress:
+        condition: service_healthy

@@ -8,7 +8,10 @@
 # with --ae, which Harbor puts into the agent's container (.scratch/livesqlbench/spec.md U6).
 #
 #   PYTHONPATH=. uv run harbor run --config evals/configs/livesqlbench.data-agent.yaml \
-#     --path <generated tasks> -i lsb-<instance_id>
+#     --path <generated tasks> -i lsb-<instance_id> --allow-agent-host <model API hostname>
+#
+# The tasks' network is `no-network` (ticket 185): without --allow-agent-host the agent cannot
+# reach the model. `evals ablate` passes it, the hostname of DATA_AGENT_BASE_URL.
 #
 # `evals ablate --benchmark livesqlbench` runs this config.
 
