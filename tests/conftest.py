@@ -39,6 +39,8 @@ def no_egress_env(monkeypatch: pytest.MonkeyPatch) -> None:
     """`evals ablate` and `board` set the data-eng-bench egress variables in their own process
     (`ablate.isolate_deb`, ticket 186): none is set when a test starts, and whatever a test's run
     set is removed after it."""
-    for name in ("DA_MODEL_HOST", "DA_EGRESS_SIDECAR_CONTEXT"):
+    from evals.ablate import DEB_EGRESS_ENV
+
+    for name in DEB_EGRESS_ENV:
         monkeypatch.setenv(name, os.environ.get(name, ""))  # restored to unset at teardown
         monkeypatch.delenv(name)
