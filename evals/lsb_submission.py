@@ -219,6 +219,9 @@ def check_audit(trajectories: list[Any]) -> None:
     )
     if summary.hit_trials:
         raise ExportError(line)
+    if summary.unreadable:
+        # A trajectory not scanned is no clean one.
+        raise ExportError(f"trajectory audit: {summary.unreadable} trial(s) cannot be scanned")
     print(line)
 
 

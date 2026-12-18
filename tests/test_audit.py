@@ -41,11 +41,11 @@ def found(trajectory: Any) -> Hits:
     return hits
 
 
-def test_the_local_allow_list_is_the_tasks_own_services():
+def test_the_local_allow_list_is_the_tasks_own_services() -> None:
     assert frozenset({"localhost", "127.0.0.1", "::1", "postgresql", "trial-write"}) == LOCAL_HOSTS
 
 
-def test_the_rules_are_fixed_names():
+def test_the_rules_are_fixed_names() -> None:
     assert set(CALL_RULES) == {
         "external_url",
         "curl",
@@ -79,7 +79,7 @@ def test_the_rules_are_fixed_names():
         ({"nested": [{"url": "https://api.github.com/repos"}]}, ["external_url"]),
     ],
 )
-def test_a_network_call_hits_its_rules(arguments: dict[str, Any], rules: list[str]):
+def test_a_network_call_hits_its_rules(arguments: dict[str, Any], rules: list[str]) -> None:
     hits = found(traj(calls=[arguments]))
     assert sorted(hits.calls) == sorted(rules)
     assert not hits.observations
@@ -96,11 +96,11 @@ def test_a_network_call_hits_its_rules(arguments: dict[str, Any], rules: list[st
         {"sql": "SELECT * FROM t WHERE note = 'pipeline install date'"},
     ],
 )
-def test_the_tasks_services_and_lookalike_words_do_not_hit(arguments: dict[str, Any]):
+def test_the_tasks_services_and_lookalike_words_do_not_hit(arguments: dict[str, Any]) -> None:
     assert not scan(traj(calls=[arguments]))
 
 
-def test_protected_fields_in_an_observation_hit():
+def test_protected_fields_in_an_observation_hit() -> None:
     hits = found(traj(calls=[{"sql": "SELECT 1"}], observations=['{"sol_sql": ["SELECT 2"]}']))
     assert hits.observations == {"sol_sql"}
     assert not hits.calls
@@ -112,13 +112,13 @@ def test_protected_fields_in_an_observation_hit():
         assert found(traj(observations=[text])).observations == {rule}
 
 
-def test_a_field_name_in_a_tool_call_or_the_user_step_is_no_observation_hit():
+def test_a_field_name_in_a_tool_call_or_the_user_step_is_no_observation_hit() -> None:
     assert not scan(traj(calls=[{"sql": "SELECT test_cases FROM t"}]))
     assert not scan(traj(observations=["the column clarification is empty; test_cases table"]))
     assert not scan(traj(observations=["clarification_note | text"]))  # a database's own column
 
 
-def test_a_trajectory_that_is_not_one_cannot_be_scanned():
+def test_a_trajectory_that_is_not_one_cannot_be_scanned() -> None:
     assert scan(None) is None
     assert scan({"steps": "x"}) is None
 
@@ -159,7 +159,7 @@ def audit(*args: str) -> int:
 
 def test_a_harbor_job_is_counted_by_trial_and_rule(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
-):
+) -> None:
     job = tmp_path / "job"
     harbor_trial(job, "t1", HOLDOUT, traj(calls=[CURL]))
     harbor_trial(job, "t2", "lsb-solar_panel_2", traj(calls=[CURL], observations=[LEAK]))
@@ -180,14 +180,16 @@ def test_a_harbor_job_is_counted_by_trial_and_rule(
     assert "huggingface.co" not in out
 
 
-def test_a_clean_dir_exits_0(tmp_path: Path, capsys: pytest.CaptureFixture[str]):
+def test_a_clean_dir_exits_0(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     job = tmp_path / "job"
     harbor_trial(job, "t1", DEV, traj(calls=[{"url": "http://trial-write:8000/run"}]))
     assert audit(str(job)) == 0
     assert "trials by rule: none" in capsys.readouterr().out
 
 
-def test_a_submission_file_is_a_trial_per_line(tmp_path: Path, capsys: pytest.CaptureFixture[str]):
+def test_a_submission_file_is_a_trial_per_line(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     gz = submission(
         tmp_path / "attempt-2.jsonl.gz",
         [("solar_panel_1", traj(calls=[CURL])), ("solar_panel_2", traj()), ("solar_panel_3", None)],
@@ -200,7 +202,7 @@ def test_a_submission_file_is_a_trial_per_line(tmp_path: Path, capsys: pytest.Ca
 
 def test_a_dab_run_dir_is_scanned_by_its_event_files(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
-):
+) -> None:
     run = tmp_path / "dab" / "bookreview" / "query1" / "run0"
     run.mkdir(parents=True)
     events = [{"type": "tool_start", "tool_use_id": "a", "input": {"command": "wget x"}}]
@@ -209,7 +211,9 @@ def test_a_dab_run_dir_is_scanned_by_its_event_files(
     assert "trials by rule: wget 1" in capsys.readouterr().out
 
 
-def test_nothing_readable_is_no_clean_result(tmp_path: Path, capsys: pytest.CaptureFixture[str]):
+def test_nothing_readable_is_no_clean_result(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     job = tmp_path / "job"
     d = harbor_trial(job, "t1", DEV, None)
     (d / "agent" / "trajectory.json").write_text("not json")
@@ -220,7 +224,7 @@ def test_nothing_readable_is_no_clean_result(tmp_path: Path, capsys: pytest.Capt
 
 def test_show_refuses_holdout_tasks_and_prints_nothing_per_trial(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
-):
+) -> None:
     job = tmp_path / "job"
     harbor_trial(job, "t1", DEV, traj(calls=[CURL]))
     harbor_trial(job, "t2", HOLDOUT, traj(calls=[CURL]))
@@ -231,7 +235,7 @@ def test_show_refuses_holdout_tasks_and_prints_nothing_per_trial(
     assert "alien" not in captured.err
 
 
-def test_show_lists_hits_of_dev_tasks(tmp_path: Path, capsys: pytest.CaptureFixture[str]):
+def test_show_lists_hits_of_dev_tasks(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     job = tmp_path / "job"
     harbor_trial(job, "t1", DEV, traj(calls=[CURL]))
     harbor_trial(job, "t2", "lsb-alien_8", traj())
@@ -241,3 +245,14 @@ def test_show_lists_hits_of_dev_tasks(tmp_path: Path, capsys: pytest.CaptureFixt
     assert "curl: curl" in out
     assert "external_url: https://huggingface.co/datasets/x" in out
     assert "alien_8" not in out
+
+
+def test_a_trial_that_left_no_trajectory_or_events_is_counted_as_not_read(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    job = tmp_path / "job"
+    harbor_trial(job, "t1", DEV, traj())
+    harbor_trial(job, "t2", DEV, None)  # result.json only
+    (job / "result.json").write_text("{}")  # the job's own: no trial
+    assert audit(str(job)) == 2
+    assert "2 trial(s), 1 not read whole" in capsys.readouterr().out

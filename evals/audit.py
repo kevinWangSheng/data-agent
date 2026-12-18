@@ -18,7 +18,8 @@ Two kinds of hits, by fixed rules (`CALL_RULES`, `OBSERVATION_RULES`), never by 
 
 A PATH is a submission `.jsonl.gz` (a line per trial, its `agent_trajectory`) or a directory,
 walked whole: a Harbor trial is a directory with `agent/trajectory.json` or `agent/events/*.jsonl`
-(both are scanned), a DAB run a directory with `events.jsonl`, and every `.jsonl.gz` under it is a
+(both are scanned) or a `result.json` with a `task_name` (a trial that left neither is counted
+as not read), a DAB run a directory with `events.jsonl`, and every `.jsonl.gz` under it is a
 submission. Event files are scanned by their `tool_start` inputs and `tool_end` contents.
 
 The output names no task: the input may be the test set (ADR-0004). It gives the number of trials,
@@ -41,7 +42,7 @@ from pathlib import Path
 from typing import Any
 
 from evals.atif import result_text
-from evals.harbor import task_id
+from evals.harbor import events_in, task_id
 from evals.livesqlbench import TASK_PREFIX
 from evals.walk import walk_files
 
@@ -244,7 +245,7 @@ def harbor_unit(trial_dir: Path) -> Unit:
             parts.append(scan(json.loads(trajectory.read_text(encoding="utf-8"))))
         except (OSError, ValueError):
             parts.append(None)
-    parts += [scan_events(p) for p in sorted((trial_dir / "agent" / "events").glob("*.jsonl"))]
+    parts += [scan_events(p) for p in events_in(trial_dir)]
     return merged(str(trial_dir), harbor_task(trial_dir), parts)
 
 
@@ -279,6 +280,9 @@ def collect(path: Path) -> tuple[list[Unit], int]:
             harbor.add(f.parent.parent)
         elif f.suffix == ".jsonl" and f.parent.name == "events" and f.parent.parent.name == "agent":
             harbor.add(f.parent.parent.parent)
+        elif f.name == "result.json" and harbor_task(f.parent) is not None:
+            # A trial with no trajectory or event file is still a trial: not read, not clean.
+            harbor.add(f.parent)
         elif f.name == "events.jsonl":
             units.append(dab_unit(f))
     units += [harbor_unit(d) for d in sorted(harbor)]
@@ -294,7 +298,7 @@ class Summary:
     hit_trials: int = 0  # trials with any hit
     by_rule: Counter[str] = field(default_factory=Counter[str])
 
-    def add(self, hits: Hits | None, complete: bool = True) -> None:
+    def add(self, hits: Hits | None, complete: bool) -> None:
         self.trials += 1
         if hits is None or not complete:
             self.unreadable += 1
@@ -322,7 +326,8 @@ def summarize(trajectories: Iterable[Any]) -> Summary:
     """The counts over ATIF trajectories (as `lsb-submission` checks its rows)."""
     summary = Summary()
     for trajectory in trajectories:
-        summary.add(scan(trajectory))
+        hits = scan(trajectory)
+        summary.add(hits, hits is not None)
     return summary
 
 

@@ -138,7 +138,7 @@ def by_id(rows: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
     return {r["instance_id"]: r for r in rows}
 
 
-def test_attempt_1_is_one_line_per_task_with_the_four_fields(tmp_path: Path):
+def test_attempt_1_is_one_line_per_task_with_the_four_fields(tmp_path: Path) -> None:
     out = tmp_path / "submission"
     assert export(make_job(tmp_path), out, "--no-credential-check") == 0
     assert sorted(p.name for p in out.iterdir()) == [f"attempt-{i}.jsonl.gz" for i in (1, 2, 3)]
@@ -156,7 +156,7 @@ def test_attempt_1_is_one_line_per_task_with_the_four_fields(tmp_path: Path):
     }
 
 
-def test_attempt_i_is_each_tasks_i_th_valid_trial_by_started_at(tmp_path: Path):
+def test_attempt_i_is_each_tasks_i_th_valid_trial_by_started_at(tmp_path: Path) -> None:
     out = tmp_path / "submission"
     assert export(make_job(tmp_path), out, "--no-credential-check") == 0
     second, third = by_id(read(out, 2)), by_id(read(out, 3))
@@ -167,7 +167,7 @@ def test_attempt_i_is_each_tasks_i_th_valid_trial_by_started_at(tmp_path: Path):
     assert third["beta_M_2"]["pred_sqls"] == [sql(MGMT_TASK, 3), "COMMIT"]
 
 
-def test_cost_is_the_listed_cost_summed_over_the_trials_event_files(tmp_path: Path):
+def test_cost_is_the_listed_cost_summed_over_the_trials_event_files(tmp_path: Path) -> None:
     """Listed (the results' `cost_usd`), not billed: this off-peak run is billed half of it."""
     job = make_job(tmp_path)
     out = tmp_path / "submission"
@@ -181,7 +181,7 @@ def test_cost_is_the_listed_cost_summed_over_the_trials_event_files(tmp_path: Pa
 
 def test_a_cost_unequal_to_the_trajectory_total_fails_with_counts_only(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
-):
+) -> None:
     # As the Harbor adapter writes it: the trajectory has the last event file's last result only.
     job = make_job(tmp_path, {(QUERY_TASK, 2): {"total_cost": 0.03}})
     out = tmp_path / "submission"
@@ -193,14 +193,14 @@ def test_a_cost_unequal_to_the_trajectory_total_fails_with_counts_only(
     assert "alpha" not in captured.out + captured.err
 
 
-def test_a_cost_within_a_millionth_of_the_trajectory_total_passes(tmp_path: Path):
+def test_a_cost_within_a_millionth_of_the_trajectory_total_passes(tmp_path: Path) -> None:
     job = make_job(tmp_path, {(QUERY_TASK, 2): {"total_cost": 0.06 + 5e-7}})
     assert export(job, tmp_path / "submission", "--no-credential-check") == 0
 
 
 def test_a_trajectory_without_a_total_cost_fails(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
-):
+) -> None:
     no_total = {"schema_version": "ATIF-v1.4", "steps": [], "final_metrics": None}
     job = make_job(tmp_path, {(MGMT_TASK, 3): {"trajectory": no_total}})
     out = tmp_path / "submission"
@@ -211,7 +211,7 @@ def test_a_trajectory_without_a_total_cost_fails(
 
 def test_a_task_with_too_few_valid_trials_fails_with_counts_only(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
-):
+) -> None:
     job = tmp_path / "job"
     job.mkdir()
     for n in (1, 2, 3):
@@ -226,7 +226,7 @@ def test_a_task_with_too_few_valid_trials_fails_with_counts_only(
     assert "beta" not in captured.out + captured.err
 
 
-def test_the_command_has_no_option_to_pick_trials_per_task():
+def test_the_command_has_no_option_to_pick_trials_per_task() -> None:
     commands = next(
         a
         for a in build_parser()._actions
@@ -246,7 +246,7 @@ def test_the_command_has_no_option_to_pick_trials_per_task():
     }
 
 
-def test_the_trajectory_is_scrubbed_and_pred_sqls_kept(tmp_path: Path):
+def test_the_trajectory_is_scrubbed_and_pred_sqls_kept(tmp_path: Path) -> None:
     leaky = {
         "steps": [
             {"message": f"key {FAKE_KEY} at 203.0.113.7, files in {HOME}/data-agent/runs/x"},
@@ -265,7 +265,7 @@ def test_the_trajectory_is_scrubbed_and_pred_sqls_kept(tmp_path: Path):
 
 def test_a_trajectory_scrub_cannot_clean_fails_and_leaves_no_output(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
-):
+) -> None:
     foreign = {"steps": [{"message": "log at /home/build-box-9/jobs/x"}]}
     job = make_job(tmp_path, {(MGMT_TASK, 2): {"trajectory": foreign}})
     out = tmp_path / "submission"
@@ -279,7 +279,7 @@ def test_a_trajectory_scrub_cannot_clean_fails_and_leaves_no_output(
 
 def test_scrub_changing_pred_sqls_fails_with_a_line_count_only(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
-):
+) -> None:
     literal = "SELECT * FROM hosts WHERE ip = '198.51.100.23'"
     job = make_job(tmp_path, {(QUERY_TASK, 3): {"pred": [literal]}})
     out = tmp_path / "submission"
@@ -293,7 +293,7 @@ def test_scrub_changing_pred_sqls_fails_with_a_line_count_only(
 
 def test_categories_come_from_diagnostics_else_the_task_ids_m(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
-):
+) -> None:
     assert export(make_job(tmp_path), tmp_path / "submission", "--no-credential-check") == 0
     out = capsys.readouterr().out
     # The management task has no diagnostics: 3 trials by `_M_`; the query task's say Query.
@@ -306,7 +306,7 @@ def test_categories_come_from_diagnostics_else_the_task_ids_m(
 
 def test_a_diagnostics_category_wins_over_the_task_id(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
-):
+) -> None:
     over = {"category": "Query"}
     job = make_job(tmp_path, {(MGMT_TASK, n): over for n in (1, 2, 3)})
     assert export(job, tmp_path / "submission", "--no-credential-check") == 0
@@ -317,7 +317,7 @@ def test_a_diagnostics_category_wins_over_the_task_id(
 
 def test_without_gold_answers_the_export_succeeds_and_scores_say_not_scored(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
-):
+) -> None:
     missing = {"reward": 0.0, "diagnostics": {"gold_answer": "missing"}}
     overrides = {(task, n): missing for task in (QUERY_TASK, MGMT_TASK) for n in (1, 2, 3)}
     out = tmp_path / "submission"
@@ -329,7 +329,7 @@ def test_without_gold_answers_the_export_succeeds_and_scores_say_not_scored(
     assert "mean of attempts" not in printed
 
 
-def test_no_credential_and_no_opt_out_fails(tmp_path: Path):
+def test_no_credential_and_no_opt_out_fails(tmp_path: Path) -> None:
     out = tmp_path / "submission"
     assert export(make_job(tmp_path), out) != 0
     assert not out.exists()
@@ -337,14 +337,14 @@ def test_no_credential_and_no_opt_out_fails(tmp_path: Path):
 
 def test_the_opt_out_says_the_credential_check_was_skipped(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
-):
+) -> None:
     assert export(make_job(tmp_path), tmp_path / "submission", "--no-credential-check") == 0
     assert "口令检查已跳过" in capsys.readouterr().out
 
 
 def test_a_credential_in_the_export_fails(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-):
+) -> None:
     password = "Plain-Writer-Pass-42"
     monkeypatch.setenv("LSB_PG_WRITE_PASSWORD", password)
     leaky = {"steps": [{"message": f"connected with {password}"}]}
@@ -359,7 +359,7 @@ def test_a_credential_in_the_export_fails(
 
 def test_a_set_credential_absent_from_the_export_passes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-):
+) -> None:
     monkeypatch.setenv("LSB_PG_WRITE_PASSWORD", "Plain-Writer-Pass-42")
     assert export(make_job(tmp_path), tmp_path / "submission") == 0
     assert "口令检查已跳过" not in capsys.readouterr().out
@@ -367,7 +367,7 @@ def test_a_set_credential_absent_from_the_export_passes(
 
 def test_the_output_holds_counts_sizes_and_scores_only(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
-):
+) -> None:
     assert export(make_job(tmp_path), tmp_path / "submission", "--no-credential-check") == 0
     captured = capsys.readouterr()
     printed = captured.out + captured.err
@@ -381,7 +381,7 @@ def test_the_output_holds_counts_sizes_and_scores_only(
     assert "1 infrastructure-error trial(s) left out" in printed
 
 
-def test_an_existing_out_dir_is_refused(tmp_path: Path):
+def test_an_existing_out_dir_is_refused(tmp_path: Path) -> None:
     out = tmp_path / "submission"
     out.mkdir()
     assert export(make_job(tmp_path), out, "--no-credential-check") != 0
@@ -390,7 +390,7 @@ def test_an_existing_out_dir_is_refused(tmp_path: Path):
 
 def test_an_undecodable_event_file_fails_with_a_count_and_no_path(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
-):
+) -> None:
     job = make_job(tmp_path)
     events_dir = job / f"{MGMT_TASK}__2" / "agent" / "events"
     (events_dir / "run-20261129T000000Z-y.jsonl").write_bytes(b"\xff\xfe not utf-8\n")
@@ -403,7 +403,7 @@ def test_an_undecodable_event_file_fails_with_a_count_and_no_path(
     assert "beta" not in captured.out + captured.err
 
 
-def test_attempts_order_by_start_time_not_by_its_text(tmp_path: Path):
+def test_attempts_order_by_start_time_not_by_its_text(tmp_path: Path) -> None:
     """10:30+02:00 is 08:30 UTC, before 09:00Z, though it sorts after it as text."""
     job = tmp_path / "job"
     job.mkdir()
@@ -425,7 +425,7 @@ def test_attempts_order_by_start_time_not_by_its_text(tmp_path: Path):
 )
 def test_a_trajectory_audit_hit_fails_with_counts_only_and_no_output(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], call: dict[str, Any], observation: str
-):
+) -> None:
     hit = {
         "schema_version": "ATIF-v1.4",
         "steps": [
@@ -452,8 +452,19 @@ def test_a_trajectory_audit_hit_fails_with_counts_only_and_no_output(
 
 def test_a_clean_export_says_the_audit_found_nothing(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
-):
+) -> None:
     local = {"steps": [{"tool_calls": [{"arguments": {"url": "http://trial-write:8000/run"}}]}]}
     job = make_job(tmp_path, {(MGMT_TASK, 1): {"trajectory": local}})
     assert export(job, tmp_path / "submission", "--no-credential-check") == 0
     assert "trajectory audit: 0 of 6 trial(s) hit" in capsys.readouterr().out
+
+
+def test_a_trajectory_the_audit_cannot_scan_fails(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    damaged = {"steps": "damaged"}  # the fixture adds a matching total_cost_usd
+    job = make_job(tmp_path, {(QUERY_TASK, 1): {"trajectory": damaged}})
+    out = tmp_path / "submission"
+    assert export(job, out, "--no-credential-check") != 0
+    assert not out.exists()
+    assert "trajectory audit: 1 trial(s) cannot be scanned" in capsys.readouterr().err
