@@ -1,10 +1,10 @@
 # 187 — 提交导出：成本按标价计，加轨迹审计
 
-Status: ready-for-agent
+Status: in-progress
 Blocked by: —
 Spec: ../spec.md
-Claimed by: —
-Branch: —
+Claimed by: claude (worktree 187-submission-cost-and-audit)
+Branch: worktree-187-submission-cost-and-audit
 
 ## Goal
 

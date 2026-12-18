@@ -1,10 +1,10 @@
 # 185 — LSB 任务网络隔离：只放行模型 API
 
-Status: ready-for-agent
+Status: done
 Blocked by: —
 Spec: ../spec.md
-Claimed by: —
-Branch: —
+Claimed by: claude-opus-5-5 (worktree 185-lsb-egress-isolation)
+Branch: worktree-185-lsb-egress-isolation
 
 ## Goal
 
@@ -51,10 +51,63 @@ Status `ready-for-human`；Comment 写明试了什么、哪里失败、分支名
 
 ## Ledger
 
-- Attempts: 0
-- Review rounds: 0
-- Model spend: $0 (data-agent model calls only, read from run event files; Claude Code / Codex subscription usage is not recorded)
-- Outcome: —
+- Attempts: 1
+- Review rounds: 1
+- Model spend: $0
+- Outcome: implemented; server probe passed; resume checked on the server
 - Human review minutes: —
 
 ## Comments
+
+- Commits: 224f9e4 (implementation), 4fcaa18 (review fixes).
+- make check (after 4fcaa18): basedpyright 0 errors; pytest 4871 passed, 3 skipped; web 538 passed.
+  tests/test_lsb_egress.py: 14 passed.
+- Server probe ($0, probe agent with no model; files in server runs/egress-185/):
+  - Generator: lsb-alien_1 written by a copy of evals/livesqlbench.py at 224f9e4 (that file is
+    unchanged in 4fcaa18), gold_answer=false, into a temporary directory.
+  - Against the official task, only environment/docker-compose.yaml and task.toml differ
+    (tests/task_payload.json differs only because the probe task has no answers).
+  - Command: da-remote exec -- bash -c 'set -a && . ~/.config/data-agent/livesqlbench.env && set +a && cd runs/egress-185 && MODEL_HOST=api.deepseek.com PYTHONPATH=.:../.. uv run --no-sync harbor run --config probe.yaml --path tasks -i lsb-alien_1 -o jobs --job-name probe -y --allow-agent-host api.deepseek.com'
+    exit 0, 1m46s, reward 0.0 (1 trial), no exception.
+  - setup phase: huggingface.co, github.com, api.github.com, raw.githubusercontent.com all BLOCKED
+    (SSL UNEXPECTED_EOF).
+  - agent phase: the same four BLOCKED; "model host HTTPERROR(reached) 401".
+  - SO_MARK -> huggingface.co / github.com: PermissionError [Errno 1]. CapEff 00000000a80405fb
+    (NET_RAW bit absent).
+  - postgresql and trial-write both resolve, TCP OK; "pg reader OK, tables: 11";
+    "trial-write POST /trial -> ok".
+  - sidecar `network-policy show`: "mode: controlled egress", allowlist holds only the model host.
+  - verifier: reward.txt = 0, diagnostics outcome "no_gold_answer", pred_json "ok".
+  - job config.json: agents extra_allowed_hosts [["<model host>"]].
+- Resume (spec 实测 7, now checked): on the same job I removed result.json and ran `harbor job resume -p jobs/probe`
+  (same env): exit 0; the new trial again has public hosts BLOCKED, model host 401, SO_MARK
+  PermissionError, both services resolve, sidecar allowlist = model host only, reward.txt = 0.
+  Cause in the code: resume reloads config.json (harbor/cli/jobs.py `resume`,
+  `JobConfig.model_validate_json`), and AgentConfig.extra_allowed_hosts is always serialized
+  (harbor/models/trial/config.py:125). So the resume command needs no flag; a unit test checks
+  the JobConfig round trip.
+- Reviews: da-review main: "No actionable regressions". eng:code-review main (Standards + Spec
+  subagents): no blocking findings. Both reviewed 224f9e4 only.
+  Fixed in 4fcaa18: job_model parses the YAML with yaml.safe_load instead of a regex; tests reuse
+  test_eval_ablate's autouse fixtures instead of a copy; tests use model names taken from the
+  profile, not hardcoded DeepSeek names; return annotations; BASE_URL_ENV imported.
+  Not fixed, with reasons:
+  - model_host repeats ProfileModels.load's fold: that module imports Harbor at top level and
+    ablate keeps Harbor imports lazy; both call the same load_effective_config.
+  - model_host is called twice (an early exit-2 preflight, then in harbor_run_args): it keeps
+    harbor_run_args self-contained for the smoke run and the job; the cost is one TOML read.
+  - `--ae` takes precedence over the host environment in Harbor's _get_env: ablate never passes
+    --ae, so this cannot happen today.
+  - A layer file setting [models]: no layer file does today; the ticket asks for the base profile.
+  - The `profiles=` keyword argument exists only for tests: it keeps them off the real profile.
+- Known follow-ups (out of Authority):
+  - The manual `harbor run` example in the header of evals/configs/livesqlbench.data-agent.yaml
+    now needs `--allow-agent-host <host>`, or the agent cannot reach the model.
+  - Tasks generated, and jobs created, before this change have no isolation: regenerate the tasks
+    (da-remote benchmarks) and use a new --out.
+  - lsb-single-shot calls the model from the host (its config header), so the change does not
+    affect it.
+  - The management task (lsb-alien_M_1) has not been probed with this generator; 189's trial is
+    its first check.
+- 主会话（2026-12-18）：push，PR #191；CI 绿；Codex GitHub app（手动 `@codex review`）在 4fcaa18 上无意见（has_any_findings=false）。squash 合并为 8a8b3cb，PR 状态 MERGED。
+- 已知后续：`evals/configs/livesqlbench.data-agent.yaml` 头部的手动 harbor run 示例缺 `--allow-agent-host`，并入 186 验收。
