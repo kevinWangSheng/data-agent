@@ -10,6 +10,7 @@ from evals import (
     ablate,
     accept,
     attribute,
+    audit,
     board,
     dab,
     dab_score,
@@ -155,6 +156,7 @@ def build_parser() -> argparse.ArgumentParser:
         livesqlbench_parity,
         lsb_single_shot,
         lsb_submission,
+        audit,
     )
     for module in modules:
         module.add_parser(commands)
