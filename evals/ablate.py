@@ -639,9 +639,14 @@ def fill_wheels(images: set[str]) -> None:
 
 
 def job_model(benchmark: str) -> str | None:
-    """The `model_name` of the benchmark's job config, Harbor's model when no `-m` is given."""
-    found = re.search(r"^\s*model_name:\s*(\S+)", JOB_CONFIGS[benchmark].read_text(), re.MULTILINE)
-    return found.group(1) if found else None
+    """The first agent's `model_name` in the benchmark's job config, Harbor's model when no `-m`
+    is given."""
+    import yaml  # a Harbor dependency, as evals.board reads it
+
+    config: dict[str, Any] = yaml.safe_load(JOB_CONFIGS[benchmark].read_text()) or {}
+    agents: list[dict[str, Any]] = config.get("agents") or [{}]
+    found = agents[0].get("model_name")
+    return found if isinstance(found, str) else None
 
 
 def model_host(

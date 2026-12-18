@@ -155,7 +155,9 @@ def harbor_args(**kwargs: Any) -> list[str]:
     return ablate.harbor_run_args(namespace(), Path("jobs"), "no-verifiers", ["lsb-a"], 3, **kwargs)
 
 
-def test_without_layers_harbor_run_and_the_hash_are_as_before(monkeypatch: pytest.MonkeyPatch):
+def test_without_layers_harbor_run_and_the_hash_are_as_before(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     monkeypatch.setenv("DATA_AGENT_BASE_URL", "https://models.example.test/anthropic")
     assert harbor_args() == [
         *("run", "--config", str(ablate.JOB_CONFIGS["livesqlbench"]), "--path", "tasks"),
