@@ -91,15 +91,16 @@ import shutil
 import subprocess
 import sys
 import tomllib
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from contextlib import redirect_stderr, redirect_stdout
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from data_agent.agent import git_commit, skill_version
-from data_agent.config import EffectiveConfig, load_effective_config
+from data_agent.config import BASE_URL_ENV, MODEL_ENV, EffectiveConfig, load_effective_config
 from data_agent.run_config import (
     LAYER_NAMES,
     PROFILES_DIR,
@@ -637,6 +638,47 @@ def fill_wheels(images: set[str]) -> None:
         print(f"wheels: {line}", flush=True)
 
 
+def job_model(benchmark: str) -> str | None:
+    """The `model_name` of the benchmark's job config, Harbor's model when no `-m` is given."""
+    found = re.search(r"^\s*model_name:\s*(\S+)", JOB_CONFIGS[benchmark].read_text(), re.MULTILINE)
+    return found.group(1) if found else None
+
+
+def model_host(
+    benchmark: str,
+    model: str | None,
+    environ: Mapping[str, str],
+    *,
+    profiles: Path = PROFILES_DIR,
+) -> str:
+    """The hostname of the model API a trial of `benchmark` calls, the one host Harbor lets out of
+    a LiveSQLBench task's network (`--allow-agent-host`, ticket 185). The trial's endpoint as the
+    adapter folds it in (evals.lsb_single_shot_agent `ProfileModels.load`): `DATA_AGENT_BASE_URL`
+    when `environ` sets it, else the base config's `[models.<main>].base_url`, the main model being
+    Harbor's (`model`, else the job config's; its name after the provider, as Harbor parses it).
+    Stop (exit 2) without a hostname: a run is never let out to the public network instead."""
+    fold: dict[str, str] = {}
+    if environ.get(BASE_URL_ENV):
+        fold[BASE_URL_ENV] = environ[BASE_URL_ENV]
+    if name := model or job_model(benchmark):
+        fold[MODEL_ENV] = name.split("/", 1)[-1]
+    path = profiles / f"{benchmark}.toml"
+    try:
+        config = load_effective_config([path], fold, {})
+        models: dict[str, Any] = config.value("models") or {}
+        url = (models.get(str(config.value("roles.main"))) or {}).get("base_url")
+    except (OSError, ValueError) as exc:
+        raise Stop(f"cannot read the model's endpoint from {path}: {exc}") from exc
+    # The URL itself is not printed: it may carry a credential.
+    host = urlsplit(url).hostname if isinstance(url, str) else None
+    if not host:
+        raise Stop(
+            f"no model API hostname to let out of the tasks' network: set {BASE_URL_ENV}, or "
+            f"the main model's base_url in {path}; without one no trial runs"
+        )
+    return host
+
+
 def harbor_run_args(
     args: argparse.Namespace,
     jobs: Path,
@@ -663,6 +705,14 @@ def harbor_run_args(
         # `_confirm_host_env_access`) and aborts without a TTY, as under `da-remote start`. `-y`
         # also skips `--diff` and hub-sharing prompts, neither of which a run here uses.
         *(("-y",) if args.benchmark == LSB_BENCHMARK else ()),
+        # The task's network lets out only this host (`[environment] network_mode = "no-network"`,
+        # evals.livesqlbench; ticket 185). A `harbor job resume` keeps it: the job's config.json
+        # holds it as each agent's `extra_allowed_hosts`.
+        *(
+            ("--allow-agent-host", model_host(args.benchmark, args.model, os.environ))
+            if args.benchmark == LSB_BENCHMARK
+            else ()
+        ),
     ]
 
 
@@ -1137,6 +1187,12 @@ def run(args: argparse.Namespace) -> int:
     except ValueError as exc:
         print(f"ablate: {exc}", file=sys.stderr)
         return 2
+    if args.benchmark == LSB_BENCHMARK:
+        try:  # before anything is written: harbor_run_args asks for it again
+            model_host(args.benchmark, args.model, os.environ)
+        except Stop as exc:
+            print(f"ablate: {exc}", file=sys.stderr)
+            return exc.code
     try:
         manifest = json.loads(args.manifest.read_text())
         tasks = benchmark_tasks(manifest, args.split, args.benchmark)

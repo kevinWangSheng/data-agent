@@ -121,6 +121,12 @@ TRIAL_SERVICE = "trial-write"
 TRIAL_PORT = 8080
 TRIAL_URL = f"http://{TRIAL_SERVICE}:{TRIAL_PORT}"
 TRIAL_SCRIPT = "/opt/livesqlbench/trial_write_service.py"
+# Harbor 0.24's egress-control sidecar (harbor/environments/docker/docker.py
+# `_EGRESS_CONTROL_SERVICE_NAME`; tests/test_lsb_egress.py holds them equal). With
+# `network_mode = "no-network"` Harbor starts it and puts every service in its network namespace,
+# letting out only the run's `--allow-agent-host` (ticket 185); in that namespace the services'
+# own names no longer resolve, so the task gives them to the sidecar as aliases.
+EGRESS_SIDECAR = "harbor-docker-egress-control-sidecar"
 # Upstream adapter.py `_write_task_toml`: agent 1800 s, verifier 1200 s, 2 CPUs, 4 GB, 20 GB.
 AGENT_TIMEOUT_SEC = 1800.0
 VERIFIER_TIMEOUT_SEC = 1200.0
@@ -274,6 +280,10 @@ def task_toml(record: Mapping[str, Any], gold: bool, source: str = SOURCE) -> st
         f"timeout_sec = {AGENT_TIMEOUT_SEC}",
         "",
         "[environment]",
+        "# No network but the database, the trial-write service and the model API's host,",
+        "# which `evals ablate` lets out with `harbor run --allow-agent-host` (ticket 185).",
+        "# Set here, not under [agent], so the agent's setup and the verifier are offline too.",
+        'network_mode = "no-network"',
         "build_timeout_sec = 1200.0",
         f"docker_image = {toml_string(main_image())}",
         "cpus = 2",
@@ -306,6 +316,9 @@ def compose(db: str) -> str:
         "services:\n"
         "  main:\n"
         "    pull_policy: never\n"
+        # Without NET_RAW a socket cannot set SO_MARK, which would let it past the egress
+        # sidecar's proxy (ticket 185, spec 实测 2).
+        "    cap_drop: [NET_RAW]\n"
         "    depends_on:\n"
         f"      {DB_SERVICE}:\n"
         "        condition: service_healthy\n"
@@ -347,6 +360,12 @@ def compose(db: str) -> str:
         "      interval: 2s\n"
         "      timeout: 5s\n"
         "      retries: 30\n"
+        # Harbor defines this service (`network_mode = "no-network"`); the task adds only the
+        # names main and the verifier reach the other services by (ticket 185).
+        f"  {EGRESS_SIDECAR}:\n"
+        "    networks:\n"
+        "      default:\n"
+        f"        aliases: [{DB_SERVICE}, {TRIAL_SERVICE}]\n"
     )
 
 
