@@ -1,10 +1,10 @@
 # 190 — 轨迹审计：模型服务端工具（搜索、抓取）算命中
 
-Status: ready-for-agent
+Status: ready-for-human
 Blocked by: —
 Spec: ../spec.md
-Claimed by: —
-Branch: —
+Claimed by: claude (worktree 190-audit-server-tools)
+Branch: worktree-190-audit-server-tools（无提交）
 
 ## Goal
 
@@ -51,3 +51,10 @@ Status `ready-for-human`；Comment 写明试了什么、哪里失败、分支名
 - Human review minutes: —
 
 ## Comments
+
+### 2026-12-18 主会话：工单 agent 停在 stop condition（抄自其最终回复）
+
+- 事件文件和 ATIF 轨迹都不记录服务端工具块和 usage 里的 server_tool_use：`result` 事件只有 token 与成本字段；`evals/harbor_agent.py:546-610` 只从事件文件生成轨迹。所以 Context 1 里"189 中出现 0 次"不能当作没用过的证据。
+- 要补记录需改 `src/data_agent/agent.py`（`record_message` 加 ServerToolUse/ServerToolResult 分支、`result_fields` 写 usage）和 `evals/atif.py`，超出本工单 Authority。
+- 另一缺口：以工具名 WebSearch/WebFetch、只带 query 的调用，现有规则都不命中（`scan`、`scan_events` 都返回 False）。评测已禁用这两个工具，属于审计缺口。
+- 主会话补证（同日）：本地监听器截获评测方式运行（无 --network）发给模型端点的请求，tools 里没有任何服务端工具（没有带 `type` 的条目，全文无 web_search/web_fetch）；加 --network 时只多出客户端的 WebFetch、WebSearch。模型没有声明的服务端工具就调用不了（API 语义，DeepSeek 兼容端点照此行为是推断，未实测）。产物在会话 scratchpad `websrv/`。
