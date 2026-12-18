@@ -264,3 +264,10 @@ def test_a_malformed_call_or_observation_is_still_read_whole() -> None:
     result_as_text = {"steps": [{"observation": {"results": "sol_sql: [...]"}}]}
     assert found(result_as_text).observations == {"sol_sql"}
     assert scan({"steps": ["not a step"]}) is None
+
+
+def test_the_fixture_job_counts_each_trial_once(capsys: pytest.CaptureFixture[str]) -> None:
+    """tests/fixtures/harbor_job: 21 trials with `agent/events.jsonl`, none a DAB run."""
+    job = Path(__file__).parent / "fixtures" / "harbor_job"
+    audit(str(job))
+    assert "21 trial(s), 0 not read whole" in capsys.readouterr().out

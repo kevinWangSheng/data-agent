@@ -17,7 +17,8 @@ Two kinds of hits, by fixed rules (`CALL_RULES`, `OBSERVATION_RULES`), never by 
   public file was not re-read for this list (`未确认` beyond the docstring).
 
 A PATH is a submission `.jsonl.gz` (a line per trial, its `agent_trajectory`) or a directory,
-walked whole: a Harbor trial is a directory with `agent/trajectory.json` or `agent/events/*.jsonl`
+walked whole: a Harbor trial is a directory with `agent/trajectory.json`, `agent/events/*.jsonl`
+or `agent/events.jsonl`
 (both are scanned) or a `result.json` with a `task_name` (a trial that left neither is counted
 as not read), a DAB run a directory with `events.jsonl`, and every `.jsonl.gz` under it is a
 submission. Event files are scanned by their `tool_start` inputs and `tool_end` contents.
@@ -241,7 +242,8 @@ def harbor_unit(trial_dir: Path) -> Unit:
             parts.append(scan(json.loads(trajectory.read_text(encoding="utf-8"))))
         except (OSError, ValueError):
             parts.append(None)
-    parts += [scan_events(p) for p in events_in(trial_dir)]
+    older = trial_dir / "agent" / "events.jsonl"
+    parts += [scan_events(p) for p in [*events_in(trial_dir), older] if p.is_file()]
     return merged(str(trial_dir), harbor_task(trial_dir), parts)
 
 
@@ -279,6 +281,9 @@ def collect(path: Path) -> tuple[list[Unit], int]:
         elif f.name == "result.json" and harbor_task(f.parent) is not None:
             # A trial with no trajectory or event file is still a trial: not read, not clean.
             harbor.add(f.parent)
+        elif f.name == "events.jsonl" and f.parent.name == "agent":
+            # An older Harbor layout (tests/fixtures/harbor_job): the trial's, not a DAB run.
+            harbor.add(f.parent.parent)
         elif f.name == "events.jsonl":
             units.append(dab_unit(f))
     units += [harbor_unit(d) for d in sorted(harbor)]
