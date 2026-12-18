@@ -1,6 +1,6 @@
 # 187 — 提交导出：成本按标价计，加轨迹审计
 
-Status: in-review
+Status: done
 Blocked by: —
 Spec: ../spec.md
 Claimed by: claude (worktree 187-submission-cost-and-audit)
@@ -116,3 +116,4 @@ Status `ready-for-human`；Comment 写明试了什么、哪里失败、分支名
     - attempt-2: 600 trials, 0 not read whole; tool-call hits 41, observation hits 32.
     - attempt-3: 600 trials, 0 not read whole; tool-call hits 29, observation hits 26.
   - The one confirming `da-review main`: "No actionable bugs were identified." Codex could not run the tests in its read-only sandbox (it couldn't create temp files), so its review is code-reading only.
+- 主会话（2026-12-18）：ffa1842 上 CI 绿；Codex GitHub app 提了 2 条新意见（P2），都只在独立 CLI 里，不涉及 lsb-submission 的导出检查，按退回时的约定记为已知限制、不再修：(1) `scan_events`：可读事件文件里夹一行非对象 JSON 会被跳过，不算没读全；(2) `collect`：没有 trajectory 和事件、且 result.json 坏掉的 Harbor trial 会从计数里消失。两种情况都要求文件被人为损坏，我们的流水线不会产出这样的文件。188 的扫描在汇总里同时报告 trial 数，并和预期 trial 数对照，以此兜底。squash 合并为 12e45c1，PR #192 状态 MERGED。

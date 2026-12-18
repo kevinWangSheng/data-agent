@@ -1,10 +1,10 @@
 # 188 — 扫描已提交的成绩
 
-Status: ready-for-agent
+Status: in-progress
 Blocked by: 187
 Spec: ../spec.md
-Claimed by: —
-Branch: —
+Claimed by: orchestrator subagent (opus)
+Branch: — (main checkout, no code changes)
 
 ## Goal
 

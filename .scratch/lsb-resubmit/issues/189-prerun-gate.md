@@ -1,10 +1,10 @@
 # 189 — 跑前关卡：Base-Lite 隔离试跑，然后请人批全量
 
-Status: ready-for-agent
+Status: in-progress
 Blocked by: 185, 187
 Spec: ../spec.md
-Claimed by: —
-Branch: —
+Claimed by: orchestrator subagent (opus)
+Branch: — (main checkout, no code changes)
 
 ## Goal
 
