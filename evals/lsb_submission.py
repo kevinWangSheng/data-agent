@@ -1,13 +1,17 @@
 """`lsb-submission --job DIR --out DIR`: LiveSQLBench's official submission from a Harbor job
 (ticket 172): one gzipped JSONL per attempt, `attempt-<i>.jsonl.gz`, a line per task with
-`instance_id`, `pred_sqls`, `agent_trajectory` and `cost` (USD, billed).
+`instance_id`, `pred_sqls`, `agent_trajectory` and `cost` (USD, listed: the provider's API prices,
+as the official submission guide asks; ticket 187).
 
 Attempt i is a fixed set of trials: each task's i-th valid trial by `started_at` (infrastructure
 errors are no trials, `evals.report.is_infra_error`). A task with other than 3 valid trials fails
-the export; nothing picks a trial per task. The files are scrubbed (`evals.scrub`), the scrubbed
-`pred_sqls` and `instance_id` must equal the source's, and the write credential must not occur in
-them; any failure leaves no output. Only counts, byte sizes and aggregate scores are printed: the
-job may be the test set (ADR-0004).
+the export; nothing picks a trial per task. Each row's `cost` must equal its trajectory's
+`final_metrics.total_cost_usd` within `COST_TOLERANCE`, and a trial without that total fails
+too. Before any file is written the trajectories are audited (`evals.audit`); any hit (external
+network use, a protected answer field) fails the export. The files are scrubbed (`evals.scrub`),
+the scrubbed `pred_sqls` and `instance_id` must equal the source's, and the write credential must
+not occur in them; any failure leaves no output. Only counts, byte sizes and aggregate scores are
+printed: the job may be the test set (ADR-0004).
 """
 
 import argparse
@@ -26,7 +30,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
-from evals import scrub
+from evals import audit, scrub
 from evals.harbor import Trial, event_files, load_trials
 from evals.livesqlbench import MANAGEMENT, QUERY, TASK_PREFIX
 from evals.livesqlbench_verifier import read_prediction
@@ -38,6 +42,7 @@ CREDENTIAL_ENV = "LSB_PG_WRITE_PASSWORD"
 FILE_STEM = "attempt"
 SKIPPED_CREDENTIAL = "口令检查已跳过"
 NOT_SCORED = "未判分"
+COST_TOLERANCE = 1e-6
 
 
 class ExportError(Exception):
@@ -107,8 +112,15 @@ def attempts(trials: list[Trial]) -> tuple[list[list[Trial]], int]:
 
 
 def cost(trial: Trial) -> Decimal:
-    """The trial's billed cost: `billed` of each of its event files (evals.spend), summed."""
-    return sum((file_spend(path).billed for path in event_files(trial)), Decimal(0))
+    """The trial's listed cost: `listed` of each of its event files (evals.spend), summed."""
+    return sum((file_spend(path).listed for path in event_files(trial)), Decimal(0))
+
+
+def trajectory_cost(agent_trajectory: Any) -> float | None:
+    """The trajectory's `final_metrics.total_cost_usd`; None when there is no such number."""
+    metrics = agent_trajectory.get("final_metrics") if isinstance(agent_trajectory, dict) else None
+    total = metrics.get("total_cost_usd") if isinstance(metrics, dict) else None  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
+    return float(total) if isinstance(total, int | float) and not isinstance(total, bool) else None  # pyright: ignore[reportUnknownArgumentType]
 
 
 def trajectory(trial: Trial) -> Any:
@@ -132,6 +144,9 @@ def row(trial: Trial, counts: Counter[str]) -> dict[str, Any]:
     except (SpendUnknown, OSError, ValueError):  # ValueError: an undecodable file
         counts["cost_unknown"] += 1
         usd = Decimal(0)
+    total = trajectory_cost(agent_trajectory)
+    if total is None or abs(float(usd) - total) > COST_TOLERANCE:
+        counts["cost_mismatch"] += 1
     return {
         "instance_id": trial.task.removeprefix(TASK_PREFIX),
         "pred_sqls": sqls,
@@ -193,20 +208,40 @@ def gzip_file(src: Path, dst: Path) -> None:
         shutil.copyfileobj(f_in, f_out)
 
 
+def check_audit(trajectories: list[Any]) -> None:
+    """`evals.audit` on the rows' trajectories, before anything is written: any hit (external
+    network use, a protected answer field) fails the export. Counts only."""
+    summary = audit.summarize(trajectories)
+    line = (
+        f"trajectory audit: {summary.hit_trials} of {summary.trials} trial(s) hit "
+        f"(tool call {summary.call_trials}, observation {summary.observation_trials}); "
+        f"by rule: {summary.rules()}"
+    )
+    if summary.hit_trials:
+        raise ExportError(line)
+    print(line)
+
+
 def write_attempts(
     groups: list[list[Trial]], stage: Path, args: argparse.Namespace, counts: Counter[str]
 ) -> None:
     """Write, scrub, check and compress every attempt's file in `stage`; only the `.jsonl.gz`
     files are left there."""
-    expected: dict[Path, list[dict[str, Any]]] = {}
-    for i, group in enumerate(groups, start=1):
-        rows = [row(t, counts) for t in group]
-        path = stage / f"{FILE_STEM}-{i}.jsonl"
-        text = "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows)
-        path.write_text(text, encoding="utf-8")
-        expected[path] = rows
+    rows = [[row(t, counts) for t in group] for group in groups]
     if counts["cost_unknown"]:
         raise ExportError(f"{counts['cost_unknown']} trial(s) have an unreadable event file")
+    if counts["cost_mismatch"]:
+        raise ExportError(
+            f"{counts['cost_mismatch']} trial(s) have a cost unequal to their trajectory's "
+            f"total_cost_usd (or none), tolerance {COST_TOLERANCE:g}"
+        )
+    check_audit([r["agent_trajectory"] for group in rows for r in group])
+    expected: dict[Path, list[dict[str, Any]]] = {}
+    for i, group_rows in enumerate(rows, start=1):
+        path = stage / f"{FILE_STEM}-{i}.jsonl"
+        text = "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in group_rows)
+        path.write_text(text, encoding="utf-8")
+        expected[path] = group_rows
     run_scrub(stage, args)
     for path, rows in expected.items():
         if differ := check_scrubbed(path, rows):

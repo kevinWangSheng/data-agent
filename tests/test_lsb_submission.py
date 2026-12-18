@@ -4,14 +4,12 @@ trials, one trial without pred.json, one task with an extra infrastructure-error
 import argparse
 import gzip
 import json
-from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from evals.__main__ import build_parser, main
-from evals.spend import file_spend
 
 QUERY_TASK = "lsb-alpha_1"
 MGMT_TASK = "lsb-beta_M_2"
@@ -50,7 +48,11 @@ def trial(
     category: str | None = None,
     diagnostics: dict[str, Any] | None = None,
     event_costs: tuple[list[float], ...] = ([0.02],),
+    total_cost: float | None = None,
 ) -> Path:
+    """A trial directory. Its trajectory's `final_metrics.total_cost_usd` is `total_cost`, by
+    default the listed cost of all its event files; a given trajectory with a `final_metrics` key
+    keeps its own."""
     d = job / name
     (d / "agent" / "events").mkdir(parents=True)
     result: dict[str, Any] = {
@@ -67,6 +69,10 @@ def trial(
             json.dumps({"instance_id": task, "predicted_sql": pred})
         )
     traj = trajectory if trajectory is not None else {"schema_version": "ATIF-v1.4", "steps": []}
+    if isinstance(traj, dict) and "final_metrics" not in traj:
+        listed = sum(c for costs in event_costs for c in costs)
+        total = listed if total_cost is None else total_cost
+        traj = {**traj, "final_metrics": {"total_cost_usd": total}}
     (d / "agent" / "trajectory.json").write_text(json.dumps(traj))
     for i, costs in enumerate(event_costs):
         (d / "agent" / "events" / f"run-2026112{i}T000000Z-x.jsonl").write_text(events(costs))
@@ -143,7 +149,11 @@ def test_attempt_1_is_one_line_per_task_with_the_four_fields(tmp_path: Path):
     assert set(first) == {"alpha_1", "beta_M_2"}
     assert first["alpha_1"]["pred_sqls"] == [sql(QUERY_TASK, 1)]
     assert first["beta_M_2"]["pred_sqls"] == [sql(MGMT_TASK, 1), "COMMIT"]
-    assert first["alpha_1"]["agent_trajectory"] == {"schema_version": "ATIF-v1.4", "steps": []}
+    assert first["alpha_1"]["agent_trajectory"] == {
+        "schema_version": "ATIF-v1.4",
+        "steps": [],
+        "final_metrics": {"total_cost_usd": 0.06},
+    }
 
 
 def test_attempt_i_is_each_tasks_i_th_valid_trial_by_started_at(tmp_path: Path):
@@ -157,15 +167,46 @@ def test_attempt_i_is_each_tasks_i_th_valid_trial_by_started_at(tmp_path: Path):
     assert third["beta_M_2"]["pred_sqls"] == [sql(MGMT_TASK, 3), "COMMIT"]
 
 
-def test_cost_is_the_billed_cost_summed_over_the_trials_event_files(tmp_path: Path):
+def test_cost_is_the_listed_cost_summed_over_the_trials_event_files(tmp_path: Path):
+    """Listed (the results' `cost_usd`), not billed: this off-peak run is billed half of it."""
     job = make_job(tmp_path)
     out = tmp_path / "submission"
     assert export(job, out, "--no-credential-check") == 0
     files = sorted((job / f"{QUERY_TASK}__c" / "agent" / "events").glob("*.jsonl"))
     assert len(files) == 2
-    want = sum((file_spend(f).billed for f in files), Decimal(0))
-    assert want == Decimal("0.03")  # half of the listed 0.06
-    assert by_id(read(out, 1))["alpha_1"]["cost"] == pytest.approx(float(want))
+    row = by_id(read(out, 1))["alpha_1"]
+    assert row["cost"] == pytest.approx(0.06)  # 0.02 + 0.01 + 0.03
+    assert row["cost"] == pytest.approx(row["agent_trajectory"]["final_metrics"]["total_cost_usd"])
+
+
+def test_a_cost_unequal_to_the_trajectory_total_fails_with_counts_only(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+):
+    # As the Harbor adapter writes it: the trajectory has the last event file's last result only.
+    job = make_job(tmp_path, {(QUERY_TASK, 2): {"total_cost": 0.03}})
+    out = tmp_path / "submission"
+    assert export(job, out, "--no-credential-check") != 0
+    assert not out.exists()
+    assert list(tmp_path.iterdir()) == [job]
+    captured = capsys.readouterr()
+    assert "1 trial(s) have a cost unequal to their trajectory's total_cost_usd" in captured.err
+    assert "alpha" not in captured.out + captured.err
+
+
+def test_a_cost_within_a_millionth_of_the_trajectory_total_passes(tmp_path: Path):
+    job = make_job(tmp_path, {(QUERY_TASK, 2): {"total_cost": 0.06 + 5e-7}})
+    assert export(job, tmp_path / "submission", "--no-credential-check") == 0
+
+
+def test_a_trajectory_without_a_total_cost_fails(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+):
+    no_total = {"schema_version": "ATIF-v1.4", "steps": [], "final_metrics": None}
+    job = make_job(tmp_path, {(MGMT_TASK, 3): {"trajectory": no_total}})
+    out = tmp_path / "submission"
+    assert export(job, out, "--no-credential-check") != 0
+    assert not out.exists()
+    assert "1 trial(s) have a cost unequal" in capsys.readouterr().err
 
 
 def test_a_task_with_too_few_valid_trials_fails_with_counts_only(
@@ -373,3 +414,46 @@ def test_attempts_order_by_start_time_not_by_its_text(tmp_path: Path):
     assert export(job, out, "--no-credential-check") == 0
     assert read(out, 1)[0]["pred_sqls"] == [sql(QUERY_TASK, 2)]
     assert read(out, 2)[0]["pred_sqls"] == [sql(QUERY_TASK, 1)]
+
+
+@pytest.mark.parametrize(
+    ("call", "observation"),
+    [
+        ({"command": "curl -sL https://huggingface.co/datasets/birdsql/x"}, "ok"),
+        ({"sql": "SELECT 1"}, '{"sol_sql": ["SELECT 2"]}'),
+    ],
+)
+def test_a_trajectory_audit_hit_fails_with_counts_only_and_no_output(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], call: dict[str, Any], observation: str
+):
+    hit = {
+        "schema_version": "ATIF-v1.4",
+        "steps": [
+            {
+                "step_id": 1,
+                "source": "agent",
+                "message": "",
+                "tool_calls": [{"tool_call_id": "c", "function_name": "x", "arguments": call}],
+                "observation": {"results": [{"source_call_id": "c", "content": observation}]},
+            }
+        ],
+    }
+    job = make_job(tmp_path, {(MGMT_TASK, 2): {"trajectory": hit}})
+    out = tmp_path / "submission"
+    assert export(job, out, "--no-credential-check") != 0
+    assert not out.exists()
+    assert list(tmp_path.iterdir()) == [job]
+    captured = capsys.readouterr()
+    assert "trajectory audit: 1 of 6 trial(s) hit" in captured.err
+    printed = captured.out + captured.err
+    assert "beta" not in printed
+    assert "huggingface.co" not in printed
+
+
+def test_a_clean_export_says_the_audit_found_nothing(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+):
+    local = {"steps": [{"tool_calls": [{"arguments": {"url": "http://trial-write:8000/run"}}]}]}
+    job = make_job(tmp_path, {(MGMT_TASK, 1): {"trajectory": local}})
+    assert export(job, tmp_path / "submission", "--no-credential-check") == 0
+    assert "trajectory audit: 0 of 6 trial(s) hit" in capsys.readouterr().out
