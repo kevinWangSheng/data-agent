@@ -1,6 +1,6 @@
 # 187 — 提交导出：成本按标价计，加轨迹审计
 
-Status: ready-for-agent
+Status: in-review
 Blocked by: —
 Spec: ../spec.md
 Claimed by: claude (worktree 187-submission-cost-and-audit)
@@ -53,8 +53,8 @@ Status `ready-for-human`；Comment 写明试了什么、哪里失败、分支名
 
 ## Ledger
 
-- Attempts: 1
-- Review rounds: 2 (plus a final review with 2 open findings)
+- Attempts: 2 (return round 1)
+- Review rounds: 2 + 1 confirming da-review after the return
 - Model spend: $0
 - Outcome: implemented; 2 review findings open → ready-for-human
 
@@ -103,3 +103,16 @@ Status `ready-for-human`；Comment 写明试了什么、哪里失败、分支名
   (a) `evals/audit.py` `scan_events`：空文件或只有非对象 JSON 的事件文件返回 `scan_texts([], [])`，算干净且读全。188 扫 DAB 时，空的 `events.jsonl` 会被当成干净的 trial。没有读到任何 tool_start/tool_end/对象事件时，应算作“没读全”（None）。
   (b) `submission_units`：空 `.jsonl.gz`（没有非空行）不产出任何 Unit；在目录审计里，`collect` 不把它计入 missed，于是可能 exit 0。应产出一个“没读全”的 Unit，或计入 missed。
   两条各配一个修复前会失败的测试；`make check`；只跑一次 da-review 确认这两条已修。之后再有新意见，只要不涉及 lsb-submission 的导出检查，就记成已知限制，不再修。在原分支 worktree-187-submission-cost-and-audit 上提交，不 push。
+- Return round 1 (commit ffa1842, branch worktree-187-submission-cost-and-audit, not pushed):
+  - (a) `evals/audit.py` `scan_events`: returns None (not read whole) when the file holds no event object, i.e. it is empty or holds only non-object JSON. Test: `tests/test_audit.py::test_an_event_file_with_no_event_objects_is_not_read_whole` (4 cases: "", blank lines, `[1, 2]`, `"text"`/`42`). All failed before the fix.
+  - (b) `submission_units`: a `.jsonl.gz` with no non-empty line yields one Unit with hits None, complete False, so a directory audit exits 2. Test: `test_an_empty_submission_file_in_a_dir_is_not_a_clean_result`. Failed before the fix (exit 0).
+  - `make check`:
+    - ruff: All checks passed.
+    - basedpyright: 0 errors.
+    - pytest: 4900 passed, 3 skipped, 1 failed. The failure was `tests/test_lsb_trial_write.py::test_prepare_needs_the_trial_password`, an SSL EOF on a network fetch in a file this branch doesn't touch, the same flake as the first round. Rerunning that file gave 46 passed.
+    - make stopped there, so the web steps were run by hand: typecheck passed, test gave 41 files / 538 tests passed.
+  - Real audit, read-only, counts only. `uv run python -m evals audit-trajectories runs/lsb-full/submission/attempt-{1,2,3}.jsonl.gz` → exit 1, counts unchanged from before:
+    - attempt-1: 600 trials, 0 not read whole; tool-call hits 30, observation hits 25.
+    - attempt-2: 600 trials, 0 not read whole; tool-call hits 41, observation hits 32.
+    - attempt-3: 600 trials, 0 not read whole; tool-call hits 29, observation hits 26.
+  - The one confirming `da-review main`: "No actionable bugs were identified." Codex could not run the tests in its read-only sandbox (it couldn't create temp files), so its review is code-reading only.
