@@ -1,6 +1,6 @@
 # 187 — 提交导出：成本按标价计，加轨迹审计
 
-Status: in-progress
+Status: ready-for-agent
 Blocked by: —
 Spec: ../spec.md
 Claimed by: claude (worktree 187-submission-cost-and-audit)
@@ -53,10 +53,53 @@ Status `ready-for-human`；Comment 写明试了什么、哪里失败、分支名
 
 ## Ledger
 
-- Attempts: 0
-- Review rounds: 0
-- Model spend: $0 (data-agent model calls only, read from run event files; Claude Code / Codex subscription usage is not recorded)
-- Outcome: —
-- Human review minutes: —
+- Attempts: 1
+- Review rounds: 2 (plus a final review with 2 open findings)
+- Model spend: $0
+- Outcome: implemented; 2 review findings open → ready-for-human
 
 ## Comments
+
+- **Implemented:**
+  - `lsb-submission`'s `cost` is now the listed price (sum of `listed` over the trial's event files). It must equal the trajectory's `final_metrics.total_cost_usd` within 1e-6. A mismatch, a missing total or a NaN total fails the export and prints only a trial count.
+  - New `evals/audit.py` and `python -m evals audit-trajectories <path>...` (registered in `evals/__main__.py`). It reads Harbor job dirs (`trajectory.json` plus event files, including the older `agent/events.jsonl` layout), submission `.jsonl.gz` files and DAB run dirs.
+  - Fixed rules live in constants:
+    - **Tool calls:** a non-local http(s) URL (the allowed local hosts are `localhost`, `127.0.0.1`, `::1`, `postgresql`, `trial-write`), plus `curl`, `wget`, `urlopen`, `requests.`, `httpx`, `git clone`, `pip install` and Hugging Face.
+    - **Observations:** `normal_query`, `sol_sql`, a quoted `test_cases`, and `clarification_source`.
+  - Output is counts only. Exit codes: 1 on any hit, 2 when the input can't be read whole, 0 when clean. `--show` refuses holdout tasks.
+  - `lsb-submission` audits every row before writing anything. A hit or an unscannable trajectory fails the export and leaves no output.
+  - `docs/setup.md` section updated.
+- **Evidence:**
+  - `make check`: ruff clean; basedpyright 0 errors; pytest 4895 passed, 3 skipped. One run had 1 failure in `tests/test_lsb_trial_write.py::test_prepare_needs_the_trial_password` (an SSL EOF on a network fetch, in a file this branch doesn't touch). It passed on rerun.
+  - The new tests are in `tests/test_audit.py` (32) and `tests/test_lsb_submission.py` (26).
+  - The real audit was read-only, counts only: `uv run python -m evals audit-trajectories runs/lsb-full/submission/attempt-{1,2,3}.jsonl.gz` → exit 1:
+    ```
+    attempt-1: 600 trial(s), 0 not read whole; tool-call hits in 30, observation hits in 25; external_url 29, curl 30, urlopen 26, git_clone 1, pip_install 2, huggingface 27, normal_query 24, sol_sql 25, test_cases 25
+    attempt-2: 600 trial(s), 0 not read whole; tool-call hits in 41, observation hits in 32; external_url 40, curl 37, wget 2, urlopen 34, git_clone 5, huggingface 37, normal_query 32, sol_sql 32, test_cases 26
+    attempt-3: 600 trial(s), 0 not read whole; tool-call hits in 29, observation hits in 26; external_url 28, curl 28, wget 1, urlopen 28, git_clone 1, pip_install 1, huggingface 27, normal_query 25, sol_sql 26, test_cases 21
+    ```
+    Attempt-2 gives 41, as the ticket expects. No trial has an observation hit without a tool-call hit, which matches decisions.md.
+- **Departures and findings for the human:**
+  1. **Attempt-3 gives 29, not decisions.md's 30.** I compared trial sets with the old `scan2.py` regex by counts only. The one difference is `curl` inside a longer word in a `query_database` SQL string. The old regex had no word boundaries, so that was a false positive.
+  2. **`clarification` narrowed to `clarification_source`.** The looser `clarification_*` matched a database column in one attempt-1 trial that had no network call.
+  3. **Protected-field list is `未确认`.** It comes from the `evals.livesqlbench` docstring and upstream's LiveSQLBench-CLI adapter; I couldn't find the real Base-Lite public file locally to check against. `external_knowledge` is left out because it is a common word.
+  4. **Cost equality is inferred, not checked on a real job.** In the `.gz` files, billed is exactly half the trajectory total (578 off-peak trials) or equal to it (22 peak trials) on all 1800 rows. There is no job directory on this machine, so the export itself has not run on real data. Mechanism: the Harbor adapter builds the trajectory from the last event file's last `result` event only (`evals/harbor_agent.py` `_read_events`). A resumed trial, or one with several result events, will therefore fail the export by design. I didn't change either calculation; ticket 189 is the first real test.
+  5. **Beyond the ticket:** exit code 2 for input that can't be read whole, and `--show` also refuses trials with no task id. DAB has no holdout list, so `--show` never refuses DAB trials.
+  6. **Known limit:** a URL literal or `requests.` inside an agent's SQL would block a holdout export, and `--show` can't be used there to inspect it.
+- **Reviews:**
+  - `da-review` round 1 raised 2 findings, both fixed: unscannable trajectories now fail the export, and Harbor trials with only `result.json` count as not read.
+  - Round 2 raised 2, both fixed: malformed `tool_calls` and `observation` shapes are now read whole, and a NaN total fails.
+  - After round 2, my own check against `tests/fixtures/harbor_job` found trials counted twice (42 instead of 21). I fixed it with a test.
+  - The final `da-review` raised 2 new findings, **not fixed** (round limit):
+    - (a) An empty event file, or one holding only non-object JSON, counts as a clean, fully read trial.
+    - (b) An empty `.jsonl.gz` yields no trial rows, so a directory audit can exit 0 without noticing it.
+
+    Both affect only the standalone CLI (ticket 188's scans), not the export gate. Each is a small fix: return "not read" for those inputs.
+  - `eng:code-review` Standards: missing `-> None` on the new tests, and reuse of `events_in`; both fixed. Left alone as judgement calls: `strings()` resembles `src/data_agent/config.py` `strings_in`, but `src/` is outside this ticket's allowed files; `harbor_task` tolerates a missing `result.json` on purpose; the two summary-line formats and the module size (387 lines) read fine as written.
+  - `eng:code-review` Spec: the unscannable-trajectory gap is fixed; the other points are items 2–5 above.
+- 主会话（2026-12-18）：agent 交回 ready-for-human，原因是第 5 步修复轮次用完、最终 da-review 还剩 2 条（a 空/非对象事件文件算干净；b 空 .jsonl.gz 无行时目录审计可 exit 0）。两条都只影响独立 CLI。按第 7 步处理：push 开 PR，等 CI 和 Codex app，再把属实的意见连同这两条一起退回一轮。
+- 主会话（2026-12-18）：PR #192，CI 绿；Codex GitHub app 在 b75d7b2 上无意见。
+- 退回（第 1 轮，也是本工单最后一轮）：原因是最终 da-review 那两条对照代码核实属实。
+  (a) `evals/audit.py` `scan_events`：空文件或只有非对象 JSON 的事件文件返回 `scan_texts([], [])`，算干净且读全。188 扫 DAB 时，空的 `events.jsonl` 会被当成干净的 trial。没有读到任何 tool_start/tool_end/对象事件时，应算作“没读全”（None）。
+  (b) `submission_units`：空 `.jsonl.gz`（没有非空行）不产出任何 Unit；在目录审计里，`collect` 不把它计入 missed，于是可能 exit 0。应产出一个“没读全”的 Unit，或计入 missed。
+  两条各配一个修复前会失败的测试；`make check`；只跑一次 da-review 确认这两条已修。之后再有新意见，只要不涉及 lsb-submission 的导出检查，就记成已知限制，不再修。在原分支 worktree-187-submission-cost-and-audit 上提交，不 push。
