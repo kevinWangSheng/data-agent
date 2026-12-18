@@ -147,8 +147,9 @@ def scan_texts(calls: Iterable[str], observations: Iterable[str]) -> Hits:
 
 
 def scan(trajectory: Any) -> Hits | None:
-    """The hits of an ATIF trajectory: its tool calls' arguments and its observations' contents.
-    None when the value is no trajectory (not an object with a list of steps)."""
+    """The hits of an ATIF trajectory: every string under its steps' `tool_calls` (the calls'
+    arguments) and `observation` (the results' contents). None when the value is no trajectory
+    (not an object with a list of step objects)."""
     if not isinstance(trajectory, dict):
         return None
     steps = trajectory.get("steps")  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
@@ -158,15 +159,10 @@ def scan(trajectory: Any) -> Hits | None:
     observations: list[str] = []
     for step in steps:  # pyright: ignore[reportUnknownVariableType]
         if not isinstance(step, dict):
-            continue
-        for call in step.get("tool_calls") or []:  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
-            if isinstance(call, dict):
-                calls += strings(call.get("arguments"))  # pyright: ignore[reportUnknownMemberType]
-        observation = step.get("observation")  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
-        results = observation.get("results") if isinstance(observation, dict) else None  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
-        for result in results or []:  # pyright: ignore[reportUnknownVariableType]
-            if isinstance(result, dict):
-                observations += strings(result.get("content"))  # pyright: ignore[reportUnknownMemberType]
+            return None
+        # Every string under them, whatever their shape: a malformed call is still read whole.
+        calls += strings(step.get("tool_calls"))  # pyright: ignore[reportUnknownMemberType]
+        observations += strings(step.get("observation"))  # pyright: ignore[reportUnknownMemberType]
     return scan_texts(calls, observations)
 
 

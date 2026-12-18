@@ -256,3 +256,11 @@ def test_a_trial_that_left_no_trajectory_or_events_is_counted_as_not_read(
     (job / "result.json").write_text("{}")  # the job's own: no trial
     assert audit(str(job)) == 2
     assert "2 trial(s), 1 not read whole" in capsys.readouterr().out
+
+
+def test_a_malformed_call_or_observation_is_still_read_whole() -> None:
+    call_as_object = {"steps": [{"tool_calls": {"arguments": {"command": "curl x"}}}]}
+    assert found(call_as_object).calls == {"curl"}
+    result_as_text = {"steps": [{"observation": {"results": "sol_sql: [...]"}}]}
+    assert found(result_as_text).observations == {"sol_sql"}
+    assert scan({"steps": ["not a step"]}) is None

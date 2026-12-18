@@ -468,3 +468,10 @@ def test_a_trajectory_the_audit_cannot_scan_fails(
     assert export(job, out, "--no-credential-check") != 0
     assert not out.exists()
     assert "trajectory audit: 1 trial(s) cannot be scanned" in capsys.readouterr().err
+
+
+def test_a_nan_trajectory_total_fails(tmp_path: Path) -> None:
+    job = make_job(tmp_path, {(QUERY_TASK, 1): {"total_cost": float("nan")}})
+    out = tmp_path / "submission"
+    assert export(job, out, "--no-credential-check") != 0
+    assert not out.exists()

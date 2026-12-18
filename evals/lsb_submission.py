@@ -145,7 +145,8 @@ def row(trial: Trial, counts: Counter[str]) -> dict[str, Any]:
         counts["cost_unknown"] += 1
         usd = Decimal(0)
     total = trajectory_cost(agent_trajectory)
-    if total is None or abs(float(usd) - total) > COST_TOLERANCE:
+    # `not <=`: a NaN total compares false either way and must fail.
+    if total is None or not abs(float(usd) - total) <= COST_TOLERANCE:
         counts["cost_mismatch"] += 1
     return {
         "instance_id": trial.task.removeprefix(TASK_PREFIX),
