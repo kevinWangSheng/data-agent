@@ -169,13 +169,15 @@ def scan(trajectory: Any) -> Hits | None:
 
 def scan_events(path: Path) -> Hits | None:
     """The hits of an event file: `tool_start` inputs and `tool_end` contents. None when the file
-    cannot be read or a line is no JSON (a part not read is no clean part)."""
+    cannot be read, a line is no JSON, or it holds no event object (a part not read is no clean
+    part)."""
     try:
         text = path.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError):
         return None
     calls: list[str] = []
     observations: list[str] = []
+    seen = False
     # Only "\n" ends a JSONL line; splitlines() would also split at U+2028 inside a string.
     for line in text.split("\n"):
         if not line.strip():
@@ -186,11 +188,12 @@ def scan_events(path: Path) -> Hits | None:
             return None
         if not isinstance(event, dict):
             continue
+        seen = True
         if event.get("type") == "tool_start":
             calls += strings(event.get("input"))
         elif event.get("type") == "tool_end":
             observations.append(result_text(event.get("content")))
-    return scan_texts(calls, observations)
+    return scan_texts(calls, observations) if seen else None
 
 
 @dataclass(frozen=True)
@@ -212,6 +215,10 @@ def submission_units(path: Path) -> Iterator[Unit]:
         yield Unit(str(path), None, None, False)
         return
     lines = [line for line in text.split("\n") if line.strip()]
+    if not lines:
+        # No row is no clean file: a directory audit must not pass over it.
+        yield Unit(str(path), None, None, False)
+        return
     for number, line in enumerate(lines, start=1):
         source = f"{path}:{number}"
         try:

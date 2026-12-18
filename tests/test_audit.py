@@ -271,3 +271,24 @@ def test_the_fixture_job_counts_each_trial_once(capsys: pytest.CaptureFixture[st
     job = Path(__file__).parent / "fixtures" / "harbor_job"
     audit(str(job))
     assert "21 trial(s), 0 not read whole" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("content", ["", "\n\n", "[1, 2]\n", '"text"\n42\n'])
+def test_an_event_file_with_no_event_objects_is_not_read_whole(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], content: str
+) -> None:
+    run = tmp_path / "dab" / "bookreview" / "query1" / "run0"
+    run.mkdir(parents=True)
+    (run / "events.jsonl").write_text(content)
+    assert audit(str(tmp_path / "dab")) == 2
+    assert "1 trial(s), 1 not read whole" in capsys.readouterr().out
+
+
+def test_an_empty_submission_file_in_a_dir_is_not_a_clean_result(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    submission(tmp_path / "attempt-1.jsonl.gz", [("solar_panel_1", traj())])
+    with gzip.open(tmp_path / "attempt-2.jsonl.gz", "wt", encoding="utf-8") as f:
+        f.write("\n")
+    assert audit(str(tmp_path)) == 2
+    assert "2 trial(s), 1 not read whole" in capsys.readouterr().out
