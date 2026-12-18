@@ -77,6 +77,13 @@ DAB 算分（工单 35）：`uv run --with-requirements evals/dab-requirements.t
 - 每批跑完写报告 `reports/<UTC 时间>/board.json`、`board.md`，合并 `--out` 下所有批次：榜单算法的准确率 ± 标准误和 pass@k；没凑满 103 × k 时列出缺的题（留出集只给个数）；按难度的准确率；花费（每 trial、每次成功）、token、墙钟；infra 排除数；"和 a3278ad 的差异"一节（`dbt-cart-abandonment-recovery` 在 v1.0 上必得 0 分，上限 102/103；97 题保留 DuckDB/Snowflake 兼容提示）和去掉这道题的 102 题准确率。逐题表不列留出集的题。
 - `da-remote pull` 对 `board` 的 run 只取回报告、`run.log`（run 还没结束、里面出现留出题名（例如 `--task` 点了留出题）或读不了 manifest 时不取）、控制文件和非留出题的 trial 目录（按服务器仓库 `evals/manifest.json` 的 holdout 判断；没有 `result.json` 的、读不了的都不取）；留出题的 trial、Harbor 日志、job 文件、dropped 和冒烟留在服务器，供人上传时用。
 
+data-eng-bench 的网络隔离（工单 186）：上游任务的网络基线是 public，`main` 自己写了 `network_mode`，所以 Harbor 的 `--allow-agent-host` 对它不生效。题目文件不改，改用运行层的 compose overlay `evals/configs/data-eng-bench-egress.compose.yaml`：起一个用 Harbor 自带 egress sidecar 构建上下文的 sidecar（`da-egress`，allowlist 模式，名单只有 `DA_MODEL_HOST`），`main` 设 `network_mode: service:da-egress` 和 `cap_drop: [NET_RAW]`（否则设 `SO_MARK` 能绕过代理）。
+
+- `ablate`（data-eng-bench）和 `board` 给每个 `harbor run` 加 `--extra-docker-compose <overlay 绝对路径>`，并在自己进程的环境里设 `DA_MODEL_HOST`（主机名取 `DATA_AGENT_BASE_URL`，没有就取 `data-eng-bench.toml` 里主模型的 `base_url`，同 LSB）和 `DA_EGRESS_SIDECAR_CONTEXT`（Harbor 的 sidecar 构建上下文）；冒烟、job、`harbor job resume` 都继承这两个变量。overlay 路径存在 job 的 `config.json` 里，续跑照样带上。拿不到主机名就退出 2，什么都不写；compose 里两个变量是 `${...:?}`，手动跑没设也拒绝启动。
+- 手动跑见 `evals/configs/data-eng-bench-duckdb.data-agent.yaml` 头部的示例。
+- 这 5 道题 `task.toml` 写了 `allow_internet = true`，`dbt deps` 要访问 `hub.getdbt.com`；隔离后访问不到，预计失败（oracle 也得 0），不放行（决定第 7 项）：`dbt-customer-cltv-forecasting`、`dbt-customer-cross-sell-insights`、`dbt-fix-cac-payback-waterfall`、`dbt-fix-email-attribution`、`dbt-fix-paid-search-attribution`。
+- 本改动之前建的 job 没有 overlay，续跑也不会补上：用新的 `--out`。维护者是否接受 overlay `未确认`；榜单 CI 的静态检查（`leaderboard/src/leaderboard/ci/static_analysis.py`）只看超时倍数和资源覆盖，overlay 不碰这两项。已知缺口同 LSB（决定第 8 项）：外部 DNS 能解析，裸 TCP 能在本地建连但收不到数据。
+
 改动验收（ADR-0008，工单 29）：`uv run python -m evals accept --old OUT_OLD/jobs/full --new OUT_NEW/jobs/full --manifest evals/manifest.json --target <题> [--target <题> ...] --regression evals/regression.json [--rerun <补跑 job> ...] [--json]`。
 
 - 两份 job 都要覆盖整个开发集、每题 `--trials`（默认 3）次，新版不能有基础设施报错；job、目标题、回归集、补跑里有任何非开发集题就拒绝（只报个数，ADR-0004），退出 2。

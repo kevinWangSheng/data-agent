@@ -172,6 +172,14 @@ JOB_CONFIGS = {
     DEFAULT_BENCHMARK: JOB_CONFIG,
     LSB_BENCHMARK: REPO_ROOT / "evals" / "configs" / "livesqlbench.data-agent.yaml",
 }
+# data-eng-bench's network isolation (ticket 186): a run-level compose overlay, since the upstream
+# tasks' network is public and Harbor's `--allow-agent-host` does not apply to them. Compose
+# fills its variables from the `harbor` process's environment (`deb_egress_env`).
+DEB_EGRESS_OVERLAY = REPO_ROOT / "evals" / "configs" / "data-eng-bench-egress.compose.yaml"
+DEB_EGRESS_SIDECAR = "da-egress"
+MODEL_HOST_ENV = "DA_MODEL_HOST"
+SIDECAR_CONTEXT_ENV = "DA_EGRESS_SIDECAR_CONTEXT"
+DEB_EGRESS_ENV = (MODEL_HOST_ENV, SIDECAR_CONTEXT_ENV)
 DEFAULT_MODEL = "the job config's default"
 # The machine's human-given label for the run record (`da-remote start` sets its host alias);
 # never a hostname or address, which scrub would remove (plan §7).
@@ -684,6 +692,27 @@ def model_host(
     return host
 
 
+def deb_egress_env(
+    model: str | None, environ: Mapping[str, str], *, profiles: Path = PROFILES_DIR
+) -> dict[str, str]:
+    """The variables the data-eng-bench egress overlay (`DEB_EGRESS_OVERLAY`) reads: the model
+    API's hostname (`model_host`, which stops with exit 2 without one) and Harbor's own
+    egress-control sidecar build context."""
+    from harbor.environments.docker import EGRESS_CONTROL_SIDECAR_CONTEXT_PATH
+
+    return {
+        MODEL_HOST_ENV: model_host(DEFAULT_BENCHMARK, model, environ, profiles=profiles),
+        SIDECAR_CONTEXT_ENV: str(EGRESS_CONTROL_SIDECAR_CONTEXT_PATH),
+    }
+
+
+def isolate_deb(model: str | None) -> None:
+    """Set `deb_egress_env` in this process's environment, which every `harbor` it starts
+    inherits (`run_harbor`): the smoke, the job and a `harbor job resume`, whose config.json keeps
+    the overlay but not the variables. Stops (exit 2) without a model API hostname."""
+    os.environ.update(deb_egress_env(model, os.environ))
+
+
 def harbor_run_args(
     args: argparse.Namespace,
     jobs: Path,
@@ -716,6 +745,13 @@ def harbor_run_args(
         *(
             ("--allow-agent-host", model_host(args.benchmark, args.model, os.environ))
             if args.benchmark == LSB_BENCHMARK
+            else ()
+        ),
+        # data-eng-bench's: the egress overlay, its variables set by `isolate_deb` (ticket 186).
+        # Absolute, as Harbor keeps it in the job's config.json for a resume.
+        *(
+            ("--extra-docker-compose", str(DEB_EGRESS_OVERLAY))
+            if args.benchmark == DEFAULT_BENCHMARK
             else ()
         ),
     ]
@@ -1192,12 +1228,14 @@ def run(args: argparse.Namespace) -> int:
     except ValueError as exc:
         print(f"ablate: {exc}", file=sys.stderr)
         return 2
-    if args.benchmark == LSB_BENCHMARK:
-        try:  # before anything is written: harbor_run_args asks for it again
+    try:  # before anything is written
+        if args.benchmark == LSB_BENCHMARK:  # harbor_run_args asks for it again
             model_host(args.benchmark, args.model, os.environ)
-        except Stop as exc:
-            print(f"ablate: {exc}", file=sys.stderr)
-            return exc.code
+        elif args.benchmark == DEFAULT_BENCHMARK:
+            isolate_deb(args.model)
+    except Stop as exc:
+        print(f"ablate: {exc}", file=sys.stderr)
+        return exc.code
     try:
         manifest = json.loads(args.manifest.read_text())
         tasks = benchmark_tasks(manifest, args.split, args.benchmark)

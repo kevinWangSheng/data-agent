@@ -931,6 +931,8 @@ def test_another_model_on_the_same_out_stops(
     second: tuple[str, ...],
 ) -> None:
     """Finished jobs are reused, so a call for model B would otherwise print model A's table."""
+    # The base config has no endpoint for deepseek-pro: the model host comes from here (ticket 186).
+    monkeypatch.setenv("DATA_AGENT_BASE_URL", "https://models.example.test/anthropic")
     harbor = FakeHarbor()
     out = tmp_path / "out"
     assert run(monkeypatch, harbor, manifest, out, "--config", "full", *first) == 0

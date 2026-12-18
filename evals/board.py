@@ -180,6 +180,8 @@ def harbor_run_args(
         *("--ak", f"run_config={args.config}"),
         *(("--ak", "trace=true") if args.trace else ()),
         *(a for task in tasks for a in ("-i", f"{org}/{task}")),
+        # The network lets out only the model API host (ticket 186); `run` sets its variables.
+        *("--extra-docker-compose", str(ablate.DEB_EGRESS_OVERLAY)),
     ]
 
 
@@ -645,6 +647,7 @@ def check_args(args: argparse.Namespace) -> Decimal:
 def run(args: argparse.Namespace) -> int:
     try:
         budget = check_args(args)
+        ablate.isolate_deb(args.model)  # before anything is written: no host, no run
         try:
             registry = read_registry(REGISTRY)
             manifest = json.loads(MANIFEST.read_text())

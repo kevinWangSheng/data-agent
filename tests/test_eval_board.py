@@ -47,14 +47,18 @@ REGISTRY_REF = "sha256:de31878dba7e5a9aad85dc8276820b0a20ab593aed46ff93dfbbbdb60
 
 def harbor_job_config(args: list[str]) -> JobConfig:
     """The job config `harbor run` builds of these arguments: the `--config` file, each `--ak`
-    added to every agent's kwargs (Harbor 0.24.0 cli/jobs.py 1586-1588), `-d` with `-i` as one
-    dataset."""
+    added to every agent's kwargs (Harbor 0.24.0 cli/jobs.py 1586-1588), each
+    `--extra-docker-compose` added to the environment's, `-d` with `-i` as one dataset."""
     data = load_config_source(args[args.index("--config") + 1])
     for i, arg in enumerate(args):
         if arg == "--ak":
             key, value = args[i + 1].split("=", 1)
             for agent in data["agents"]:
                 agent.setdefault("kwargs", {})[key] = value
+    # `--extra-docker-compose` (cli/jobs.py 1745-1747), as the leaderboard CI then sees it.
+    overlays = [args[i + 1] for i, a in enumerate(args) if a == "--extra-docker-compose"]
+    if overlays:
+        data.setdefault("environment", {}).setdefault("extra_docker_compose", []).extend(overlays)
     name, ref = args[args.index("-d") + 1].split("@", 1)
     patterns = [args[i + 1] for i, a in enumerate(args) if a == "-i"]
     data["datasets"] = [{"name": name, "ref": ref, "task_names": patterns}]
@@ -619,6 +623,8 @@ def test_the_leaderboard_ci_finds_the_agent_of_the_trials_in_the_job_config(
 ) -> None:
     """data-eng-bench's `lb filter` and static analysis on a board job: one source_filter, its
     agent found in the job config (`matching_agent`), no override in the job or any trial."""
+    # The base config has no endpoint for deepseek-pro: the model host comes from here (ticket 186).
+    monkeypatch.setenv("DATA_AGENT_BASE_URL", "https://models.example.test/anthropic")
     out = tmp_path / "out"
     harbor = BoardHarbor()
     assert run(monkeypatch, harbor, out, "--skip-smoke", "--task", DEV, *extra) == 0
